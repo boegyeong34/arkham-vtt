@@ -1924,6 +1924,10 @@ export default function App() {
     }
   });
   const [firebaseUser, setFirebaseUser] = useState(null);
+  const [firestoreSyncStatus, setFirestoreSyncStatus] = useState(
+    db ? 'connecting' : 'no-config'
+  );
+  const [firestoreErrorMsg, setFirestoreErrorMsg] = useState('');
   const [roomId, setRoomId] = useState(() => currentUser?.roomId || 'arkham-mansion-01');
   const [roomTitle, setRoomTitle] = useState('코버스 저택의 붉은 거울 // ARCHIVE-07');
   const [gmPasscode, setGmPasscode] = useState('keeper7');
@@ -2235,41 +2239,43 @@ export default function App() {
   const syncCharacterDoc = useCallback(
     async (charObj) => {
       broadcastEvent('UPSERT_CHAR', charObj);
-      if (!db || !firebaseUser || !roomId) return;
+      if (!db || !roomId) return;
       try {
         await setDoc(
           doc(db, 'artifacts', APP_NAMESPACE, 'public', 'data', `room_${roomId}_chars`, charObj.id),
           charObj,
           { merge: true }
         );
-      } catch {
-        // Ignore network errors
+      } catch (err) {
+        setFirestoreSyncStatus('error');
+        setFirestoreErrorMsg(err?.message || 'Firestore 쓰기 오류');
       }
     },
-    [broadcastEvent, firebaseUser, roomId]
+    [broadcastEvent, roomId]
   );
 
   const syncMessageDoc = useCallback(
     async (msgObj) => {
       broadcastEvent('UPSERT_MSG', msgObj);
-      if (!db || !firebaseUser || !roomId) return;
+      if (!db || !roomId) return;
       try {
         await setDoc(
           doc(db, 'artifacts', APP_NAMESPACE, 'public', 'data', `room_${roomId}_msgs`, msgObj.id),
           { ...msgObj, updatedAt: serverTimestamp() },
           { merge: true }
         );
-      } catch {
-        // Ignore
+      } catch (err) {
+        setFirestoreSyncStatus('error');
+        setFirestoreErrorMsg(err?.message || 'Firestore 메시지 쓰기 오류');
       }
     },
-    [broadcastEvent, firebaseUser, roomId]
+    [broadcastEvent, roomId]
   );
 
   const deleteMessageDoc = useCallback(
     async (msgId) => {
       broadcastEvent('DELETE_MSG', msgId);
-      if (!db || !firebaseUser || !roomId) return;
+      if (!db || !roomId) return;
       try {
         await deleteDoc(
           doc(db, 'artifacts', APP_NAMESPACE, 'public', 'data', `room_${roomId}_msgs`, msgId)
@@ -2278,13 +2284,13 @@ export default function App() {
         // Ignore
       }
     },
-    [broadcastEvent, firebaseUser, roomId]
+    [broadcastEvent, roomId]
   );
 
   const syncHandoutDoc = useCallback(
     async (hoObj, isNewPublic = false) => {
       broadcastEvent('UPSERT_HO', hoObj);
-      if (!db || !firebaseUser || !roomId) return;
+      if (!db || !roomId) return;
       try {
         await setDoc(
           doc(db, 'artifacts', APP_NAMESPACE, 'public', 'data', `room_${roomId}_hos`, hoObj.id),
@@ -2295,13 +2301,13 @@ export default function App() {
         // Ignore
       }
     },
-    [broadcastEvent, firebaseUser, roomId]
+    [broadcastEvent, roomId]
   );
 
   const syncSceneDoc = useCallback(
     async (scObj) => {
       broadcastEvent('UPSERT_SCENE', scObj);
-      if (!db || !firebaseUser || !roomId) return;
+      if (!db || !roomId) return;
       try {
         await setDoc(
           doc(db, 'artifacts', APP_NAMESPACE, 'public', 'data', `room_${roomId}_scenes`, scObj.id),
@@ -2312,75 +2318,108 @@ export default function App() {
         // Ignore
       }
     },
-    [broadcastEvent, firebaseUser, roomId]
+    [broadcastEvent, roomId]
   );
 
   const syncMetaDoc = useCallback(
     async (subKey, patchObj) => {
       broadcastEvent('META_PATCH', patchObj);
-      if (!db || !firebaseUser || !roomId) return;
+      if (!db || !roomId) return;
       try {
         await setDoc(
           doc(db, 'artifacts', APP_NAMESPACE, 'public', 'data', `room_${roomId}_meta`, subKey),
           patchObj,
           { merge: true }
         );
-      } catch {
-        // Ignore
+      } catch (err) {
+        setFirestoreSyncStatus('error');
+        setFirestoreErrorMsg(err?.message || 'Firestore 상태 동기화 오류');
       }
     },
-    [broadcastEvent, firebaseUser, roomId]
+    [broadcastEvent, roomId]
   );
 
   // Firestore Real-Time Collection Subscriptions
   useEffect(() => {
-    if (!db || !firebaseUser || !roomId) return;
+    if (!db || !roomId) return;
     const baseCol = (suffix) =>
       collection(db, 'artifacts', APP_NAMESPACE, 'public', 'data', `room_${roomId}_${suffix}`);
 
-    const unsubChars = onSnapshot(baseCol('chars'), (snap) => {
-      if (snap.empty) return;
-      setCharacters((prev) => {
-        const next = { ...prev };
-        snap.forEach((d) => {
-          next[d.id] = d.data();
+    const unsubChars = onSnapshot(
+      baseCol('chars'),
+      (snap) => {
+        setFirestoreSyncStatus('connected');
+        setFirestoreErrorMsg('');
+        if (snap.empty) return;
+        setCharacters((prev) => {
+          const next = { ...prev };
+          snap.forEach((d) => {
+            next[d.id] = d.data();
+          });
+          return next;
         });
-        return next;
-      });
-    });
+      },
+      (err) => {
+        setFirestoreSyncStatus('error');
+        setFirestoreErrorMsg(err?.message || 'Firestore 캐릭터 구독 오류');
+      }
+    );
 
-    const unsubMsgs = onSnapshot(baseCol('msgs'), (snap) => {
-      if (snap.empty) return;
-      const incoming = [];
-      snap.forEach((d) => {
-        const data = d.data();
-        if (data.allowedSeats && !isGm && !data.allowedSeats.includes(userRole)) {
-          return;
-        }
-        incoming.push(data);
-      });
-      incoming.sort((a, b) => (a.seq || 0) - (b.seq || 0));
-      if (incoming.length) setMessages(incoming);
-    });
+    const unsubMsgs = onSnapshot(
+      baseCol('msgs'),
+      (snap) => {
+        setFirestoreSyncStatus('connected');
+        setFirestoreErrorMsg('');
+        const remoteMap = new Map();
+        snap.forEach((d) => {
+          const data = d.data();
+          if (data.allowedSeats && !isGm && !data.allowedSeats.includes(userRole)) {
+            return;
+          }
+          remoteMap.set(d.id, data);
+        });
+        setMessages((prev) => {
+          const mergedMap = new Map();
+          INITIAL_MESSAGES.forEach((m) => mergedMap.set(m.id, m));
+          prev.forEach((m) => mergedMap.set(m.id, m));
+          remoteMap.forEach((m, id) => mergedMap.set(id, m));
+          const list = Array.from(mergedMap.values());
+          list.sort((a, b) => (a.seq || 0) - (b.seq || 0));
+          return list;
+        });
+      },
+      (err) => {
+        setFirestoreSyncStatus('error');
+        setFirestoreErrorMsg(err?.message || 'Firestore 메시지 구독 오류');
+      }
+    );
 
     const unsubHos = onSnapshot(baseCol('hos'), (snap) => {
       if (snap.empty) return;
-      const list = [];
-      snap.forEach((d) => list.push(d.data()));
-      setHandouts(list);
+      setHandouts((prev) => {
+        const mergedMap = new Map();
+        prev.forEach((h) => mergedMap.set(h.id, h));
+        snap.forEach((d) => mergedMap.set(d.id, d.data()));
+        return Array.from(mergedMap.values());
+      });
     });
 
     const unsubScenes = onSnapshot(baseCol('scenes'), (snap) => {
       if (snap.empty) return;
-      const list = [];
-      snap.forEach((d) => list.push(d.data()));
-      setScenes(list);
+      setScenes((prev) => {
+        const mergedMap = new Map();
+        prev.forEach((s) => mergedMap.set(s.id, s));
+        snap.forEach((d) => mergedMap.set(d.id, d.data()));
+        return Array.from(mergedMap.values());
+      });
     });
 
     const unsubMeta = onSnapshot(baseCol('meta'), (snap) => {
       snap.forEach((d) => {
         const data = d.data();
-        if (d.id === 'seats' && data.loggedInSeats) setLoggedInSeats(data.loggedInSeats);
+        if (d.id === 'seats' && data.loggedInSeats) {
+          setLoggedInSeats((prev) => ({ ...prev, ...data.loggedInSeats }));
+        }
         if (d.id === 'stage') {
           if (data.activeSceneId) setActiveSceneId(data.activeSceneId);
           if (data.roundCount !== undefined) setRoundCount(data.roundCount);
@@ -2405,12 +2444,13 @@ export default function App() {
       unsubScenes();
       unsubMeta();
     };
-  }, [firebaseUser, roomId, isGm, userRole]);
+  }, [roomId, isGm, userRole]);
 
   // Keep seat active character aligned with seat role on initial entry
   useEffect(() => {
     if (!currentUser) return;
     setLoggedInSeats((prev) => ({ ...prev, [currentUser.seat]: true }));
+    syncMetaDoc('seats', { loggedInSeats: { [currentUser.seat]: true } });
     const owned = Object.values(characters).find((c) => c.ownerSeat === currentUser.seat);
     if (owned && activeChar?.ownerSeat !== currentUser.seat && currentUser.seat !== 'gm') {
       setActiveCharId(owned.id);
@@ -2906,7 +2946,7 @@ export default function App() {
     }
     const updatedSeats = { ...loggedInSeats, [authSeat]: true };
     setLoggedInSeats(updatedSeats);
-    syncMetaDoc('seats', { loggedInSeats: updatedSeats });
+    syncMetaDoc('seats', { loggedInSeats: { [authSeat]: true } });
   };
 
   // Custom UI Skin Background Helper
@@ -3105,13 +3145,13 @@ export default function App() {
                         <span>{seat.label}</span>
                       </div>
                       <span
-                        className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                        className={`text-[10px] font-mono px-2 py-0.5 rounded-full ${
                           isOnline
-                            ? 'bg-sky-100 text-sky-700 border border-sky-400'
-                            : 'bg-slate-200/70 text-slate-500'
+                            ? 'bg-sky-600 text-white font-bold shadow-xs'
+                            : 'bg-slate-200 text-slate-500'
                         }`}
                       >
-                        {isOnline ? '● 접속중' : '○ 대기중'}
+                        {isOnline ? '● 접속중' : '○ 대기'}
                       </span>
                     </button>
                   );
@@ -3193,15 +3233,48 @@ export default function App() {
           </div>
 
           <span
-            title={`방 코드: ${roomId}`}
-            className="hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 border border-slate-300 text-[10px] font-mono font-bold text-sky-700"
+            title={
+              firestoreSyncStatus === 'connected'
+                ? `Firebase 실시간 동기화 정상 연결됨 (방 코드: ${roomId})`
+                : firestoreSyncStatus === 'error'
+                ? `동기화 오류: ${firestoreErrorMsg}`
+                : `로컬 모드 (index.html에 Firebase 설정이 연결되지 않음)`
+            }
+            onClick={() => {
+              if (firestoreSyncStatus === 'no-config') {
+                showToast(
+                  'index.html에 window.__firebase_config 키를 넣고 git push 하면 실시간 동기화됩니다.'
+                );
+              } else if (firestoreSyncStatus === 'error') {
+                showToast(`Firebase 오류: ${firestoreErrorMsg}`);
+              } else {
+                showToast(`실시간 동기화 정상 작동 중 (방 코드: ${roomId})`);
+              }
+            }}
+            className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded border text-[10px] font-mono font-extrabold cursor-pointer ${
+              firestoreSyncStatus === 'connected'
+                ? 'bg-emerald-50 border-emerald-400 text-emerald-700'
+                : firestoreSyncStatus === 'error'
+                ? 'bg-rose-50 border-rose-400 text-rose-700'
+                : 'bg-amber-50 border-amber-400 text-amber-800'
+            }`}
           >
             <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                db && firebaseUser ? 'bg-sky-500' : 'bg-blue-500'
+              className={`w-2 h-2 rounded-full ${
+                firestoreSyncStatus === 'connected'
+                  ? 'bg-emerald-500 animate-pulse'
+                  : firestoreSyncStatus === 'error'
+                  ? 'bg-rose-500'
+                  : 'bg-amber-500'
               }`}
             />
-            {roomId}
+            <span>
+              {firestoreSyncStatus === 'connected'
+                ? `실시간 ON · ${roomId}`
+                : firestoreSyncStatus === 'error'
+                ? '동기화 오류'
+                : `로컬모드 · ${roomId}`}
+            </span>
           </span>
 
           <div className="hidden md:flex items-center gap-1.5 bg-slate-100 px-2.5 py-1 rounded-full border border-slate-300">
@@ -3363,7 +3436,7 @@ export default function App() {
               }
               const updatedSeats = { ...loggedInSeats, [leavingRole]: false };
               setLoggedInSeats(updatedSeats);
-              syncMetaDoc('seats', { loggedInSeats: updatedSeats });
+              syncMetaDoc('seats', { loggedInSeats: { [leavingRole]: false } });
               setCurrentUser(null);
             }}
             title="로그아웃"
