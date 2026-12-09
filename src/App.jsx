@@ -2036,6 +2036,8 @@ export default function App() {
   const [boardZoom, setBoardZoom] = useState(1);
   const [selectedTokenId, setSelectedTokenId] = useState(null);
   const [hoveredTokenId, setHoveredTokenId] = useState(null);
+  const [draggingTokenId, setDraggingTokenId] = useState(null);
+  const lastDragSyncTsRef = useRef(0);
   const [hudPopoverCharId, setHudPopoverCharId] = useState(null);
   const [pingMode, setPingMode] = useState(false);
   const [boardPings, setBoardPings] = useState([]);
@@ -2043,38 +2045,36 @@ export default function App() {
   const [rulerMode, setRulerMode] = useState(false);
   const [rulerLine, setRulerLine] = useState(null);
   const [turnTrackerOpen, setTurnTrackerOpen] = useState(false);
-  const [activeTurnCharId, setActiveTurnCharId] = useState(null);
+  const [turnTrackerActive, setTurnTrackerActive] = useState(
+    () => Boolean(initialRoomCache?.turnTrackerActive)
+  );
+  const [turnEntries, setTurnEntries] = useState(
+    () =>
+      initialRoomCache?.turnEntries || [
+        { id: 'char-ho1', charId: 'char-ho1', name: '아서 펜들턴 (사립탐정)', dex: 70, color: '#0ea5e9' },
+        { id: 'char-ho2', charId: 'char-ho2', name: '엘레나 보몬트 (외과의)', dex: 65, color: '#2563eb' },
+        { id: 'char-gm', charId: 'char-gm', name: '키퍼 (GM)', dex: 65, color: '#0284c7' },
+      ]
+  );
+  const [turnPortraits, setTurnPortraits] = useState(
+    () => initialRoomCache?.turnPortraits || {}
+  );
+  const [activeTurnCharId, setActiveTurnCharId] = useState(
+    () => initialRoomCache?.activeTurnCharId || 'char-ho1'
+  );
+  const [turnConfigOpen, setTurnConfigOpen] = useState(false);
+  const [newTurnEntryName, setNewTurnEntryName] = useState('');
+  const [newTurnEntryDex, setNewTurnEntryDex] = useState(60);
 
   // 3D Dice Roll Event & Speaking Character Typewriter Cut-in
   const [diceRollEvent, setDiceRollEvent] = useState(null);
+  const lastSyncedDiceIdRef = useRef(null);
   const [speakerCutin, setSpeakerCutin] = useState(null);
+  const lastSyncedCutinIdRef = useRef(null);
   const [typedCutinText, setTypedCutinText] = useState('');
   const [isTypingCutin, setIsTypingCutin] = useState(false);
   const [activeCutinBanner, setActiveCutinBanner] = useState(null);
-
-  // Chat Input, Secret Dice, Inline Autocomplete & Typing Indicators
-  const [chatInput, setChatInput] = useState('');
-  const [secretDiceMode, setSecretDiceMode] = useState(false);
-  const [autocompleteIndex, setAutocompleteIndex] = useState(0);
-  const [typingUsersMap, setTypingUsersMap] = useState({});
-  const typingTimerRef = useRef(null);
-  const chatScrollRef = useRef(null);
-
-  // Add Channel Popover
-  const [addChannelOpen, setAddChannelOpen] = useState(false);
-  const [newChannelName, setNewChannelName] = useState('');
-  const [newChannelType, setNewChannelType] = useState('whisper');
-  const [newChannelTargets, setNewChannelTargets] = useState(['ho1']);
-
-  // Floating Sub-Windows inside Map
-  const [paletteWindowOpen, setPaletteWindowOpen] = useState(false);
-  const [paletteEditMode, setPaletteEditMode] = useState(false);
-  const [paletteSearch, setPaletteSearch] = useState('');
-  const [sheetWindowOpen, setSheetWindowOpen] = useState(false);
-  const [sheetTab, setSheetTab] = useState('standing'); // 'standing' | 'stats' | 'json'
-  const [newExprLabel, setNewExprLabel] = useState('');
-  const [jsonPasteText, setJsonPasteText] = useState('');
-
+  const cutinBannerTimerRef = useRef(null);
   // Handout Archive, Viewer, Drag-Highlight Confirmation, SmartEditor Composer & Cross-Verification
   const [handoutFilter, setHandoutFilter] = useState('all');
   const [activeHandoutId, setActiveHandoutId] = useState(null);
@@ -2114,14 +2114,38 @@ export default function App() {
       ]
   );
 
-  // YouTube & Direct Audio / Synth BGM Player (Error 153 Resilient)
+  // Chat Composer, Palette & Sheet Window State
+  const [chatInput, setChatInput] = useState('');
+  const chatScrollRef = useRef(null);
+  const [typingUsersMap, setTypingUsersMap] = useState({});
+  const typingTimerRef = useRef(null);
+  const [autocompleteIndex, setAutocompleteIndex] = useState(0);
+  const [secretDiceMode, setSecretDiceMode] = useState(false);
+  const [paletteWindowOpen, setPaletteWindowOpen] = useState(false);
+  const [paletteEditMode, setPaletteEditMode] = useState(false);
+  const [paletteSearch, setPaletteSearch] = useState('');
+  const [sheetWindowOpen, setSheetWindowOpen] = useState(false);
+  const [sheetTab, setSheetTab] = useState('standing');
+  const [addChannelOpen, setAddChannelOpen] = useState(false);
+  const [newChannelType, setNewChannelType] = useState('whisper');
+  const [newChannelTargets, setNewChannelTargets] = useState(['ho1']);
+  const [newChannelName, setNewChannelName] = useState('');
+
+  // YouTube & Direct Audio / Synth BGM Player (Error 153 Resilient + Multi-Sync + Background Keep)
   const [bgmPopoverOpen, setBgmPopoverOpen] = useState(false);
   const [youtubeBgmInput, setYoutubeBgmInput] = useState('');
   const [activeYoutubeId, setActiveYoutubeId] = useState('');
   const [activeYoutubeTitle, setActiveYoutubeTitle] = useState('');
+  const [bgmLoop, setBgmLoop] = useState(true);
+  const [bgmVolume, setBgmVolume] = useState(70);
+  const [editingBgmTrackId, setEditingBgmTrackId] = useState(null);
+  const [editingBgmTitleDraft, setEditingBgmTitleDraft] = useState('');
+  const youtubeIframeRef = useRef(null);
+  const directAudioRef = useRef(null);
   const [directAudioUrl, setDirectAudioUrl] = useState('');
   const [synthBgmActive, setSynthBgmActive] = useState(false);
   const synthAudioCtxRef = useRef(null);
+  const synthGainRef = useRef(null);
   const [bgmPlaylist, setBgmPlaylist] = useState([
     { id: 'yt-1', title: 'SF 수사 앰비언트 · 데이터 아카이브', videoId: 'jfKfPfyJRdk' },
     { id: 'yt-2', title: '심야 조사 테마 · 빗소리와 전자음', videoId: '4xDzrJKXOOY' },
@@ -2129,11 +2153,17 @@ export default function App() {
 
   // Scene List, Cut-in List, Map Foreground/Background Modal, Log Viewer & GM Scenario Streamer
   const [sceneListOpen, setSceneListOpen] = useState(false);
+  const [editingSceneId, setEditingSceneId] = useState(null);
   const [newSceneName, setNewSceneName] = useState('');
   const [cutinListOpen, setCutinListOpen] = useState(false);
+  const [editingCutinId, setEditingCutinId] = useState(null);
   const [newCutinTitle, setNewCutinTitle] = useState('');
   const [newCutinSubtitle, setNewCutinSubtitle] = useState('');
   const [newCutinImage, setNewCutinImage] = useState('');
+  const [newCutinTrigger, setNewCutinTrigger] = useState('');
+  const [newCutinStyle, setNewCutinStyle] = useState('banner'); // 'banner' | 'center' | 'flash'
+  const [newCutinDuration, setNewCutinDuration] = useState(4);
+  const [newCutinColor, setNewCutinColor] = useState('#0284c7');
   const [mapLayerModalOpen, setMapLayerModalOpen] = useState(false);
   const [mapLayerEditTab, setMapLayerEditTab] = useState('fg');
   const [logViewerOpen, setLogViewerOpen] = useState(false);
@@ -2216,6 +2246,10 @@ export default function App() {
         personalStandings,
         personalSceneMaps,
         bgmPlaylist,
+        turnTrackerActive,
+        turnEntries,
+        turnPortraits,
+        activeTurnCharId,
       });
     }, 250);
     return () => clearTimeout(timer);
@@ -2237,6 +2271,10 @@ export default function App() {
     personalStandings,
     personalSceneMaps,
     bgmPlaylist,
+    turnTrackerActive,
+    turnEntries,
+    turnPortraits,
+    activeTurnCharId,
   ]);
 
   // 동일 브라우저 내 다른 탭의 localStorage 변경 즉시 반영
@@ -2340,10 +2378,53 @@ export default function App() {
           if (payload.activeSceneId) setActiveSceneId(payload.activeSceneId);
           if (payload.roundCount !== undefined) setRoundCount(payload.roundCount);
           if (payload.channels) setChannels(payload.channels);
-          if (payload.cutinBanner) setActiveCutinBanner(payload.cutinBanner);
+          if (payload.cutinPresets) setCutinPresets(payload.cutinPresets);
+          if (payload.cutinBanner) {
+            setActiveCutinBanner(payload.cutinBanner);
+            if (cutinBannerTimerRef.current) clearTimeout(cutinBannerTimerRef.current);
+            const dur = Math.max(1, Number(payload.cutinBanner.duration) || 4) * 1000;
+            cutinBannerTimerRef.current = setTimeout(() => setActiveCutinBanner(null), dur);
+          }
+          if (
+            payload.diceRollEvent &&
+            payload.diceRollEvent.id !== lastSyncedDiceIdRef.current
+          ) {
+            lastSyncedDiceIdRef.current = payload.diceRollEvent.id;
+            setDiceRollEvent(payload.diceRollEvent);
+          }
+          if (
+            payload.speakerCutin &&
+            payload.speakerCutin.id !== lastSyncedCutinIdRef.current
+          ) {
+            lastSyncedCutinIdRef.current = payload.speakerCutin.id;
+            setSpeakerCutin(payload.speakerCutin);
+          }
           if (payload.youtubeBgmSync) {
             setActiveYoutubeId(payload.youtubeBgmSync.videoId || '');
             setActiveYoutubeTitle(payload.youtubeBgmSync.title || '');
+            if (payload.youtubeBgmSync.loop !== undefined) {
+              setBgmLoop(Boolean(payload.youtubeBgmSync.loop));
+            }
+            if (payload.youtubeBgmSync.directAudioUrl !== undefined) {
+              setDirectAudioUrl(payload.youtubeBgmSync.directAudioUrl || '');
+            }
+          }
+          if (payload.turnTracker) {
+            if (payload.turnTracker.turnTrackerActive !== undefined) {
+              setTurnTrackerActive(Boolean(payload.turnTracker.turnTrackerActive));
+            }
+            if (payload.turnTracker.turnEntries) {
+              setTurnEntries(payload.turnTracker.turnEntries);
+            }
+            if (payload.turnTracker.activeTurnCharId !== undefined) {
+              setActiveTurnCharId(payload.turnTracker.activeTurnCharId);
+            }
+            if (payload.turnTracker.turnPortraits) {
+              setTurnPortraits((prev) => ({
+                ...prev,
+                ...payload.turnTracker.turnPortraits,
+              }));
+            }
           }
           if (payload.typing) {
             setTypingUsersMap((prev) => ({
@@ -2557,13 +2638,59 @@ export default function App() {
           if (data.channels) setChannels(data.channels);
           if (data.gmPasscode) setGmPasscode(data.gmPasscode);
           if (data.roomTitle) setRoomTitle(data.roomTitle);
+          if (data.cutinPresets) setCutinPresets(data.cutinPresets);
+          if (data.turnTracker) {
+            if (data.turnTracker.turnTrackerActive !== undefined) {
+              setTurnTrackerActive(Boolean(data.turnTracker.turnTrackerActive));
+            }
+            if (data.turnTracker.turnEntries) {
+              setTurnEntries(data.turnTracker.turnEntries);
+            }
+            if (data.turnTracker.activeTurnCharId !== undefined) {
+              setActiveTurnCharId(data.turnTracker.activeTurnCharId);
+            }
+            if (data.turnTracker.turnPortraits) {
+              setTurnPortraits((prev) => ({
+                ...prev,
+                ...data.turnTracker.turnPortraits,
+              }));
+            }
+          }
         }
-        if (d.id === 'cutin' && data.cutinBanner) {
-          setActiveCutinBanner(data.cutinBanner);
+        if (d.id === 'cutin') {
+          if (data.cutinBanner && data.cutinBanner.triggerId) {
+            setActiveCutinBanner(data.cutinBanner);
+            if (cutinBannerTimerRef.current) clearTimeout(cutinBannerTimerRef.current);
+            const dur = Math.max(1, Number(data.cutinBanner.duration) || 4) * 1000;
+            cutinBannerTimerRef.current = setTimeout(() => setActiveCutinBanner(null), dur);
+          }
+          if (
+            data.speakerCutin &&
+            data.speakerCutin.id &&
+            data.speakerCutin.id !== lastSyncedCutinIdRef.current
+          ) {
+            lastSyncedCutinIdRef.current = data.speakerCutin.id;
+            setSpeakerCutin(data.speakerCutin);
+          }
+        }
+        if (
+          d.id === 'dice' &&
+          data.diceRollEvent &&
+          data.diceRollEvent.id &&
+          data.diceRollEvent.id !== lastSyncedDiceIdRef.current
+        ) {
+          lastSyncedDiceIdRef.current = data.diceRollEvent.id;
+          setDiceRollEvent(data.diceRollEvent);
         }
         if (d.id === 'bgm' && data.youtubeBgmSync) {
           setActiveYoutubeId(data.youtubeBgmSync.videoId || '');
           setActiveYoutubeTitle(data.youtubeBgmSync.title || '');
+          if (data.youtubeBgmSync.loop !== undefined) {
+            setBgmLoop(Boolean(data.youtubeBgmSync.loop));
+          }
+          if (data.youtubeBgmSync.directAudioUrl !== undefined) {
+            setDirectAudioUrl(data.youtubeBgmSync.directAudioUrl || '');
+          }
         }
       });
     });
@@ -2750,10 +2877,10 @@ export default function App() {
           const updatedSpeaker = { ...speaker, expression: nextExpr };
           setCharacters((prev) => ({ ...prev, [speaker.id]: updatedSpeaker }));
           syncCharacterDoc(updatedSpeaker);
-          if (!cleanText) {
-            showToast(`${speaker.name}의 표정이 ${foundExpr.label}(으)로 변경되었습니다.`);
-            return;
-          }
+        }
+        if (!cleanText) {
+          showToast(`${speaker.name}의 표정이 변경되었습니다.`);
+          return;
         }
       }
 
@@ -2762,7 +2889,6 @@ export default function App() {
         MP: speaker?.mp?.cur ?? 10,
         SAN: speaker?.san?.cur ?? 50,
         행운: speaker?.luck?.cur ?? 50,
-        LUCK: speaker?.luck?.cur ?? 50,
         ...(speaker?.stats || {}),
         ...(speaker?.skills || {}),
       };
@@ -2773,21 +2899,24 @@ export default function App() {
         return;
       }
 
-      const currentCh = channels.find((c) => c.id === activeChannelId);
-      const isWhisperChannel = currentCh?.type === 'whisper';
-      const isSecretRoll = Boolean(isGm && secretDiceMode);
+      const currentChannel = channels.find((c) => c.id === activeChannelId);
+      const isWhisperChannel = currentChannel?.type === 'whisper';
+      const isSecretRoll = Boolean(isGm && secretDiceMode && evalRes.isDice);
       const allowedSeats = isSecretRoll
         ? ['gm']
         : isWhisperChannel
-        ? ['gm', ...(currentCh.targetSeats || [])]
+        ? currentChannel.targetSeats || []
         : null;
 
-      // Trigger 3D Wireframe Dice Physics on Board (only for public non-secret rolls)
+      // Trigger 3D Wireframe Dice Physics on Board & Broadcast to All Players (public non-secret rolls)
       if (evalRes.isDice && !isSecretRoll && !isWhisperChannel) {
-        setDiceRollEvent({
+        const diceEv = {
           id: `dice-${Date.now()}-${Math.random()}`,
           dice: evalRes.visualDice,
-        });
+        };
+        lastSyncedDiceIdRef.current = diceEv.id;
+        setDiceRollEvent(diceEv);
+        syncMetaDoc('dice', { diceRollEvent: diceEv });
       }
 
       const nowStr = new Date().toTimeString().slice(0, 5);
@@ -2809,16 +2938,44 @@ export default function App() {
       setMessages((prev) => [...prev, msgObj]);
       syncMessageDoc(msgObj);
 
-      // Show Cocofolia-style Standing + Bottom Typewriter Dialogue Box on Main Channel
+      // Show & Broadcast Cocofolia-style Standing + Bottom Typewriter Dialogue Box on Main Channel
       if (activeChannelId === 'main' && speaker && !isSecretRoll) {
-        setSpeakerCutin({
+        const cutinPayload = {
+          id: `sp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           charId: speaker.id,
           charName: speaker.name,
           color: speaker.color,
           expression: nextExpr,
           showStanding: speaker.showCutinStanding !== false,
           text: cleanText,
+        };
+        lastSyncedCutinIdRef.current = cutinPayload.id;
+        setSpeakerCutin(cutinPayload);
+        syncMetaDoc('cutin', { speakerCutin: cutinPayload });
+      }
+
+      // Check Cocofolia-style Keyword Triggered Cut-ins (public non-secret)
+      if (!isSecretRoll && !isWhisperChannel) {
+        const outcomeText = evalRes.diceResult?.outcome || '';
+        const matchedCutin = cutinPresets.find((ci) => {
+          const trig = (ci.triggerKeyword || '').trim();
+          if (!trig) return false;
+          return (
+            cleanText.toLowerCase().includes(trig.toLowerCase()) ||
+            outcomeText.toLowerCase().includes(trig.toLowerCase())
+          );
         });
+        if (matchedCutin) {
+          const bannerPayload = {
+            ...matchedCutin,
+            triggerId: `ci-trig-${Date.now()}`,
+          };
+          setActiveCutinBanner(bannerPayload);
+          syncMetaDoc('cutin', { cutinBanner: bannerPayload });
+          if (cutinBannerTimerRef.current) clearTimeout(cutinBannerTimerRef.current);
+          const dur = Math.max(1, Number(bannerPayload.duration) || 4) * 1000;
+          cutinBannerTimerRef.current = setTimeout(() => setActiveCutinBanner(null), dur);
+        }
       }
     },
     [
@@ -2829,8 +2986,10 @@ export default function App() {
       isGm,
       secretDiceMode,
       currentUser,
+      cutinPresets,
       syncCharacterDoc,
       syncMessageDoc,
+      syncMetaDoc,
       showToast,
     ]
   );
@@ -3169,6 +3328,9 @@ export default function App() {
       filter.type = 'lowpass';
       filter.frequency.value = 340;
 
+      master.gain.value = (bgmVolume / 100) * 0.09;
+      synthGainRef.current = master;
+
       osc1.connect(filter);
       osc2.connect(filter);
       filter.connect(master);
@@ -3182,7 +3344,31 @@ export default function App() {
     } catch {
       showToast('브라우저 오디오 컨텍스트를 시작할 수 없습니다.');
     }
-  }, [synthBgmActive, showToast]);
+  }, [synthBgmActive, bgmVolume, showToast]);
+
+  // Apply BGM Volume across YouTube iframe postMessage, <audio>, and Web Audio Synth
+  useEffect(() => {
+    if (directAudioRef.current) {
+      directAudioRef.current.volume = Math.max(0, Math.min(1, bgmVolume / 100));
+    }
+    if (synthGainRef.current) {
+      synthGainRef.current.gain.value = (bgmVolume / 100) * 0.09;
+    }
+    if (youtubeIframeRef.current?.contentWindow) {
+      try {
+        youtubeIframeRef.current.contentWindow.postMessage(
+          JSON.stringify({
+            event: 'command',
+            func: 'setVolume',
+            args: [bgmVolume],
+          }),
+          '*'
+        );
+      } catch {
+        // Ignore cross-origin postMessage errors
+      }
+    }
+  }, [bgmVolume, activeYoutubeId, directAudioUrl]);
 
   useEffect(() => {
     return () => {
@@ -3196,18 +3382,20 @@ export default function App() {
     };
   }, []);
 
-  // Safe YouTube embed URL avoiding Error 153
+  // Safe YouTube embed URL avoiding Error 153 with dynamic loop toggle
   const safeYoutubeEmbedSrc = useMemo(() => {
     if (!activeYoutubeId) return '';
     const params = new URLSearchParams({
       autoplay: '1',
-      loop: '1',
-      playlist: activeYoutubeId,
+      loop: bgmLoop ? '1' : '0',
       rel: '0',
       modestbranding: '1',
       playsinline: '1',
       enablejsapi: '1',
     });
+    if (bgmLoop) {
+      params.set('playlist', activeYoutubeId);
+    }
     if (
       typeof window !== 'undefined' &&
       window.location?.origin &&
@@ -3216,36 +3404,22 @@ export default function App() {
       params.set('origin', window.location.origin);
     }
     return `https://www.youtube.com/embed/${activeYoutubeId}?${params.toString()}`;
-  }, [activeYoutubeId]);
+  }, [activeYoutubeId, bgmLoop]);
 
   /* ==========================================================================
-     INITIAL ROOM CODE + SEAT GATE (SF INVESTIGATION WHITE / SKY-BLUE / GREY)
+     SEAT & SESSION ENTRY GATE SCREEN
      ========================================================================== */
   if (!currentUser) {
     return (
-      <div
-        style={{
-          backgroundColor: '#e9eef5',
-          backgroundImage: 'radial-gradient(#94a3b8 1px, transparent 1px)',
-          backgroundSize: '20px 20px',
-        }}
-        className="min-h-screen w-screen text-slate-900 flex items-center justify-center p-4 relative overflow-hidden"
-      >
-        <div
-          style={{
-            background:
-              'radial-gradient(circle at 50% 35%, rgba(14,165,233,0.16), rgba(233,238,245,0.85) 70%)',
-          }}
-          className="absolute inset-0 pointer-events-none"
-        />
-        <div className="relative z-10 w-full max-w-md bg-white/95 border-2 border-sky-500/80 rounded-2xl shadow-[0_24px_64px_rgba(15,23,42,0.16)] overflow-hidden">
-          <div className="px-6 py-5 bg-gradient-to-r from-sky-600 via-blue-600 to-sky-500 text-white relative overflow-hidden">
-            <div className="flex items-center justify-between relative z-10">
+      <div className="min-h-screen w-screen bg-[#e9eef5] text-slate-900 flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white border border-slate-300 rounded-2xl shadow-2xl overflow-hidden">
+          <div className="bg-gradient-to-r from-sky-700 via-sky-600 to-blue-700 px-6 py-5 text-white relative overflow-hidden">
+            <div className="flex items-center justify-between gap-2 relative z-10">
               <div className="flex items-center gap-2 font-black text-base tracking-tight">
-                <Crown className="w-5 h-5 text-sky-100" />
-                <span>ARKHAM CROSS-VERIFY // CoC 7E</span>
+                <Crown className="w-5 h-5 text-sky-200" />
+                <span>아컴 테이블탑 // CoC 7e VTT</span>
               </div>
-              <span className="px-2 py-0.5 rounded bg-white/20 border border-white/40 text-white text-[10px] font-mono font-bold">
+              <span className="px-2 py-0.5 rounded-full bg-white/20 text-[10px] font-mono font-extrabold">
                 {db ? 'SYNC: ONLINE' : 'LOCAL MODE'}
               </span>
             </div>
@@ -3538,6 +3712,26 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => setBgmPopoverOpen((v) => !v)}
+            title="유튜브 & 오디오 BGM 플레이어 (창을 닫아도 음악 유지)"
+            className={`px-2 py-1 rounded-md border text-[11px] font-bold flex items-center gap-1 ${
+              activeYoutubeId || directAudioUrl || synthBgmActive
+                ? 'bg-sky-600 border-sky-700 text-white shadow'
+                : 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-sky-50'
+            }`}
+          >
+            {activeYoutubeId || directAudioUrl || synthBgmActive ? (
+              <Volume2 className="w-3.5 h-3.5" />
+            ) : (
+              <VolumeX className="w-3.5 h-3.5 text-slate-500" />
+            )}
+            <span className="hidden xl:inline max-w-[120px] truncate">
+              {activeYoutubeTitle || 'BGM 플레이어'}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setAssetVaultModalOpen(true)}
             title="개인 전용 이미지 데이터 보관함 (비공유)"
             className="px-2 py-1 rounded-md bg-slate-100 hover:bg-sky-50 border border-slate-300 text-[11px] font-bold text-slate-700 flex items-center gap-1"
@@ -3567,26 +3761,6 @@ export default function App() {
           >
             <Palette className="w-3.5 h-3.5" />
             <span className="hidden lg:inline">{uiEditMode ? 'UI 편집 종료' : 'UI 디자인'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setBgmPopoverOpen((v) => !v)}
-            title="유튜브 & 오디오 BGM 재생기"
-            className={`px-2 py-1 rounded-md border text-[11px] font-bold flex items-center gap-1 ${
-              activeYoutubeId || directAudioUrl || synthBgmActive
-                ? 'bg-sky-600 border-sky-700 text-white shadow'
-                : 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-sky-50'
-            }`}
-          >
-            {activeYoutubeId || directAudioUrl || synthBgmActive ? (
-              <Volume2 className="w-3.5 h-3.5" />
-            ) : (
-              <VolumeX className="w-3.5 h-3.5 text-slate-500" />
-            )}
-            <span className="hidden xl:inline max-w-[110px] truncate">
-              {activeYoutubeTitle || 'BGM 플레이어'}
-            </span>
           </button>
 
           <button
@@ -3705,163 +3879,183 @@ export default function App() {
             window.addEventListener('pointermove', onMove);
             window.addEventListener('pointerup', onUp);
           }}
-          style={{
-            backgroundColor: activeScene?.tint || '#e9eef5',
-            backgroundImage: 'radial-gradient(rgba(2, 132, 199, 0.22) 1px, transparent 1px)',
-            backgroundSize: '24px 24px',
-          }}
+          style={{ backgroundColor: activeScene?.tint || '#e9eef5' }}
           className="flex-1 relative overflow-hidden cursor-grab active:cursor-grabbing"
         >
-          {/* BLURRED BACKGROUND LAYER (배경에만 흐림 및 투명도 적용) */}
+          {/* BLURRED AMBIENT SCENE BACKGROUND LAYER */}
           {(personalSceneMaps[activeSceneId] || activeScene?.bgImage) && (
             <div
               style={{
-                backgroundImage: `url(${personalSceneMaps[activeSceneId] || activeScene.bgImage})`,
-                backgroundSize: 'cover',
-                backgroundPosition: 'center',
+                backgroundImage: `url(${
+                  personalSceneMaps[activeSceneId] || activeScene.bgImage
+                })`,
                 opacity: activeScene?.bgOpacity ?? 0.45,
                 filter: `blur(${activeScene?.bgBlur ?? 6}px)`,
               }}
-              className="pointer-events-none absolute -inset-4 transition-all duration-200"
+              className="pointer-events-none absolute -inset-6 bg-cover bg-center transition-all duration-300"
             />
           )}
 
-          {/* SF INVESTIGATION TELEMETRY WATERMARK */}
-          <div className="pointer-events-none absolute bottom-16 right-6 z-0 hidden xl:flex flex-col items-end opacity-35 select-none">
-            <div className="flex items-center gap-1 mb-1">
-              <span className="w-3 h-3 rounded-r-full bg-sky-600" />
-              <span className="w-3 h-3 rounded-r-full bg-sky-600" />
-              <span className="w-3 h-3 rounded-r-full bg-sky-600" />
-              <span className="w-3 h-3 rounded-r-full bg-sky-600" />
-            </div>
-            <span className="text-[11px] font-mono font-black tracking-widest text-sky-800">
-              CROSS-VERIFICATION // TABLETOP GRID
-            </span>
-          </div>
-
-          {/* UI EDIT MODE FLOATING BANNER & HOVER SPEC TOOLTIP */}
-          {uiEditMode && (
-            <div className="no-board-zoom absolute top-3 left-1/2 -translate-x-1/2 z-40 bg-white/95 backdrop-blur-md border-2 border-sky-500 rounded-xl px-4 py-2 shadow-xl flex flex-col gap-1 text-xs max-w-xl">
-              <div className="flex items-center justify-between gap-3">
-                <span className="font-extrabold text-sky-700">
-                  🎨 UI 디자인 편집 모드 — 수정할 UI에 마우스를 올리면 권장 크기가 표시되며, 클릭 시 바로 변경됩니다.
+          {/* HONKAI: STAR RAIL STYLE ACTION ORDER TURN TRACKER HUD (VISIBLE TO ALL WHEN GM ENABLES) */}
+          {turnTrackerActive && topHudOpen && (
+            <div
+              style={{
+                left: leftDockOpen ? `${leftDockWidth + 12}px` : '16px',
+              }}
+              className="no-board-zoom absolute top-3 z-30 w-44 flex flex-col gap-1.5 transition-all duration-200"
+            >
+              <div className="px-2.5 py-1 rounded-md bg-slate-900/90 border border-sky-400/70 text-white flex items-center justify-between shadow-md">
+                <span className="text-[10px] font-mono font-black tracking-wider text-sky-300">
+                  ACTION ORDER · {roundCount}R
                 </span>
+                {isGm && (
+                  <button
+                    type="button"
+                    onClick={() => setTurnTrackerOpen((v) => !v)}
+                    title="GM 턴 설정 열기"
+                    className="text-[10px] font-bold text-sky-200 hover:text-white underline"
+                  >
+                    설정
+                  </button>
+                )}
+              </div>
+
+              {(() => {
+                const orderedTurns = [...turnEntries].sort(
+                  (a, b) => (Number(b.dex) || 0) - (Number(a.dex) || 0)
+                );
+                const activeIdx = orderedTurns.findIndex(
+                  (t) => t.id === activeTurnCharId || t.charId === activeTurnCharId
+                );
+                const rotatedTurns =
+                  activeIdx >= 0
+                    ? [
+                        ...orderedTurns.slice(activeIdx),
+                        ...orderedTurns.slice(0, activeIdx),
+                      ]
+                    : orderedTurns;
+
+                return rotatedTurns.map((entry, idx) => {
+                  const isNow = idx === 0;
+                  const linkedChar = characters[entry.charId];
+                  const portraitSrc =
+                    turnPortraits[entry.id] ||
+                    turnPortraits[entry.charId] ||
+                    personalStandings?.[entry.charId]?.[
+                      linkedChar?.expression || 'normal'
+                    ] ||
+                    '';
+                  const accent = entry.color || linkedChar?.color || '#0284c7';
+
+                  return (
+                    <div
+                      key={entry.id}
+                      onClick={() => {
+                        if (!isGm) return;
+                        setActiveTurnCharId(entry.id);
+                        syncMetaDoc('stage', {
+                          turnTracker: { activeTurnCharId: entry.id },
+                        });
+                      }}
+                      style={{
+                        borderLeftColor: accent,
+                      }}
+                      className={`relative rounded-r-lg border-l-4 overflow-hidden transition-all shadow-md ${
+                        isNow
+                          ? 'h-16 bg-gradient-to-r from-slate-900 via-slate-800 to-sky-950 border-y border-r border-sky-400 text-white scale-[1.03] origin-left'
+                          : 'h-11 bg-white/95 border-y border-r border-slate-300 text-slate-900 opacity-95 hover:opacity-100'
+                      } ${isGm ? 'cursor-pointer' : ''}`}
+                    >
+                      {portraitSrc && (
+                        <img
+                          src={portraitSrc}
+                          alt={entry.name}
+                          className={`absolute inset-y-0 left-0 object-cover object-top pointer-events-none ${
+                            isNow ? 'w-20 h-full opacity-95' : 'w-14 h-full opacity-90'
+                          }`}
+                        />
+                      )}
+                      <div
+                        className={`relative z-10 h-full flex items-center justify-between pr-2.5 ${
+                          portraitSrc
+                            ? isNow
+                              ? 'pl-20 bg-gradient-to-r from-transparent via-slate-900/75 to-slate-900/95'
+                              : 'pl-14 bg-gradient-to-r from-transparent via-white/85 to-white/95'
+                            : 'pl-2.5'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          {isNow && (
+                            <div className="text-[9px] font-mono font-extrabold text-sky-300 tracking-wider">
+                              ▶ NOW TURN
+                            </div>
+                          )}
+                          <div
+                            className={`truncate font-extrabold ${
+                              isNow ? 'text-xs text-white' : 'text-[11px] text-slate-900'
+                            }`}
+                          >
+                            {entry.name}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col items-end shrink-0 ml-1">
+                          <span
+                            className={`px-1.5 py-0.2 rounded font-mono font-black text-[10px] ${
+                              isNow
+                                ? 'bg-sky-500 text-white'
+                                : 'bg-slate-200 text-slate-800'
+                            }`}
+                          >
+                            {entry.dex}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                });
+              })()}
+
+              {isGm && turnEntries.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
-                    setUiEditMode(false);
-                    setEditingUiSlot(null);
-                    setHoveredUiSpecKey(null);
+                    const orderedTurns = [...turnEntries].sort(
+                      (a, b) => (Number(b.dex) || 0) - (Number(a.dex) || 0)
+                    );
+                    const curIdx = orderedTurns.findIndex(
+                      (t) => t.id === activeTurnCharId || t.charId === activeTurnCharId
+                    );
+                    const nextIdx = curIdx < 0 ? 0 : (curIdx + 1) % orderedTurns.length;
+                    const nextEntry = orderedTurns[nextIdx];
+                    const wrappedRound = curIdx >= 0 && nextIdx === 0 ? roundCount + 1 : roundCount;
+                    setActiveTurnCharId(nextEntry.id);
+                    if (wrappedRound !== roundCount) {
+                      setRoundCount(wrappedRound);
+                    }
+                    syncMetaDoc('stage', {
+                      roundCount: wrappedRound,
+                      turnTracker: {
+                        activeTurnCharId: nextEntry.id,
+                      },
+                    });
                   }}
-                  className="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-[11px] shrink-0"
+                  className="w-full py-1.5 rounded-md bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-[11px] shadow-md transition"
                 >
-                  완료
+                  ▶ 다음 턴 넘기기
                 </button>
-              </div>
-              {hoveredUiSpecKey && UI_SKIN_SPECS[hoveredUiSpecKey] && (
-                <div className="pt-1 border-t border-slate-200 text-[11px] text-slate-800 flex flex-wrap items-center gap-2">
-                  <span className="font-extrabold text-sky-700">
-                    [{UI_SKIN_SPECS[hoveredUiSpecKey].label}]
-                  </span>
-                  <span className="px-1.5 py-0.2 rounded bg-sky-100 text-sky-800 font-mono font-bold">
-                    권장 크기: {UI_SKIN_SPECS[hoveredUiSpecKey].size} · {UI_SKIN_SPECS[hoveredUiSpecKey].ratio}
-                  </span>
-                  <span className="text-slate-600">{UI_SKIN_SPECS[hoveredUiSpecKey].tip}</span>
-                </div>
               )}
             </div>
           )}
 
-          {/* FIREBASE SYNC DIAGNOSTIC BANNER (WHEN ERROR OR NO-CONFIG) */}
-          {firestoreSyncStatus !== 'connected' && !uiEditMode && (
-            <div className="no-board-zoom absolute top-3 right-3 z-40 max-w-sm bg-white/95 backdrop-blur-md border-2 border-amber-400 rounded-xl p-3 shadow-xl text-xs space-y-1.5">
-              <div className="flex items-center justify-between gap-2 font-extrabold text-amber-800">
-                <span>
-                  {firestoreSyncStatus === 'error'
-                    ? '⚠ Firebase 실시간 동기화 차단됨'
-                    : firestoreSyncStatus === 'connecting'
-                    ? '⏳ Firebase 서버 연결 중...'
-                    : 'ℹ 현재 로컬 저장 모드 (F5 저장 지원)'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFirestoreSyncStatus(db ? 'connecting' : 'no-config');
-                    setSyncRetryTick((t) => t + 1);
-                  }}
-                  className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-extrabold shrink-0"
-                >
-                  재연결
-                </button>
-              </div>
-              <p className="text-[11px] text-slate-700 leading-snug">
-                {firestoreSyncStatus === 'error'
-                  ? `원인: ${firestoreErrorMsg || '권한 거부'} — Firebase 콘솔 → Firestore Database → [규칙] 탭에서 allow read, write: if true; 로 고친 뒤 [게시]를 눌러주세요.`
-                  : firestoreSyncStatus === 'connecting'
-                  ? 'Firebase 프로젝트(trpg-b8fe4)에서 Firestore Database가 생성되어 있는지 확인해 주세요.'
-                  : 'index.html에 Firebase 키를 넣고 git push 하면 크롬·엣지 간 실시간 동기화가 켜집니다.'}
-              </p>
-            </div>
-          )}
-
-          {/* PUBLIC CLUE ARRIVAL ALERT BANNER */}
-          {publicClueAlert &&
-            !isGm &&
-            !(publicClueAlert.acknowledgedBy || []).includes(userRole) && (
-              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-40 w-[92%] max-w-lg bg-white/95 backdrop-blur-md border-2 border-sky-500 rounded-xl p-3 shadow-xl flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="p-2 rounded-lg bg-sky-100 text-sky-600 shrink-0 animate-bounce">
-                    <Bell className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-[10px] font-extrabold text-sky-600">
-                      새로운 전체 공개 단서 도착!
-                    </div>
-                    <div className="text-xs font-extrabold text-slate-900 truncate">
-                      {publicClueAlert.title}
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setActiveHandoutId(publicClueAlert.id)}
-                    className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-800 border border-slate-300"
-                  >
-                    열람
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const targetHo = handouts.find((h) => h.id === publicClueAlert.id);
-                      if (targetHo) {
-                        const updatedHo = {
-                          ...targetHo,
-                          acknowledgedBy: Array.from(
-                            new Set([...(targetHo.acknowledgedBy || []), userRole])
-                          ),
-                        };
-                        setHandouts((prev) =>
-                          prev.map((h) => (h.id === targetHo.id ? updatedHo : h))
-                        );
-                        syncHandoutDoc(updatedHo, false);
-                      }
-                      setPublicClueAlert(null);
-                      showToast('단서 확인 완료 상태로 표시되었습니다.');
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-extrabold text-white flex items-center gap-1 shadow"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    <span>확인 완료</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
           {/* TOP-LEFT COMPACT CHARACTER HUD (WHITE + SKY-BLUE + COOL-GREY) */}
           <div
             style={{
-              left: leftDockOpen ? `${leftDockWidth + 12}px` : '16px',
+              left: leftDockOpen
+                ? `${leftDockWidth + (turnTrackerActive ? 196 : 12)}px`
+                : turnTrackerActive
+                ? '200px'
+                : '16px',
               transform: topHudOpen ? 'translateY(0)' : 'translateY(-130%)',
             }}
             className="no-board-zoom absolute top-3 z-30 flex flex-col gap-2 transition-all duration-200"
@@ -4103,6 +4297,7 @@ export default function App() {
               const canDrag = isGm || ch.ownerSeat === userRole;
               const isSelected = selectedTokenId === ch.id;
               const isHovered = hoveredTokenId === ch.id;
+              const isDraggingThis = draggingTokenId === ch.id;
               const isCurrentTurn = activeTurnCharId === ch.id;
               const showAura = isSelected || isHovered || isCurrentTurn;
               const auraColor = ch.color || '#0284c7';
@@ -4116,6 +4311,9 @@ export default function App() {
                     left: `${ch.x}px`,
                     top: `${ch.y}px`,
                     transform: `scale(${ch.scale || 1})`,
+                    transition: isDraggingThis
+                      ? 'none'
+                      : 'left 0.36s cubic-bezier(0.22, 1, 0.36, 1), top 0.36s cubic-bezier(0.22, 1, 0.36, 1), transform 0.25s ease',
                   }}
                   onMouseEnter={() => setHoveredTokenId(ch.id)}
                   onMouseLeave={() =>
@@ -4128,21 +4326,29 @@ export default function App() {
                       showToast('본인 소유 탐사자 토큰만 이동할 수 있습니다.');
                       return;
                     }
+                    setDraggingTokenId(ch.id);
                     const startX = e.clientX;
                     const startY = e.clientY;
                     const origX = ch.x;
                     const origY = ch.y;
                     const onMove = (mv) => {
-                      const nx = origX + (mv.clientX - startX) / boardZoom;
-                      const ny = origY + (mv.clientY - startY) / boardZoom;
+                      const nx = Math.round(origX + (mv.clientX - startX) / boardZoom);
+                      const ny = Math.round(origY + (mv.clientY - startY) / boardZoom);
+                      const liveTok = { ...ch, x: nx, y: ny };
                       setCharacters((prev) => ({
                         ...prev,
-                        [ch.id]: { ...prev[ch.id], x: Math.round(nx), y: Math.round(ny) },
+                        [ch.id]: liveTok,
                       }));
+                      const now = Date.now();
+                      if (now - lastDragSyncTsRef.current > 90) {
+                        lastDragSyncTsRef.current = now;
+                        syncCharacterDoc(liveTok);
+                      }
                     };
                     const onUp = (upEv) => {
                       window.removeEventListener('pointermove', onMove);
                       window.removeEventListener('pointerup', onUp);
+                      setDraggingTokenId(null);
                       const finalX = Math.round(origX + (upEv.clientX - startX) / boardZoom);
                       const finalY = Math.round(origY + (upEv.clientY - startY) / boardZoom);
                       const updatedTok = { ...ch, x: finalX, y: finalY };
@@ -4274,34 +4480,44 @@ export default function App() {
           {/* REALISTIC 3D WIREFRAME TOP-DOWN DICE OVERLAY */}
           <MemoTopDownBoardDiceOverlay rollEvent={diceRollEvent} />
 
-          {/* COCOFOLIA-STYLE FULL-STAGE CUT-IN OVERLAY */}
+          {/* COCOFOLIA-STYLE FULL-STAGE CUT-IN OVERLAY (BANNER / CENTER / FLASH) */}
           {activeCutinBanner && (
             <div
               onClick={() => setActiveCutinBanner(null)}
-              className="no-board-zoom absolute inset-x-0 top-1/2 -translate-y-1/2 z-40 flex items-center justify-center pointer-events-auto cursor-pointer px-4"
+              className={`no-board-zoom absolute inset-0 z-40 flex items-center justify-center pointer-events-auto cursor-pointer px-4 ${
+                activeCutinBanner.style === 'flash' ? 'bg-sky-500/20 backdrop-blur-[2px]' : ''
+              }`}
             >
               <div
                 style={{
                   borderColor: activeCutinBanner.accentColor || '#0284c7',
-                  boxShadow: `0 0 45px ${activeCutinBanner.accentColor || '#0284c7'}44, 0 24px 60px rgba(15,23,42,0.28)`,
+                  boxShadow: `0 0 45px ${activeCutinBanner.accentColor || '#0284c7'}55, 0 24px 60px rgba(15,23,42,0.3)`,
                 }}
-                className="w-full max-w-2xl bg-white/95 backdrop-blur-md border-y-2 border-x rounded-xl overflow-hidden flex flex-col sm:flex-row items-center gap-4 p-4 animate-pulse"
+                className={`bg-white/95 backdrop-blur-md border-2 rounded-xl overflow-hidden transition-all ${
+                  activeCutinBanner.style === 'center'
+                    ? 'w-full max-w-lg flex flex-col items-center text-center p-5 gap-3'
+                    : 'w-full max-w-2xl flex flex-col sm:flex-row items-center gap-4 p-4'
+                }`}
               >
                 {activeCutinBanner.imageUrl && (
                   <img
                     src={activeCutinBanner.imageUrl}
                     alt={activeCutinBanner.title}
-                    className="w-full sm:w-56 h-36 object-cover rounded-lg border border-slate-300 shrink-0"
+                    className={
+                      activeCutinBanner.style === 'center'
+                        ? 'w-full max-h-64 object-contain rounded-lg border border-slate-300 bg-slate-50'
+                        : 'w-full sm:w-56 h-36 object-cover rounded-lg border border-slate-300 shrink-0'
+                    }
                   />
                 )}
-                <div className="flex-1 text-center sm:text-left space-y-1.5 min-w-0">
+                <div className="flex-1 space-y-1.5 min-w-0">
                   <div
                     style={{ color: activeCutinBanner.accentColor || '#0284c7' }}
                     className="text-[11px] font-mono font-extrabold tracking-widest uppercase"
                   >
                     CUT-IN // VISUAL SIGNAL
                   </div>
-                  <div className="text-lg sm:text-xl font-black text-slate-900 tracking-tight truncate">
+                  <div className="text-lg sm:text-xl font-black text-slate-900 tracking-tight break-words">
                     {activeCutinBanner.title}
                   </div>
                   {activeCutinBanner.subtitle && (
@@ -4314,24 +4530,113 @@ export default function App() {
             </div>
           )}
 
-          {/* YOUTUBE & AUDIO BGM FLOATING CONTROLLER (ERROR 153 FIXED + FALLBACKS) */}
+          {/* PERSISTENT BACKGROUND YOUTUBE & AUDIO ENGINE (KEEPS PLAYING EVEN WHEN POPOVER IS CLOSED) */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none fixed -left-[9999px] -top-[9999px] w-64 h-36 overflow-hidden opacity-0"
+          >
+            {activeYoutubeId && safeYoutubeEmbedSrc && (
+              <iframe
+                ref={youtubeIframeRef}
+                key={safeYoutubeEmbedSrc}
+                title="YouTube Persistent BGM Engine"
+                src={safeYoutubeEmbedSrc}
+                referrerPolicy="strict-origin-when-cross-origin"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                onLoad={() => {
+                  try {
+                    youtubeIframeRef.current?.contentWindow?.postMessage(
+                      JSON.stringify({
+                        event: 'command',
+                        func: 'setVolume',
+                        args: [bgmVolume],
+                      }),
+                      '*'
+                    );
+                  } catch {
+                    // Ignore
+                  }
+                }}
+                className="w-full h-full"
+              />
+            )}
+            {directAudioUrl && (
+              <audio
+                ref={directAudioRef}
+                src={directAudioUrl}
+                autoPlay
+                loop={bgmLoop}
+                onLoadedMetadata={(e) => {
+                  e.currentTarget.volume = Math.max(0, Math.min(1, bgmVolume / 100));
+                }}
+              />
+            )}
+          </div>
+
+          {/* YOUTUBE & AUDIO BGM FLOATING CONTROLLER (LEFT-ALIGNED, RENAME, LOOP, VOLUME) */}
           {bgmPopoverOpen && (
             <div
               onPointerDown={(e) => e.stopPropagation()}
               onWheel={(e) => e.stopPropagation()}
-              className="no-board-zoom absolute top-3 right-3 z-40 w-80 bg-white/95 backdrop-blur-md border border-slate-300 rounded-xl p-3 shadow-2xl space-y-2.5 text-xs text-slate-900"
+              style={{
+                left: leftDockOpen ? `${leftDockWidth + 12}px` : '16px',
+              }}
+              className="no-board-zoom absolute top-3 z-40 w-80 bg-white/95 backdrop-blur-md border border-slate-300 rounded-xl p-3 shadow-2xl space-y-2.5 text-xs text-slate-900"
             >
               <div className="flex items-center justify-between border-b border-slate-200 pb-1.5">
                 <span className="font-extrabold text-sky-700 flex items-center gap-1.5">
                   <Volume2 className="w-3.5 h-3.5" />
-                  <span>유튜브 · 오디오 BGM 플레이어</span>
+                  <span>멀티 BGM 플레이어 (창 닫아도 재생 유지)</span>
                 </span>
                 <button
                   type="button"
                   onClick={() => setBgmPopoverOpen(false)}
+                  title="창 접기 (노래는 계속 재생됩니다)"
                   className="text-slate-400 hover:text-slate-900"
                 >
                   <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {/* Volume Slider & Loop Toggle */}
+              <div className="p-2 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 flex-1">
+                  <Volume2 className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    value={bgmVolume}
+                    onChange={(e) => setBgmVolume(parseInt(e.target.value, 10))}
+                    className="w-full accent-sky-600"
+                  />
+                  <span className="font-mono font-bold text-[10px] text-slate-700 w-7 text-right">
+                    {bgmVolume}%
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextLoop = !bgmLoop;
+                    setBgmLoop(nextLoop);
+                    syncMetaDoc('bgm', {
+                      youtubeBgmSync: {
+                        videoId: activeYoutubeId,
+                        title: activeYoutubeTitle,
+                        loop: nextLoop,
+                        directAudioUrl,
+                      },
+                    });
+                    showToast(nextLoop ? '반복 재생이 켜졌습니다.' : '1회 재생으로 변경되었습니다.');
+                  }}
+                  className={`px-2 py-1 rounded border text-[10px] font-extrabold shrink-0 ${
+                    bgmLoop
+                      ? 'bg-sky-600 border-sky-700 text-white'
+                      : 'bg-white border-slate-300 text-slate-600'
+                  }`}
+                >
+                  {bgmLoop ? '🔁 반복 ON' : '➡ 1회 재생'}
                 </button>
               </div>
 
@@ -4340,7 +4645,7 @@ export default function App() {
                   type="text"
                   value={youtubeBgmInput}
                   onChange={(e) => setYoutubeBgmInput(e.target.value)}
-                  placeholder="유튜브 URL 또는 직접 오디오(.mp3) 링크"
+                  placeholder="유튜브 URL 또는 오디오(.mp3) 링크"
                   className="flex-1 min-w-0 bg-slate-50 border border-slate-300 rounded px-2 py-1.5 text-[11px] text-slate-900 focus:outline-none focus:border-sky-500"
                 />
                 <button
@@ -4353,8 +4658,16 @@ export default function App() {
                       if (synthBgmActive) toggleSynthBgm();
                       setDirectAudioUrl(raw);
                       setActiveYoutubeTitle('직접 오디오 BGM');
+                      syncMetaDoc('bgm', {
+                        youtubeBgmSync: {
+                          videoId: '',
+                          title: '직접 오디오 BGM',
+                          loop: bgmLoop,
+                          directAudioUrl: raw,
+                        },
+                      });
                       setYoutubeBgmInput('');
-                      showToast('오디오 링크 재생을 시작합니다.');
+                      showToast('모든 플레이어에게 오디오 BGM이 동기화 재생됩니다.');
                       return;
                     }
                     const vid = extractYouTubeVideoId(raw);
@@ -4383,11 +4696,16 @@ export default function App() {
                         ? prev
                         : [{ id: `yt-${Date.now()}`, title: fetchedTitle, videoId: vid }, ...prev]
                     );
-                    if (isGm) {
-                      syncMetaDoc('bgm', { youtubeBgmSync: { videoId: vid, title: fetchedTitle } });
-                    }
+                    syncMetaDoc('bgm', {
+                      youtubeBgmSync: {
+                        videoId: vid,
+                        title: fetchedTitle,
+                        loop: bgmLoop,
+                        directAudioUrl: '',
+                      },
+                    });
                     setYoutubeBgmInput('');
-                    showToast('유튜브 BGM 재생을 시작합니다.');
+                    showToast('모든 플레이어에게 유튜브 BGM이 동기화 재생됩니다.');
                   }}
                   className="px-2.5 py-1.5 rounded bg-sky-600 hover:bg-sky-500 text-white font-bold shrink-0"
                 >
@@ -4421,96 +4739,149 @@ export default function App() {
                       if (synthBgmActive) toggleSynthBgm();
                       setDirectAudioUrl(objUrl);
                       setActiveYoutubeTitle(f.name);
-                      showToast(`'${f.name}' 오디오를 재생합니다.`);
+                      showToast(`'${f.name}' 로컬 오디오를 재생합니다.`);
                     }}
                   />
                 </label>
               </div>
 
-              <div className="space-y-1 max-h-28 overflow-y-auto">
+              {/* Playlist with Inline Title Rename & Delete */}
+              <div className="space-y-1 max-h-36 overflow-y-auto">
                 {bgmPlaylist.map((track) => {
                   const playing = activeYoutubeId === track.videoId;
+                  const isRenaming = editingBgmTrackId === track.id;
                   return (
                     <div
                       key={track.id}
                       onClick={() => {
+                        if (isRenaming) return;
                         setDirectAudioUrl('');
                         if (synthBgmActive) toggleSynthBgm();
                         setActiveYoutubeId(track.videoId);
                         setActiveYoutubeTitle(track.title);
-                        if (isGm) {
-                          syncMetaDoc('bgm', {
-                            youtubeBgmSync: { videoId: track.videoId, title: track.title },
-                          });
-                        }
+                        syncMetaDoc('bgm', {
+                          youtubeBgmSync: {
+                            videoId: track.videoId,
+                            title: track.title,
+                            loop: bgmLoop,
+                            directAudioUrl: '',
+                          },
+                        });
                       }}
-                      className={`px-2 py-1.5 rounded border cursor-pointer flex items-center justify-between gap-2 ${
+                      className={`px-2 py-1.5 rounded border cursor-pointer flex items-center justify-between gap-1.5 ${
                         playing
                           ? 'bg-sky-50 border-sky-500 text-sky-900 font-bold'
                           : 'bg-slate-50 border-slate-200 hover:border-sky-300 text-slate-700'
                       }`}
                     >
-                      <span className="truncate text-[11px]">{track.title}</span>
-                      <span className="text-[10px] text-sky-600 shrink-0">
-                        {playing ? '● 재생중' : '▶'}
-                      </span>
+                      {isRenaming ? (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="flex-1 flex items-center gap-1"
+                        >
+                          <input
+                            type="text"
+                            value={editingBgmTitleDraft}
+                            onChange={(e) => setEditingBgmTitleDraft(e.target.value)}
+                            className="flex-1 bg-white border border-sky-500 rounded px-1.5 py-0.5 text-[11px]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextName = editingBgmTitleDraft.trim() || track.title;
+                              setBgmPlaylist((prev) =>
+                                prev.map((t) =>
+                                  t.id === track.id ? { ...t, title: nextName } : t
+                                )
+                              );
+                              if (playing) {
+                                setActiveYoutubeTitle(nextName);
+                                syncMetaDoc('bgm', {
+                                  youtubeBgmSync: {
+                                    videoId: track.videoId,
+                                    title: nextName,
+                                    loop: bgmLoop,
+                                    directAudioUrl: '',
+                                  },
+                                });
+                              }
+                              setEditingBgmTrackId(null);
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-sky-600 text-white text-[10px] font-bold"
+                          >
+                            저장
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <span className="truncate text-[11px] flex-1">{track.title}</span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingBgmTrackId(track.id);
+                                setEditingBgmTitleDraft(track.title);
+                              }}
+                              title="곡 이름 수정"
+                              className="p-0.5 rounded hover:bg-slate-200 text-slate-500 hover:text-sky-700"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setBgmPlaylist((prev) => prev.filter((t) => t.id !== track.id));
+                              }}
+                              title="목록에서 제거"
+                              className="p-0.5 rounded hover:bg-rose-100 text-slate-400 hover:text-rose-600"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                            <span className="text-[10px] text-sky-600 font-bold ml-0.5">
+                              {playing ? '● 재생중' : '▶'}
+                            </span>
+                          </div>
+                        </>
+                      )}
                     </div>
                   );
                 })}
               </div>
 
-              {directAudioUrl && (
-                <div className="pt-1 border-t border-slate-200 space-y-1.5">
-                  <audio src={directAudioUrl} controls autoPlay loop className="w-full h-8" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDirectAudioUrl('');
-                      setActiveYoutubeTitle('');
-                    }}
-                    className="w-full py-1 rounded bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-[11px]"
-                  >
-                    오디오 정지
-                  </button>
-                </div>
-              )}
-
-              {activeYoutubeId && safeYoutubeEmbedSrc && (
-                <div className="space-y-1.5 pt-1 border-t border-slate-200">
-                  <div className="rounded-lg overflow-hidden border border-slate-300 bg-slate-950 aspect-video">
-                    <iframe
-                      key={safeYoutubeEmbedSrc}
-                      title="YouTube BGM Player"
-                      src={safeYoutubeEmbedSrc}
-                      referrerPolicy="strict-origin-when-cross-origin"
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                      allowFullScreen
-                      className="w-full h-full"
-                    />
-                  </div>
-                  <div className="flex items-center justify-between gap-1.5">
+              {(activeYoutubeId || directAudioUrl || synthBgmActive) && (
+                <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-200">
+                  {activeYoutubeId && (
                     <a
                       href={`https://www.youtube.com/watch?v=${activeYoutubeId}`}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-700 font-bold text-[10px]"
                     >
-                      새 창에서 열기 ↗
+                      유튜브 열기 ↗
                     </a>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveYoutubeId('');
-                        setActiveYoutubeTitle('');
-                        if (isGm) {
-                          syncMetaDoc('bgm', { youtubeBgmSync: { videoId: '', title: '' } });
-                        }
-                      }}
-                      className="flex-1 py-1 rounded bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-[11px]"
-                    >
-                      BGM 정지
-                    </button>
-                  </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveYoutubeId('');
+                      setDirectAudioUrl('');
+                      setActiveYoutubeTitle('');
+                      if (synthBgmActive) toggleSynthBgm();
+                      syncMetaDoc('bgm', {
+                        youtubeBgmSync: {
+                          videoId: '',
+                          title: '',
+                          loop: bgmLoop,
+                          directAudioUrl: '',
+                        },
+                      });
+                    }}
+                    className="flex-1 py-1 rounded bg-rose-100 hover:bg-rose-200 text-rose-800 font-bold text-[11px]"
+                  >
+                    전체 BGM 정지
+                  </button>
                 </div>
               )}
             </div>
@@ -5046,626 +5417,885 @@ export default function App() {
                             id: newId,
                             name: `신규 탐사자 ${Object.keys(characters).length + 1}`,
                             ownerSeat: userRole,
-                            x: 340 + Math.floor(Math.random() * 80),
-                            y: 220 + Math.floor(Math.random() * 80),
+                            x: 340,
+                            y: 240,
                           };
                           setCharacters((prev) => ({ ...prev, [newId]: created }));
                           setActiveCharId(newId);
                           syncCharacterDoc(created);
-                          showToast('새 캐릭터가 추가되었습니다.');
                         }}
-                        className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white font-bold text-[10px] shrink-0"
+                        className="px-2.5 py-1 rounded bg-sky-600 text-white font-bold text-[11px] shrink-0"
                       >
-                        + 캐릭터
+                        + 캐릭터 추가
                       </button>
                     </div>
 
-                    {/* Cut-in Standing Toggle + Unified Nickname/Rim-Light Color */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-slate-50 border border-slate-200">
-                      <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-800 cursor-pointer">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                          탐사자 / NPC 이름
+                        </label>
                         <input
-                          type="checkbox"
-                          checked={activeChar.showCutinStanding !== false}
+                          type="text"
+                          value={activeChar.name}
                           onChange={(e) => {
-                            const updated = {
-                              ...activeChar,
-                              showCutinStanding: e.target.checked,
-                            };
+                            const updated = { ...activeChar, name: e.target.value };
                             setCharacters((prev) => ({ ...prev, [activeChar.id]: updated }));
                             syncCharacterDoc(updated);
                           }}
-                          className="accent-sky-600"
-                        />
-                        <span>대사창과 함께 스탠딩 띄우기</span>
-                      </label>
-
-                      <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700">
-                        <span>닉네임·광선 색</span>
-                        <input
-                          type="color"
-                          value={activeChar.color || '#0284c7'}
-                          onChange={(e) => {
-                            const updated = { ...activeChar, color: e.target.value };
-                            setCharacters((prev) => ({ ...prev, [activeChar.id]: updated }));
-                            syncCharacterDoc(updated);
-                          }}
-                          className="w-6 h-6 rounded border border-slate-300 cursor-pointer"
-                        />
-                      </label>
-                    </div>
-
-                    {/* Thumbnail Framing Controls */}
-                    <div className="grid grid-cols-3 gap-2 p-2 rounded-lg bg-slate-50 border border-slate-200 text-[10px]">
-                      <div>
-                        <span className="font-bold text-slate-600">
-                          썸네일 배율 ({Math.round((activeChar.thumbZoom || 1) * 100)}%)
-                        </span>
-                        <input
-                          type="range"
-                          min="0.7"
-                          max="1.8"
-                          step="0.05"
-                          value={activeChar.thumbZoom || 1}
-                          onChange={(e) => {
-                            const updated = {
-                              ...activeChar,
-                              thumbZoom: parseFloat(e.target.value),
-                            };
-                            setCharacters((prev) => ({ ...prev, [activeChar.id]: updated }));
-                          }}
-                          className="w-full accent-sky-600"
+                          className="w-full bg-slate-50 border border-slate-300 rounded px-2 py-1 font-bold text-xs"
                         />
                       </div>
                       <div>
-                        <span className="font-bold text-slate-600">
-                          상하 위치 ({activeChar.thumbOffsetY || 0}px)
-                        </span>
-                        <input
-                          type="range"
-                          min="-40"
-                          max="40"
-                          step="2"
-                          value={activeChar.thumbOffsetY || 0}
-                          onChange={(e) => {
-                            const updated = {
-                              ...activeChar,
-                              thumbOffsetY: parseInt(e.target.value, 10),
-                            };
-                            setCharacters((prev) => ({ ...prev, [activeChar.id]: updated }));
-                          }}
-                          className="w-full accent-sky-600"
-                        />
-                      </div>
-                      <div className="flex items-end">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const updated = { ...activeChar, thumbZoom: 1, thumbOffsetY: 0 };
-                            setCharacters((prev) => ({ ...prev, [activeChar.id]: updated }));
-                          }}
-                          className="w-full py-1 rounded bg-white hover:bg-slate-200 border border-slate-300 font-bold text-slate-700"
-                        >
-                          썸네일 재설정
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Square 4-Column Expression Thumbnail Grid */}
-                    <div className="grid grid-cols-4 gap-2 max-h-56 overflow-y-auto pr-1">
-                      {(activeChar.expressions || []).map((ex) => {
-                        const isCurrent = (activeChar.expression || 'normal') === ex.id;
-                        const imgSrc = personalStandings?.[activeChar.id]?.[ex.id];
-                        return (
-                          <div
-                            key={ex.id}
-                            onClick={() => {
-                              const updated = { ...activeChar, expression: ex.id };
+                        <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                          소유 좌석 & 강조색
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={activeChar.ownerSeat}
+                            disabled={!isGm}
+                            onChange={(e) => {
+                              const updated = { ...activeChar, ownerSeat: e.target.value };
                               setCharacters((prev) => ({ ...prev, [activeChar.id]: updated }));
                               syncCharacterDoc(updated);
                             }}
-                            className={`aspect-square rounded-lg border-2 relative overflow-hidden cursor-pointer flex flex-col justify-end bg-slate-100 transition ${
-                              isCurrent
-                                ? 'border-sky-500 ring-2 ring-sky-200'
-                                : 'border-slate-300 hover:border-sky-400'
-                            }`}
+                            className="flex-1 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-xs"
                           >
-                            {imgSrc ? (
-                              <img
-                                src={imgSrc}
-                                alt={ex.label}
-                                style={{
-                                  transform: `scale(${activeChar.thumbZoom || 1}) translateY(${
-                                    activeChar.thumbOffsetY || 0
-                                  }px)`,
-                                }}
-                                className="absolute inset-0 w-full h-full object-contain object-top"
-                              />
-                            ) : (
-                              <div className="absolute inset-0 flex items-center justify-center scale-75">
-                                <CharacterStandingArt
-                                  char={activeChar}
-                                  expressionOverride={ex.id}
-                                  personalStandings={personalStandings}
-                                />
-                              </div>
-                            )}
+                            {['gm', 'ho1', 'ho2', 'ho3', 'ho4'].map((s) => (
+                              <option key={s} value={s}>
+                                {s.toUpperCase()}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="color"
+                            value={activeChar.color || '#0284c7'}
+                            onChange={(e) => {
+                              const updated = { ...activeChar, color: e.target.value };
+                              setCharacters((prev) => ({ ...prev, [activeChar.id]: updated }));
+                              syncCharacterDoc(updated);
+                            }}
+                            className="w-7 h-7 rounded border border-slate-300 cursor-pointer"
+                          />
+                        </div>
+                      </div>
+                    </div>
 
-                            <label
-                              onClick={(e) => e.stopPropagation()}
-                              title="표정 이미지 업로드"
-                              className="absolute top-1 right-1 px-1 py-0.2 rounded bg-white/90 border border-slate-300 text-[9px] font-bold text-sky-700 cursor-pointer hover:bg-sky-50 z-10"
-                            >
-                              IMG
-                              <input
-                                type="file"
-                                accept="image/*"
-                                className="hidden"
-                                onChange={(e) => {
-                                  const f = e.target.files?.[0];
-                                  if (!f) return;
-                                  const reader = new FileReader();
-                                  reader.onload = () => {
-                                    const dataUrl = String(reader.result || '');
-                                    setPersonalStandings((prev) => ({
-                                      ...prev,
-                                      [activeChar.id]: {
-                                        ...(prev[activeChar.id] || {}),
-                                        [ex.id]: dataUrl,
-                                      },
-                                    }));
-                                    savePersonalAsset({
-                                      id: `asset-${Date.now()}`,
-                                      ownerKey: currentUser?.id || 'guest',
-                                      category: '캐릭터',
-                                      name: `${activeChar.name}_${ex.label}`,
-                                      dataUrl,
-                                      sizeBytes: f.size,
-                                    });
-                                    showToast(`${ex.label} 스탠딩 이미지가 개인 보관함에 저장되었습니다.`);
-                                  };
-                                  reader.readAsDataURL(f);
-                                }}
-                              />
-                            </label>
+                    <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="font-extrabold text-sky-800">
+                          표정 전환 및 개인 스탠딩 이미지 등록
+                        </span>
+                        <label className="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white font-bold text-[10px] cursor-pointer">
+                          📷 현재 표정 이미지
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (!f) return;
+                              const reader = new FileReader();
+                              reader.onload = () => {
+                                const dataUrl = String(reader.result || '');
+                                setPersonalStandings((prev) => ({
+                                  ...prev,
+                                  [activeChar.id]: {
+                                    ...(prev[activeChar.id] || {}),
+                                    [activeChar.expression || 'normal']: dataUrl,
+                                  },
+                                }));
+                                showToast('현재 표정 스탠딩 이미지가 등록되었습니다.');
+                              };
+                              reader.readAsDataURL(f);
+                            }}
+                          />
+                        </label>
+                      </div>
 
-                            <div
-                              className={`relative z-10 px-1.5 py-0.5 text-center text-[10px] font-extrabold truncate ${
-                                isCurrent
-                                  ? 'bg-sky-600 text-white'
-                                  : 'bg-slate-900/75 text-white'
+                      <div className="flex flex-wrap gap-1">
+                        {(activeChar.expressions || []).map((ex) => {
+                          const active = activeChar.expression === ex.id;
+                          return (
+                            <button
+                              key={ex.id}
+                              type="button"
+                              onClick={() => {
+                                const updated = { ...activeChar, expression: ex.id };
+                                setCharacters((prev) => ({ ...prev, [activeChar.id]: updated }));
+                                syncCharacterDoc(updated);
+                              }}
+                              className={`px-2 py-1 rounded border text-[11px] font-bold ${
+                                active
+                                  ? 'bg-sky-600 text-white border-sky-700'
+                                  : 'bg-white border-slate-300 text-slate-700 hover:border-sky-400'
                               }`}
                             >
                               {ex.label}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+                            </button>
+                          );
+                        })}
+                      </div>
 
-                    {/* Add New @Expression Slot */}
-                    <div className="flex items-center gap-1.5 pt-1">
-                      <input
-                        type="text"
-                        value={newExprLabel}
-                        onChange={(e) => setNewExprLabel(e.target.value)}
-                        placeholder="새 차분명 (예: @미소)"
-                        className="flex-1 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-xs"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const raw = newExprLabel.trim();
-                          if (!raw) return;
-                          const label = raw.startsWith('@') ? raw : `@${raw}`;
-                          const id = `expr-${Date.now()}`;
-                          const updated = {
-                            ...activeChar,
-                            expressions: [...(activeChar.expressions || []), { id, label }],
-                          };
-                          setCharacters((prev) => ({ ...prev, [activeChar.id]: updated }));
-                          syncCharacterDoc(updated);
-                          setNewExprLabel('');
-                        }}
-                        className="px-3 py-1 rounded bg-sky-600 text-white font-bold text-xs"
-                      >
-                        + 차분 추가
-                      </button>
+                      <div className="flex items-center justify-between pt-1">
+                        <span className="text-[11px] font-bold text-slate-600">
+                          토큰 크기 ({Math.round((activeChar.scale || 1) * 100)}%)
+                        </span>
+                        <input
+                          type="range"
+                          min="0.6"
+                          max="1.8"
+                          step="0.1"
+                          value={activeChar.scale || 1}
+                          onChange={(e) => {
+                            const updated = {
+                              ...activeChar,
+                              scale: parseFloat(e.target.value),
+                            };
+                            setCharacters((prev) => ({ ...prev, [activeChar.id]: updated }));
+                            syncCharacterDoc(updated);
+                          }}
+                          className="w-40 accent-sky-600"
+                        />
+                      </div>
                     </div>
                   </div>
                 )}
 
-                {sheetTab === 'stats' && (() => {
-                  const derived = computeCoc7Derived(activeChar.stats);
-                  return (
-                    <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
-                      <div className="grid grid-cols-4 gap-1.5">
-                        {Object.entries(activeChar.stats || {}).map(([k, v]) => (
+                {sheetTab === 'stats' && (
+                  <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {Object.entries(activeChar.stats || {}).map(([statKey, val]) => (
+                        <div
+                          key={statKey}
+                          className="p-1.5 rounded bg-slate-50 border border-slate-200 text-center"
+                        >
+                          <div className="text-[10px] font-extrabold text-sky-800">{statKey}</div>
+                          <input
+                            type="number"
+                            value={val}
+                            onChange={(e) => {
+                              const nextVal = parseInt(e.target.value, 10) || 0;
+                              const nextStats = { ...activeChar.stats, [statKey]: nextVal };
+                              const derived = computeCoc7Derived(nextStats);
+                              const updated = {
+                                ...activeChar,
+                                stats: nextStats,
+                                hp: { ...activeChar.hp, max: derived.maxHp },
+                                mp: { ...activeChar.mp, max: derived.maxMp },
+                              };
+                              setCharacters((prev) => ({ ...prev, [activeChar.id]: updated }));
+                              syncCharacterDoc(updated);
+                            }}
+                            className="w-full mt-0.5 bg-white border border-slate-300 rounded text-center font-mono font-bold text-xs py-0.5"
+                          />
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-extrabold text-slate-700">
+                        기능치 목록 (클릭 시 즉시 판정)
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {Object.entries(activeChar.skills || {}).map(([skName, skVal]) => (
                           <div
-                            key={k}
-                            className="p-1.5 rounded bg-slate-50 border border-slate-200 flex items-center justify-between"
+                            key={skName}
+                            className="px-2 py-1 rounded bg-slate-50 border border-slate-200 flex items-center justify-between gap-1"
                           >
-                            <span className="font-extrabold text-sky-800 text-[10px]">{k}</span>
+                            <button
+                              type="button"
+                              onClick={() => executeChatOrCommand(`CC<=${skVal} ${skName}`)}
+                              className="font-bold text-slate-800 hover:text-sky-600 truncate text-left"
+                            >
+                              {skName}
+                            </button>
                             <input
                               type="number"
-                              value={v}
+                              value={skVal}
                               onChange={(e) => {
-                                const val = parseInt(e.target.value, 10) || 0;
-                                const nextStats = { ...activeChar.stats, [k]: val };
-                                const nextDer = computeCoc7Derived(nextStats);
+                                const nextVal = parseInt(e.target.value, 10) || 0;
                                 const updated = {
                                   ...activeChar,
-                                  stats: nextStats,
-                                  hp: {
-                                    cur: Math.min(activeChar.hp.cur, nextDer.maxHp),
-                                    max: nextDer.maxHp,
-                                  },
-                                  mp: {
-                                    cur: Math.min(activeChar.mp.cur, nextDer.maxMp),
-                                    max: nextDer.maxMp,
-                                  },
+                                  skills: { ...activeChar.skills, [skName]: nextVal },
                                 };
                                 setCharacters((prev) => ({ ...prev, [activeChar.id]: updated }));
                                 syncCharacterDoc(updated);
                               }}
-                              className="w-11 bg-white border border-slate-300 rounded px-1 py-0.5 text-right font-mono font-bold text-xs"
+                              className="w-12 bg-white border border-slate-300 rounded text-center font-mono text-[11px]"
                             />
                           </div>
                         ))}
                       </div>
-
-                      <div className="p-2 rounded bg-sky-50 border border-sky-200 flex flex-wrap items-center justify-between gap-2 text-[10px] font-extrabold text-sky-900">
-                        <span>자동 파생치:</span>
-                        <span>최대HP {derived.maxHp}</span>
-                        <span>최대MP {derived.maxMp}</span>
-                        <span>이동력 {derived.mov}</span>
-                        <span>DB {derived.db}</span>
-                        <span>체격 {derived.build}</span>
-                      </div>
-
-                      {/* Skill List + Growth Checkboxes */}
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between">
-                          <span className="font-extrabold text-slate-700 text-[11px]">
-                            기능치 목록 (★ 성장 체크)
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const checkedKeys = Object.keys(activeChar.checkedSkills || {}).filter(
-                                (k) => activeChar.checkedSkills[k]
-                              );
-                              if (!checkedKeys.length) {
-                                showToast('성장 체크(★)된 기능이 없습니다.');
-                                return;
-                              }
-                              const nextSkills = { ...activeChar.skills };
-                              const logs = [];
-                              for (const sk of checkedKeys) {
-                                const curVal = nextSkills[sk] || 0;
-                                const roll = Math.floor(Math.random() * 100) + 1;
-                                if (roll > curVal || roll >= 96) {
-                                  const gain = Math.floor(Math.random() * 10) + 1;
-                                  nextSkills[sk] = curVal + gain;
-                                  logs.push(`${sk}(${curVal}): ${roll} > 성공! +${gain} → ${curVal + gain}`);
-                                } else {
-                                  logs.push(`${sk}(${curVal}): ${roll} ≤ 실패`);
-                                }
-                              }
-                              const updated = {
-                                ...activeChar,
-                                skills: nextSkills,
-                                checkedSkills: {},
-                              };
-                              setCharacters((prev) => ({ ...prev, [activeChar.id]: updated }));
-                              syncCharacterDoc(updated);
-                              executeChatOrCommand(
-                                `[조사자 성장 단계 일괄 판정]\n${logs.join('\n')}`
-                              );
-                            }}
-                            className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white font-bold text-[10px]"
-                          >
-                            체크 기능 일괄 성장 굴림
-                          </button>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-1.5">
-                          {Object.entries(activeChar.skills || {}).map(([sk, val]) => {
-                            const checked = Boolean(activeChar.checkedSkills?.[sk]);
-                            return (
-                              <div
-                                key={sk}
-                                className="p-1.5 rounded bg-white border border-slate-200 flex items-center justify-between gap-1"
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const updated = {
-                                      ...activeChar,
-                                      checkedSkills: {
-                                        ...(activeChar.checkedSkills || {}),
-                                        [sk]: !checked,
-                                      },
-                                    };
-                                    setCharacters((prev) => ({
-                                      ...prev,
-                                      [activeChar.id]: updated,
-                                    }));
-                                  }}
-                                  className={`text-xs ${
-                                    checked ? 'text-amber-500' : 'text-slate-300'
-                                  }`}
-                                >
-                                  ★
-                                </button>
-                                <span
-                                  onClick={() => executeChatOrCommand(`CC<=${val} ${sk}`)}
-                                  title="클릭하여 즉시 판정"
-                                  className="flex-1 truncate font-bold text-slate-800 cursor-pointer hover:text-sky-600"
-                                >
-                                  {sk}
-                                </span>
-                                <input
-                                  type="number"
-                                  value={val}
-                                  onChange={(e) => {
-                                    const nextVal = parseInt(e.target.value, 10) || 0;
-                                    const updated = {
-                                      ...activeChar,
-                                      skills: { ...activeChar.skills, [sk]: nextVal },
-                                    };
-                                    setCharacters((prev) => ({
-                                      ...prev,
-                                      [activeChar.id]: updated,
-                                    }));
-                                    syncCharacterDoc(updated);
-                                  }}
-                                  className="w-11 bg-slate-50 border border-slate-300 rounded px-1 py-0.5 text-right font-mono font-bold text-xs"
-                                />
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
                     </div>
-                  );
-                })()}
+                  </div>
+                )}
 
                 {sheetTab === 'json' && (
                   <div className="space-y-2">
                     <p className="text-[11px] text-slate-600">
-                      코코포리아 클립보드 JSON(<code>kind: &quot;character&quot;</code>)을 붙여넣어 새 탐사자로 추가하거나 현재 시트를 덮어쓸 수 있습니다.
+                      코코포리아(CCFOLIA) 캐릭터 클립보드 JSON을 붙여넣어 기능치와 팔레트를 한 번에 가져옵니다.
                     </p>
                     <textarea
-                      rows={6}
-                      value={jsonPasteText}
-                      onChange={(e) => setJsonPasteText(e.target.value)}
-                      placeholder='{"kind":"character","data":{"name":"탐사자","params":[...],"status":[...],"commands":"..."}}'
+                      rows={5}
+                      placeholder='{"kind":"character","data":{"name":"...","params":[...],"commands":"..."}}'
+                      onBlur={(e) => {
+                        const raw = e.target.value.trim();
+                        if (!raw) return;
+                        try {
+                          const parsed = JSON.parse(raw);
+                          const d = parsed.data || parsed;
+                          const nextStats = { ...activeChar.stats };
+                          const nextSkills = { ...activeChar.skills };
+                          (d.params || []).forEach((p) => {
+                            if (nextStats[p.label] !== undefined) {
+                              nextStats[p.label] = parseInt(p.value, 10) || nextStats[p.label];
+                            } else if (p.label) {
+                              nextSkills[p.label] = parseInt(p.value, 10) || 50;
+                            }
+                          });
+                          const updated = {
+                            ...activeChar,
+                            name: d.name || activeChar.name,
+                            stats: nextStats,
+                            skills: nextSkills,
+                            paletteText: d.commands || activeChar.paletteText,
+                          };
+                          setCharacters((prev) => ({ ...prev, [activeChar.id]: updated }));
+                          syncCharacterDoc(updated);
+                          showToast('코코포리아 JSON 캐릭터 데이터를 불러왔습니다.');
+                        } catch {
+                          showToast('올바른 코코포리아 JSON 형식이 아닙니다.');
+                        }
+                      }}
                       className="w-full bg-slate-50 border border-slate-300 rounded p-2 font-mono text-[11px]"
                     />
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          try {
-                            const parsed = JSON.parse(jsonPasteText);
-                            const d = parsed.data || parsed;
-                            const nextSkills = { ...(activeChar.skills || {}) };
-                            const nextStats = { ...(activeChar.stats || {}) };
-                            (d.params || []).forEach((p) => {
-                              const num = parseInt(p.value, 10);
-                              if (!Number.isNaN(num)) {
-                                if (nextStats[p.label] !== undefined) nextStats[p.label] = num;
-                                else nextSkills[p.label] = num;
-                              }
-                            });
-                            const findStatus = (lbl, fallback) => {
-                              const st = (d.status || []).find((s) => s.label === lbl);
-                              return st
-                                ? { cur: Number(st.value) || fallback, max: Number(st.max) || fallback }
-                                : { cur: fallback, max: fallback };
-                            };
-                            const newId = `char-imp-${Date.now()}`;
-                            const importedChar = {
-                              ...INITIAL_CHARACTERS['char-ho1'],
-                              id: newId,
-                              name: d.name || '가져온 탐사자',
-                              ownerSeat: userRole,
-                              color: d.color || '#0284c7',
-                              hp: findStatus('HP', 12),
-                              mp: findStatus('MP', 12),
-                              san: findStatus('SAN', 60),
-                              luck: findStatus('행운', 55),
-                              stats: nextStats,
-                              skills: nextSkills,
-                              paletteText: d.commands || activeChar.paletteText,
-                            };
-                            setCharacters((prev) => ({ ...prev, [newId]: importedChar }));
-                            setActiveCharId(newId);
-                            syncCharacterDoc(importedChar);
-                            setJsonPasteText('');
-                            showToast(`'${importedChar.name}' 캐릭터가 새로 추가되었습니다!`);
-                          } catch {
-                            showToast('올바른 코코포리아 JSON 형식이 아닙니다.');
-                          }
-                        }}
-                        className="flex-1 py-1.5 rounded bg-sky-600 hover:bg-sky-500 text-white font-extrabold"
-                      >
-                        새 탐사자로 추가
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const exportObj = {
-                            kind: 'character',
-                            data: {
-                              name: activeChar.name,
-                              color: activeChar.color,
-                              status: [
-                                { label: 'HP', value: activeChar.hp.cur, max: activeChar.hp.max },
-                                { label: 'MP', value: activeChar.mp.cur, max: activeChar.mp.max },
-                                { label: 'SAN', value: activeChar.san.cur, max: activeChar.san.max },
-                                { label: '행운', value: activeChar.luck.cur, max: activeChar.luck.max },
-                              ],
-                              params: [
-                                ...Object.entries(activeChar.stats || {}).map(([label, value]) => ({
-                                  label,
-                                  value: String(value),
-                                })),
-                                ...Object.entries(activeChar.skills || {}).map(([label, value]) => ({
-                                  label,
-                                  value: String(value),
-                                })),
-                              ],
-                              commands: activeChar.paletteText,
-                            },
-                          };
-                          setJsonPasteText(JSON.stringify(exportObj, null, 2));
-                          showToast('현재 캐릭터의 코코포리아 호환 JSON을 생성했습니다.');
-                        }}
-                        className="px-3 py-1.5 rounded bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold"
-                      >
-                        JSON 추출
-                      </button>
-                    </div>
                   </div>
                 )}
               </div>
             </MapFloatingWindow>
           )}
 
-          {/* 4. GM SCENARIO STREAMER FLOATING WINDOW */}
-          {scenarioWindowOpen && isGm && (
+          {/* 6. TURN TRACKER SETTINGS & CHARACTER PORTRAIT UPLOAD WINDOW (GM) */}
+          {turnTrackerOpen && isGm && (
             <MapFloatingWindow
-              title="GM 시나리오 연동 & 드래그 자동 채팅 송출"
-              icon={<FileText className="w-3.5 h-3.5 text-sky-600" />}
-              initialPos={{ x: 350, y: 95 }}
-              initialWidth={460}
-              onClose={() => setScenarioWindowOpen(false)}
+              title="턴 트래커 설정 · 게임 턴 UI 제어 (GM)"
+              icon={<ClockIcon className="w-3.5 h-3.5 text-sky-600" />}
+              initialPos={{ x: 340, y: 140 }}
+              initialWidth={390}
+              onClose={() => setTurnTrackerOpen(false)}
             >
               <div className="space-y-2.5">
-                <div className="flex items-center gap-1.5">
+                <div className="p-2 rounded-lg bg-sky-50 border border-sky-300 flex items-center justify-between">
+                  <div>
+                    <div className="font-extrabold text-sky-900">게임 턴 UI 오버레이 표시</div>
+                    <div className="text-[10px] text-slate-600">
+                      켜면 모든 플레이어 화면 좌측 상단에 턴 순서 UI가 표시됩니다.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextActive = !turnTrackerActive;
+                      setTurnTrackerActive(nextActive);
+                      syncMetaDoc('stage', {
+                        turnTracker: {
+                          turnTrackerActive: nextActive,
+                          turnEntries,
+                          activeTurnCharId,
+                        },
+                      });
+                    }}
+                    className={`px-3 py-1.5 rounded-lg font-extrabold text-[11px] transition shrink-0 ${
+                      turnTrackerActive
+                        ? 'bg-sky-600 text-white shadow'
+                        : 'bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {turnTrackerActive ? '● 턴 UI ON' : '○ 턴 UI OFF'}
+                  </button>
+                </div>
+
+                <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                  {[...turnEntries]
+                    .sort((a, b) => (Number(b.dex) || 0) - (Number(a.dex) || 0))
+                    .map((entry) => {
+                      const isCurrent =
+                        entry.id === activeTurnCharId || entry.charId === activeTurnCharId;
+                      const portraitSrc =
+                        turnPortraits[entry.id] ||
+                        turnPortraits[entry.charId] ||
+                        personalStandings?.[entry.charId]?.normal ||
+                        '';
+
+                      return (
+                        <div
+                          key={entry.id}
+                          className={`p-2 rounded-lg border flex items-center justify-between gap-2 ${
+                            isCurrent
+                              ? 'bg-sky-50 border-sky-500'
+                              : 'bg-slate-50 border-slate-200'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <label
+                              title="클릭하여 턴 카드 캐릭터 초상화 이미지 업로드"
+                              className="w-10 h-10 rounded-md border border-slate-300 bg-white overflow-hidden flex items-center justify-center cursor-pointer hover:border-sky-500 shrink-0 relative group"
+                            >
+                              {portraitSrc ? (
+                                <img
+                                  src={portraitSrc}
+                                  alt={entry.name}
+                                  className="w-full h-full object-cover object-top"
+                                />
+                              ) : (
+                                <span className="text-[9px] font-extrabold text-sky-700 text-center leading-tight">
+                                  IMG
+                                  <br />
+                                  등록
+                                </span>
+                              )}
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={async (e) => {
+                                  const f = e.target.files?.[0];
+                                  if (!f) return;
+                                  const comp = await compressImageForSync(f, 320, 0.82);
+                                  const nextPortraits = {
+                                    ...turnPortraits,
+                                    [entry.id]: comp,
+                                  };
+                                  setTurnPortraits(nextPortraits);
+                                  syncMetaDoc('stage', {
+                                    turnTracker: {
+                                      turnPortraits: { [entry.id]: comp },
+                                    },
+                                  });
+                                  showToast(`${entry.name} 턴 초상화가 등록되었습니다.`);
+                                }}
+                              />
+                            </label>
+
+                            <div className="min-w-0 flex-1">
+                              <input
+                                type="text"
+                                value={entry.name}
+                                onChange={(e) => {
+                                  const nextList = turnEntries.map((item) =>
+                                    item.id === entry.id
+                                      ? { ...item, name: e.target.value }
+                                      : item
+                                  );
+                                  setTurnEntries(nextList);
+                                  syncMetaDoc('stage', {
+                                    turnTracker: { turnEntries: nextList },
+                                  });
+                                }}
+                                className="w-full bg-white border border-slate-300 rounded px-1.5 py-0.5 font-extrabold text-xs text-slate-900"
+                              />
+                              <div className="flex items-center gap-1 mt-1">
+                                <span className="text-[10px] text-slate-500 font-bold">
+                                  행동순(DEX):
+                                </span>
+                                <input
+                                  type="number"
+                                  value={entry.dex}
+                                  onChange={(e) => {
+                                    const val = parseInt(e.target.value, 10) || 0;
+                                    const nextList = turnEntries.map((item) =>
+                                      item.id === entry.id ? { ...item, dex: val } : item
+                                    );
+                                    setTurnEntries(nextList);
+                                    syncMetaDoc('stage', {
+                                      turnTracker: { turnEntries: nextList },
+                                    });
+                                  }}
+                                  className="w-12 bg-white border border-slate-300 rounded px-1 py-0.2 font-mono font-bold text-[11px]"
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveTurnCharId(entry.id);
+                                syncMetaDoc('stage', {
+                                  turnTracker: { activeTurnCharId: entry.id },
+                                });
+                              }}
+                              className={`px-2 py-1 rounded text-[10px] font-extrabold ${
+                                isCurrent
+                                  ? 'bg-sky-600 text-white'
+                                  : 'bg-white border border-slate-300 text-slate-700 hover:bg-sky-50'
+                              }`}
+                            >
+                              {isCurrent ? '현재 턴' : '턴 지정'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextList = turnEntries.filter((t) => t.id !== entry.id);
+                                setTurnEntries(nextList);
+                                syncMetaDoc('stage', {
+                                  turnTracker: { turnEntries: nextList },
+                                });
+                              }}
+                              title="턴 목록에서 제거"
+                              className="p-1 rounded hover:bg-rose-100 text-slate-400 hover:text-rose-600"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+
+                {/* Add NPC / Enemy / Character to Turn Queue */}
+                <div className="pt-2 border-t border-slate-200 flex items-center gap-1.5">
                   <input
                     type="text"
-                    value={scenarioDocUrl}
-                    onChange={(e) => setScenarioDocUrl(e.target.value)}
-                    placeholder="구글 문서 공유 링크 (docs.google.com/document/d/...)"
+                    value={newTurnEntryName}
+                    onChange={(e) => setNewTurnEntryName(e.target.value)}
+                    placeholder="NPC / 적 이름 추가..."
+                    className="flex-1 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-xs"
+                  />
+                  <input
+                    type="number"
+                    value={newTurnEntryDex}
+                    onChange={(e) => setNewTurnEntryDex(parseInt(e.target.value, 10) || 50)}
+                    title="DEX 행동력"
+                    className="w-14 bg-slate-50 border border-slate-300 rounded px-1.5 py-1 text-center font-mono text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!newTurnEntryName.trim()) return;
+                      const created = {
+                        id: `turn-${Date.now()}`,
+                        charId: '',
+                        name: newTurnEntryName.trim(),
+                        dex: newTurnEntryDex,
+                        color: '#e11d48',
+                      };
+                      const nextList = [...turnEntries, created];
+                      setTurnEntries(nextList);
+                      syncMetaDoc('stage', {
+                        turnTracker: { turnEntries: nextList },
+                      });
+                      setNewTurnEntryName('');
+                    }}
+                    className="px-2.5 py-1 rounded bg-sky-600 text-white font-bold shrink-0"
+                  >
+                    + 추가
+                  </button>
+                </div>
+              </div>
+            </MapFloatingWindow>
+          )}
+
+          {/* 7. GM-ONLY SCENE LIST & FULL SCENE SETTINGS WINDOW */}
+          {sceneListOpen && isGm && (
+            <MapFloatingWindow
+              title="장면(Scene) 목록 및 설정 (GM 전용)"
+              icon={<Layers className="w-3.5 h-3.5 text-sky-600" />}
+              initialPos={{ x: 350, y: 150 }}
+              initialWidth={410}
+              onClose={() => setSceneListOpen(false)}
+            >
+              <div className="space-y-2.5">
+                <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                  {scenes.map((sc) => {
+                    const current = sc.id === activeSceneId;
+                    const isEditingThis = editingSceneId === sc.id;
+                    return (
+                      <div
+                        key={sc.id}
+                        className={`rounded-lg border transition overflow-hidden ${
+                          current
+                            ? 'bg-sky-50 border-sky-500'
+                            : 'bg-slate-50 border-slate-200 hover:border-sky-300'
+                        }`}
+                      >
+                        <div
+                          onClick={() => {
+                            setActiveSceneId(sc.id);
+                            syncMetaDoc('stage', { activeSceneId: sc.id });
+                          }}
+                          className="p-2 cursor-pointer flex items-center justify-between gap-2"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              style={{ backgroundColor: sc.tint || '#e9eef5' }}
+                              className="w-4 h-4 rounded border border-slate-400 shrink-0"
+                            />
+                            <span
+                              className={`truncate ${
+                                current ? 'text-sky-900 font-extrabold' : 'text-slate-800 font-bold'
+                              }`}
+                            >
+                              {sc.name}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span className="text-[10px] text-sky-600 font-bold">
+                              {current ? '● 현재 장면' : '전환'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingSceneId(isEditingThis ? null : sc.id);
+                              }}
+                              title="장면 설정 편집"
+                              className="p-1 rounded hover:bg-slate-200 text-slate-600 hover:text-sky-700"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            {scenes.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const nextScenes = scenes.filter((item) => item.id !== sc.id);
+                                  setScenes(nextScenes);
+                                  if (current && nextScenes[0]) {
+                                    setActiveSceneId(nextScenes[0].id);
+                                    syncMetaDoc('stage', { activeSceneId: nextScenes[0].id });
+                                  }
+                                }}
+                                title="장면 삭제"
+                                className="p-1 rounded hover:bg-rose-100 text-slate-400 hover:text-rose-600"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {isEditingThis && (
+                          <div className="p-2.5 bg-white border-t border-slate-200 space-y-2 text-[11px]">
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-slate-600 w-14 shrink-0">
+                                장면 이름
+                              </span>
+                              <input
+                                type="text"
+                                value={sc.name}
+                                onChange={(e) => {
+                                  const updated = { ...sc, name: e.target.value };
+                                  setScenes((prev) =>
+                                    prev.map((item) => (item.id === sc.id ? updated : item))
+                                  );
+                                  syncSceneDoc(updated);
+                                }}
+                                className="flex-1 bg-slate-50 border border-slate-300 rounded px-2 py-1 font-bold"
+                              />
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="flex items-center gap-1.5 font-bold text-slate-600">
+                                <span>바탕 색조:</span>
+                                <input
+                                  type="color"
+                                  value={sc.tint || '#e9eef5'}
+                                  onChange={(e) => {
+                                    const updated = { ...sc, tint: e.target.value };
+                                    setScenes((prev) =>
+                                      prev.map((item) => (item.id === sc.id ? updated : item))
+                                    );
+                                    syncSceneDoc(updated);
+                                  }}
+                                  className="w-6 h-6 rounded border border-slate-300 cursor-pointer"
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveSceneId(sc.id);
+                                  syncMetaDoc('stage', { activeSceneId: sc.id });
+                                  setMapLayerModalOpen(true);
+                                }}
+                                className="px-2.5 py-1 rounded bg-sky-100 hover:bg-sky-200 text-sky-800 font-extrabold"
+                              >
+                                전경 · 배경 이미지 설정 ↗
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-1.5 pt-1 border-t border-slate-200">
+                  <input
+                    type="text"
+                    value={newSceneName}
+                    onChange={(e) => setNewSceneName(e.target.value)}
+                    placeholder="새 장면 이름..."
                     className="flex-1 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-xs"
                   />
                   <button
                     type="button"
-                    onClick={async () => {
-                      const m = scenarioDocUrl.match(/\/document\/d\/([a-zA-Z0-9_-]+)/);
-                      if (!m) {
-                        showToast('유효한 구글 문서 URL을 입력해 주세요.');
-                        return;
-                      }
-                      try {
-                        const res = await fetch(
-                          `https://docs.google.com/document/d/${m[1]}/export?format=txt`
-                        );
-                        if (res.ok) {
-                          const txt = await res.text();
-                          setScenarioText(txt);
-                          showToast('구글 문서 본문을 불러왔습니다.');
-                        } else {
-                          showToast('공개 설정된 구글 문서만 직접 불러올 수 있습니다.');
-                        }
-                      } catch {
-                        showToast('문서 로드 중 네트워크 제한이 발생했습니다. 아래에 직접 붙여넣어 주세요.');
-                      }
+                    onClick={() => {
+                      if (!newSceneName.trim()) return;
+                      const created = {
+                        ...INITIAL_SCENES[0],
+                        id: `scene-${Date.now()}`,
+                        name: newSceneName.trim(),
+                      };
+                      setScenes((prev) => [...prev, created]);
+                      setActiveSceneId(created.id);
+                      syncSceneDoc(created);
+                      syncMetaDoc('stage', { activeSceneId: created.id });
+                      setNewSceneName('');
                     }}
-                    className="px-2.5 py-1 rounded bg-sky-600 text-white font-bold shrink-0"
+                    className="px-3 py-1 rounded bg-sky-600 text-white font-bold"
                   >
-                    문서 로드
+                    + 장면 추가
                   </button>
-                  <label className="px-2.5 py-1 rounded bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold cursor-pointer shrink-0">
-                    TXT/PDF
-                    <input
-                      type="file"
-                      accept=".txt,.md,.pdf"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (!f) return;
-                        const reader = new FileReader();
-                        reader.onload = () => {
-                          setScenarioText(String(reader.result || ''));
-                          showToast(`'${f.name}' 시나리오 파일을 불러왔습니다.`);
+                </div>
+              </div>
+            </MapFloatingWindow>
+          )}
+
+          {/* 8. COCOFOLIA-STYLE CUT-IN LIST & CUSTOMIZER WINDOW */}
+          {cutinListOpen && (
+            <MapFloatingWindow
+              title="컷인(Cut-in) 목록 및 연출 설정"
+              icon={<Film className="w-3.5 h-3.5 text-blue-600" />}
+              initialPos={{ x: 370, y: 150 }}
+              initialWidth={410}
+              onClose={() => {
+                setCutinListOpen(false);
+                setEditingCutinId(null);
+              }}
+            >
+              <div className="space-y-2.5">
+                <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                  {cutinPresets.map((ci) => (
+                    <div
+                      key={ci.id}
+                      onClick={() => {
+                        const bannerPayload = {
+                          ...ci,
+                          triggerId: `ci-${Date.now()}`,
                         };
-                        reader.readAsText(f);
+                        setActiveCutinBanner(bannerPayload);
+                        syncMetaDoc('cutin', { cutinBanner: bannerPayload });
+                        if (cutinBannerTimerRef.current) clearTimeout(cutinBannerTimerRef.current);
+                        const dur = Math.max(1, Number(ci.duration) || 4) * 1000;
+                        cutinBannerTimerRef.current = setTimeout(
+                          () => setActiveCutinBanner(null),
+                          dur
+                        );
                       }}
-                    />
-                  </label>
+                      className="p-2 rounded-lg bg-slate-50 hover:bg-sky-50 border border-slate-300 hover:border-sky-500 cursor-pointer flex items-center justify-between gap-2"
+                    >
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        {ci.imageUrl && (
+                          <img
+                            src={ci.imageUrl}
+                            alt={ci.title}
+                            className="w-10 h-10 rounded object-cover border border-slate-300 shrink-0"
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-extrabold text-sky-800 truncate">{ci.title}</span>
+                            {ci.triggerKeyword && (
+                              <span className="px-1.5 py-0.2 rounded bg-blue-100 text-blue-800 font-mono text-[9px] font-bold shrink-0">
+                                키워드: {ci.triggerKeyword}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-600 truncate">{ci.subtitle}</div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingCutinId(ci.id);
+                            setNewCutinTitle(ci.title || '');
+                            setNewCutinSubtitle(ci.subtitle || '');
+                            setNewCutinImage(ci.imageUrl || '');
+                            setNewCutinTrigger(ci.triggerKeyword || '');
+                            setNewCutinStyle(ci.style || 'banner');
+                            setNewCutinDuration(ci.duration || 4);
+                            setNewCutinColor(ci.accentColor || '#0284c7');
+                          }}
+                          title="컷인 설정 수정"
+                          className="p-1 rounded hover:bg-slate-200 text-slate-600 hover:text-sky-700"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const nextList = cutinPresets.filter((item) => item.id !== ci.id);
+                            setCutinPresets(nextList);
+                            syncMetaDoc('stage', { cutinPresets: nextList });
+                          }}
+                          title="컷인 삭제"
+                          className="p-1 rounded hover:bg-rose-100 text-slate-400 hover:text-rose-600"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="px-2 py-0.5 rounded bg-blue-600 text-white text-[10px] font-bold">
+                          송출
+                        </span>
+                      </div>
+                    </div>
+                  ))}
                 </div>
 
-                <textarea
-                  rows={6}
-                  value={scenarioText}
-                  onChange={(e) => setScenarioText(e.target.value)}
-                  onSelect={(e) => {
-                    const el = e.currentTarget;
-                    const sel = el.value.slice(el.selectionStart, el.selectionEnd).trim();
-                    if (sel) setScenarioSelectedText(sel);
-                  }}
-                  placeholder="시나리오 본문에서 자동 송출할 문장들을 마우스로 드래그하여 선택하세요..."
-                  className="w-full bg-slate-50 border border-slate-300 rounded p-2 text-xs leading-relaxed"
-                />
-
-                <div className="p-2 rounded bg-sky-50 border border-sky-200 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-bold text-sky-800">송출 간격:</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={30}
-                      value={streamIntervalSec}
-                      onChange={(e) => setStreamIntervalSec(parseInt(e.target.value, 10) || 3)}
-                      className="w-12 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-center font-bold"
-                    />
-                    <span>초</span>
-                  </div>
-
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const targetSrc = scenarioSelectedText || scenarioText;
-                        const lines = targetSrc
-                          .split('\n')
-                          .map((l) => l.trim())
-                          .filter(Boolean);
-                        if (!lines.length) return;
-                        setStreamQueue(lines);
-                        setStreamIndex(0);
-                        setStreamStatus('running');
-                        showToast(`${lines.length}개 문장 자동 송출을 시작합니다.`);
-                      }}
-                      className="px-2.5 py-1 rounded bg-sky-600 text-white font-extrabold"
-                    >
-                      {streamStatus === 'paused' ? '재개' : '드래그 구간 송출'}
-                    </button>
-                    {streamStatus === 'running' && (
-                      <button
-                        type="button"
-                        onClick={() => setStreamStatus('paused')}
-                        className="px-2 py-1 rounded bg-amber-500 text-white font-bold"
-                      >
-                        일시정지
-                      </button>
-                    )}
-                    {streamStatus !== 'idle' && (
+                {/* Cocofolia-Style Cut-in Creator & Editor Form */}
+                <div className="space-y-1.5 pt-2 border-t border-slate-200 bg-slate-50 p-2.5 rounded-lg">
+                  <div className="flex items-center justify-between text-[11px] font-extrabold text-sky-800">
+                    <span>{editingCutinId ? '컷인 설정 수정' : '새 컷인 만들기 (전체 화면 동기화)'}</span>
+                    {editingCutinId && (
                       <button
                         type="button"
                         onClick={() => {
-                          setStreamStatus('idle');
-                          setStreamQueue([]);
-                          setStreamIndex(0);
+                          setEditingCutinId(null);
+                          setNewCutinTitle('');
+                          setNewCutinSubtitle('');
+                          setNewCutinImage('');
+                          setNewCutinTrigger('');
                         }}
-                        className="px-2 py-1 rounded bg-rose-600 text-white font-bold"
+                        className="text-[10px] text-slate-500 underline"
                       >
-                        정지
+                        새로 만들기 모드
                       </button>
                     )}
+                  </div>
+
+                  <input
+                    type="text"
+                    value={newCutinTitle}
+                    onChange={(e) => setNewCutinTitle(e.target.value)}
+                    placeholder="컷인 제목 (예: CRITICAL // 결정적 단서 포착)"
+                    className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-xs font-bold"
+                  />
+                  <input
+                    type="text"
+                    value={newCutinSubtitle}
+                    onChange={(e) => setNewCutinSubtitle(e.target.value)}
+                    placeholder="보조 설명 문구..."
+                    className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-xs"
+                  />
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <input
+                      type="text"
+                      value={newCutinTrigger}
+                      onChange={(e) => setNewCutinTrigger(e.target.value)}
+                      placeholder="자동 발동 키워드 (예: 대성공)"
+                      className="bg-white border border-slate-300 rounded px-2 py-1 text-[11px]"
+                    />
+                    <select
+                      value={newCutinStyle}
+                      onChange={(e) => setNewCutinStyle(e.target.value)}
+                      className="bg-white border border-slate-300 rounded px-2 py-1 text-[11px]"
+                    >
+                      <option value="banner">가로 배너형 컷인</option>
+                      <option value="center">중앙 대형 일러스트형</option>
+                      <option value="flash">전체 화면 플래시 강조형</option>
+                    </select>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <label className="px-2 py-1 rounded bg-white hover:bg-sky-50 border border-slate-300 text-sky-700 font-bold cursor-pointer shrink-0">
+                      🖼 이미지 파일
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const f = e.target.files?.[0];
+                          if (!f) return;
+                          const comp = await compressImageForSync(f, 960, 0.8);
+                          setNewCutinImage(comp);
+                          showToast('컷인 이미지가 첨부되었습니다.');
+                        }}
+                      />
+                    </label>
+                    <input
+                      type="text"
+                      value={newCutinImage}
+                      onChange={(e) => setNewCutinImage(e.target.value)}
+                      placeholder="또는 이미지 URL..."
+                      className="flex-1 min-w-0 bg-white border border-slate-300 rounded px-2 py-1 text-[11px]"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <label className="flex items-center gap-1 font-bold text-slate-600">
+                        <span>색상</span>
+                        <input
+                          type="color"
+                          value={newCutinColor}
+                          onChange={(e) => setNewCutinColor(e.target.value)}
+                          className="w-5 h-5 rounded border border-slate-300 cursor-pointer"
+                        />
+                      </label>
+                      <label className="flex items-center gap-1 font-bold text-slate-600">
+                        <span>유지(초)</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={20}
+                          value={newCutinDuration}
+                          onChange={(e) => setNewCutinDuration(parseInt(e.target.value, 10) || 4)}
+                          className="w-11 bg-white border border-slate-300 rounded px-1 py-0.5 text-center font-mono"
+                        />
+                      </label>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!newCutinTitle.trim()) {
+                          showToast('컷인 제목을 입력해 주세요.');
+                          return;
+                        }
+                        const itemObj = {
+                          id: editingCutinId || `ci-${Date.now()}`,
+                          title: newCutinTitle.trim(),
+                          subtitle: newCutinSubtitle.trim(),
+                          accentColor: newCutinColor,
+                          imageUrl: newCutinImage.trim(),
+                          triggerKeyword: newCutinTrigger.trim(),
+                          style: newCutinStyle,
+                          duration: newCutinDuration,
+                        };
+                        const nextList = editingCutinId
+                          ? cutinPresets.map((item) => (item.id === editingCutinId ? itemObj : item))
+                          : [...cutinPresets, itemObj];
+                        setCutinPresets(nextList);
+                        syncMetaDoc('stage', { cutinPresets: nextList });
+                        setEditingCutinId(null);
+                        setNewCutinTitle('');
+                        setNewCutinSubtitle('');
+                        setNewCutinImage('');
+                        setNewCutinTrigger('');
+                        showToast(
+                          editingCutinId ? '컷인 설정이 수정되었습니다.' : '새 컷인이 등록되었습니다.'
+                        );
+                      }}
+                      className="px-3.5 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white font-extrabold"
+                    >
+                      {editingCutinId ? '수정 저장' : '+ 컷인 등록'}
+                    </button>
                   </div>
                 </div>
               </div>
@@ -5746,192 +6376,6 @@ export default function App() {
                       </div>
                     ))}
                 </div>
-              </div>
-            </MapFloatingWindow>
-          )}
-
-          {/* 6. TURN TRACKER FLOATING WINDOW */}
-          {turnTrackerOpen && (
-            <MapFloatingWindow
-              title="DEX 행동순 턴 트래커"
-              icon={<ClockIcon className="w-3.5 h-3.5 text-sky-600" />}
-              initialPos={{ x: 340, y: 150 }}
-              initialWidth={300}
-              onClose={() => setTurnTrackerOpen(false)}
-            >
-              <div className="space-y-1.5">
-                {[...explorerCharacters]
-                  .sort((a, b) => (b.stats?.DEX || 0) - (a.stats?.DEX || 0))
-                  .map((ch) => {
-                    const active = activeTurnCharId === ch.id;
-                    return (
-                      <div
-                        key={ch.id}
-                        onClick={() => setActiveTurnCharId(active ? null : ch.id)}
-                        className={`px-2.5 py-1.5 rounded border cursor-pointer flex items-center justify-between ${
-                          active
-                            ? 'bg-sky-600 border-sky-700 text-white font-extrabold'
-                            : 'bg-slate-50 border-slate-200 hover:border-sky-400'
-                        }`}
-                      >
-                        <span>{ch.name}</span>
-                        <span className="font-mono text-[11px]">DEX {ch.stats?.DEX || 50}</span>
-                      </div>
-                    );
-                  })}
-              </div>
-            </MapFloatingWindow>
-          )}
-
-          {/* 7. SCENE LIST FLOATING WINDOW */}
-          {sceneListOpen && (
-            <MapFloatingWindow
-              title="장면(Scene) 목록"
-              icon={<Layers className="w-3.5 h-3.5 text-sky-600" />}
-              initialPos={{ x: 350, y: 160 }}
-              initialWidth={340}
-              onClose={() => setSceneListOpen(false)}
-            >
-              <div className="space-y-2">
-                <div className="space-y-1.5 max-h-52 overflow-y-auto">
-                  {scenes.map((sc) => {
-                    const current = sc.id === activeSceneId;
-                    return (
-                      <div
-                        key={sc.id}
-                        onClick={() => {
-                          setActiveSceneId(sc.id);
-                          if (isGm) syncMetaDoc('stage', { activeSceneId: sc.id });
-                        }}
-                        className={`p-2 rounded-lg border cursor-pointer flex items-center justify-between ${
-                          current
-                            ? 'bg-sky-50 border-sky-500 text-sky-900 font-extrabold'
-                            : 'bg-slate-50 border-slate-200 hover:border-sky-300'
-                        }`}
-                      >
-                        <span>{sc.name}</span>
-                        <span className="text-[10px] text-sky-600">
-                          {current ? '● 현재 장면' : '전환'}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-                {isGm && (
-                  <div className="flex items-center gap-1.5 pt-1 border-t border-slate-200">
-                    <input
-                      type="text"
-                      value={newSceneName}
-                      onChange={(e) => setNewSceneName(e.target.value)}
-                      placeholder="새 장면 이름..."
-                      className="flex-1 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-xs"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!newSceneName.trim()) return;
-                        const created = {
-                          ...INITIAL_SCENES[0],
-                          id: `scene-${Date.now()}`,
-                          name: newSceneName.trim(),
-                        };
-                        setScenes((prev) => [...prev, created]);
-                        setActiveSceneId(created.id);
-                        syncSceneDoc(created);
-                        syncMetaDoc('stage', { activeSceneId: created.id });
-                        setNewSceneName('');
-                      }}
-                      className="px-3 py-1 rounded bg-sky-600 text-white font-bold"
-                    >
-                      추가
-                    </button>
-                  </div>
-                )}
-              </div>
-            </MapFloatingWindow>
-          )}
-
-          {/* 8. CUT-IN LIST FLOATING WINDOW */}
-          {cutinListOpen && (
-            <MapFloatingWindow
-              title="컷인(Cut-in) 연출 목록"
-              icon={<Film className="w-3.5 h-3.5 text-blue-600" />}
-              initialPos={{ x: 370, y: 170 }}
-              initialWidth={350}
-              onClose={() => setCutinListOpen(false)}
-            >
-              <div className="space-y-2">
-                <div className="space-y-1.5 max-h-48 overflow-y-auto">
-                  {cutinPresets.map((ci) => (
-                    <div
-                      key={ci.id}
-                      onClick={() => {
-                        setActiveCutinBanner(ci);
-                        if (isGm) syncMetaDoc('cutin', { cutinBanner: ci });
-                        setTimeout(() => setActiveCutinBanner(null), 4000);
-                      }}
-                      className="p-2 rounded-lg bg-slate-50 hover:bg-sky-50 border border-slate-300 hover:border-sky-500 cursor-pointer flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-extrabold text-sky-800 truncate">{ci.title}</div>
-                        <div className="text-[10px] text-slate-600 truncate">{ci.subtitle}</div>
-                      </div>
-                      <span className="px-2 py-0.5 rounded bg-blue-600 text-white text-[10px] font-bold shrink-0">
-                        송출
-                      </span>
-                    </div>
-                  ))}
-                </div>
-
-                {isGm && (
-                  <div className="space-y-1.5 pt-2 border-t border-slate-200">
-                    <input
-                      type="text"
-                      value={newCutinTitle}
-                      onChange={(e) => setNewCutinTitle(e.target.value)}
-                      placeholder="새 컷인 제목..."
-                      className="w-full bg-slate-50 border border-slate-300 rounded px-2 py-1 text-xs"
-                    />
-                    <input
-                      type="text"
-                      value={newCutinSubtitle}
-                      onChange={(e) => setNewCutinSubtitle(e.target.value)}
-                      placeholder="컷인 보조 문구..."
-                      className="w-full bg-slate-50 border border-slate-300 rounded px-2 py-1 text-xs"
-                    />
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        value={newCutinImage}
-                        onChange={(e) => setNewCutinImage(e.target.value)}
-                        placeholder="컷인 이미지 URL (선택)"
-                        className="flex-1 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-xs"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!newCutinTitle.trim()) return;
-                          setCutinPresets((prev) => [
-                            ...prev,
-                            {
-                              id: `ci-${Date.now()}`,
-                              title: newCutinTitle.trim(),
-                              subtitle: newCutinSubtitle.trim(),
-                              accentColor: '#0284c7',
-                              imageUrl: newCutinImage.trim(),
-                            },
-                          ]);
-                          setNewCutinTitle('');
-                          setNewCutinSubtitle('');
-                          setNewCutinImage('');
-                        }}
-                        className="px-3 py-1 rounded bg-sky-600 text-white font-bold"
-                      >
-                        등록
-                      </button>
-                    </div>
-                  </div>
-                )}
               </div>
             </MapFloatingWindow>
           )}
@@ -6028,8 +6472,13 @@ export default function App() {
             <button
               type="button"
               onClick={() => setTurnTrackerOpen((v) => !v)}
+              title={
+                isGm
+                  ? 'GM 턴 트래커 설정 및 게임 턴 UI 켜기/끄기'
+                  : '현재 행동순 턴 UI 표시 토글'
+              }
               className={`px-2 py-1 rounded text-[11px] font-bold flex items-center gap-1 border ${
-                turnTrackerOpen
+                turnTrackerOpen || turnTrackerActive
                   ? 'bg-sky-600 text-white border-sky-700'
                   : 'bg-slate-100 hover:bg-sky-50 text-sky-800 border-slate-300'
               }`}
@@ -6038,18 +6487,20 @@ export default function App() {
               <span>턴 트래커</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setSceneListOpen((v) => !v)}
-              className={`px-2 py-1 rounded text-[11px] font-bold flex items-center gap-1 border ${
-                sceneListOpen
-                  ? 'bg-sky-600 text-white border-sky-700 font-extrabold'
-                  : 'bg-slate-100 hover:bg-sky-50 text-slate-800 border-slate-300'
-              }`}
-            >
-              <Layers className="w-3 h-3 text-sky-600" />
-              <span>장면 목록</span>
-            </button>
+            {isGm && (
+              <button
+                type="button"
+                onClick={() => setSceneListOpen((v) => !v)}
+                className={`px-2 py-1 rounded text-[11px] font-bold flex items-center gap-1 border ${
+                  sceneListOpen
+                    ? 'bg-sky-600 text-white border-sky-700 font-extrabold'
+                    : 'bg-slate-100 hover:bg-sky-50 text-slate-800 border-slate-300'
+                }`}
+              >
+                <Layers className="w-3 h-3 text-sky-600" />
+                <span>장면 목록</span>
+              </button>
+            )}
 
             <button
               type="button"
