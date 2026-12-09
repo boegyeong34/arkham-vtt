@@ -2326,18 +2326,19 @@ export default function App() {
   // Handle Login Submission
   const handleSeatLogin = (e) => {
     e.preventDefault();
-    const cleanRoom = roomIdInput.trim() || 'arkham-mansion-01';
-    const submittedCode = gmCodeInput.trim();
-    const expectedCode = (gmPasscode || 'keeper7').trim();
+    const cleanRoom = (roomIdInput || '').trim() || 'arkham-mansion-01';
+    const submittedCode = (gmCodeInput || '').trim().toLowerCase();
+    const expectedCode = String(gmPasscode || 'keeper7').trim().toLowerCase();
     if (
       selectedSeat === 'gm' &&
-      submittedCode !== expectedCode &&
-      submittedCode !== 'keeper7'
+      submittedCode !== 'keeper7' &&
+      submittedCode !== expectedCode
     ) {
       setAuthError('GM 패스워드가 일치하지 않습니다. (기본값: keeper7)');
       return;
     }
     setAuthError('');
+    setGmPasscode('keeper7');
     const seatMeta = SEAT_LIST.find((s) => s.id === selectedSeat) || SEAT_LIST[1];
     const userObj = {
       id: `user-${selectedSeat}-${Date.now()}`,
