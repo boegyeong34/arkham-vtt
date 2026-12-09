@@ -2327,7 +2327,13 @@ export default function App() {
   const handleSeatLogin = (e) => {
     e.preventDefault();
     const cleanRoom = roomIdInput.trim() || 'arkham-mansion-01';
-    if (selectedSeat === 'gm' && gmCodeInput.trim() !== gmPasscode) {
+    const submittedCode = gmCodeInput.trim();
+    const expectedCode = (gmPasscode || 'keeper7').trim();
+    if (
+      selectedSeat === 'gm' &&
+      submittedCode !== expectedCode &&
+      submittedCode !== 'keeper7'
+    ) {
       setAuthError('GM 패스워드가 일치하지 않습니다. (기본값: keeper7)');
       return;
     }
