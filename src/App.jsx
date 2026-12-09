@@ -271,6 +271,37 @@ const APP_NAMESPACE =
   (typeof window !== 'undefined' && window.__app_id) || 'arkham-cross-verify-v7';
 const SESSION_USER_STORAGE_KEY = 'arkham_vtt_desktop_session_v7';
 const PERSONAL_THEME_STORAGE_KEY = 'arkham_vtt_personal_ui_theme_v7';
+const ROOM_CACHE_PREFIX = 'arkham_vtt_room_cache_v7_';
+
+function loadRoomCache(targetRoomId) {
+  if (!targetRoomId || typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(`${ROOM_CACHE_PREFIX}${targetRoomId}`);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveRoomCache(targetRoomId, stateSnapshot) {
+  if (!targetRoomId || typeof localStorage === 'undefined') return;
+  const key = `${ROOM_CACHE_PREFIX}${targetRoomId}`;
+  try {
+    localStorage.setItem(key, JSON.stringify(stateSnapshot));
+  } catch {
+    // 용량 초과 시 대용량 로컬 이미지 필드를 제외하고 핵심 세션 데이터만 안전 저장
+    try {
+      const compact = {
+        ...stateSnapshot,
+        personalStandings: {},
+        personalSceneMaps: {},
+      };
+      localStorage.setItem(key, JSON.stringify(compact));
+    } catch {
+      // Ignore storage quota error
+    }
+  }
+}
 
 function escapeHtml(unsafe) {
   return String(unsafe ?? '')
@@ -1928,8 +1959,16 @@ export default function App() {
     db ? 'connecting' : 'no-config'
   );
   const [firestoreErrorMsg, setFirestoreErrorMsg] = useState('');
+  const [syncRetryTick, setSyncRetryTick] = useState(0);
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [roomId, setRoomId] = useState(() => currentUser?.roomId || 'arkham-mansion-01');
-  const [roomTitle, setRoomTitle] = useState('코버스 저택의 붉은 거울 // ARCHIVE-07');
+  const initialRoomCache = useMemo(
+    () => loadRoomCache(currentUser?.roomId || 'arkham-mansion-01'),
+    []
+  );
+  const [roomTitle, setRoomTitle] = useState(
+    () => initialRoomCache?.roomTitle || '코버스 저택의 붉은 거울 // ARCHIVE-07'
+  );
   const [gmPasscode, setGmPasscode] = useState('keeper7');
   const [authNickname, setAuthNickname] = useState('');
   const [authSeat, setAuthSeat] = useState('ho1');
@@ -1945,17 +1984,33 @@ export default function App() {
     ho4: false,
   });
 
-  // Core Shared Room State
-  const [scenes, setScenes] = useState(INITIAL_SCENES);
-  const [activeSceneId, setActiveSceneId] = useState('scene-1');
-  const [characters, setCharacters] = useState(INITIAL_CHARACTERS);
-  const [activeCharId, setActiveCharId] = useState('char-ho1');
-  const [channels, setChannels] = useState(INITIAL_CHANNELS);
-  const [activeChannelId, setActiveChannelId] = useState('main');
-  const [messages, setMessages] = useState(INITIAL_MESSAGES);
-  const [handouts, setHandouts] = useState(INITIAL_HANDOUTS);
-  const [cutinPresets, setCutinPresets] = useState(INITIAL_CUTIN_PRESETS);
-  const [roundCount, setRoundCount] = useState(1);
+  // Core Shared Room State (F5 새로고침 시 localStorage 캐시에서 즉시 복원)
+  const [scenes, setScenes] = useState(() => initialRoomCache?.scenes || INITIAL_SCENES);
+  const [activeSceneId, setActiveSceneId] = useState(
+    () => initialRoomCache?.activeSceneId || 'scene-1'
+  );
+  const [characters, setCharacters] = useState(
+    () => initialRoomCache?.characters || INITIAL_CHARACTERS
+  );
+  const [activeCharId, setActiveCharId] = useState(
+    () => initialRoomCache?.activeCharId || 'char-ho1'
+  );
+  const [channels, setChannels] = useState(
+    () => initialRoomCache?.channels || INITIAL_CHANNELS
+  );
+  const [activeChannelId, setActiveChannelId] = useState(
+    () => initialRoomCache?.activeChannelId || 'main'
+  );
+  const [messages, setMessages] = useState(
+    () => initialRoomCache?.messages || INITIAL_MESSAGES
+  );
+  const [handouts, setHandouts] = useState(
+    () => initialRoomCache?.handouts || INITIAL_HANDOUTS
+  );
+  const [cutinPresets, setCutinPresets] = useState(
+    () => initialRoomCache?.cutinPresets || INITIAL_CUTIN_PRESETS
+  );
+  const [roundCount, setRoundCount] = useState(() => initialRoomCache?.roundCount || 1);
 
   // Derived Active Scene & Character (Initialized early to avoid TDZ)
   const activeScene = useMemo(
@@ -2026,7 +2081,9 @@ export default function App() {
   const [activeHighlightColor, setActiveHighlightColor] = useState('sky');
   const [pendingHighlightSelection, setPendingHighlightSelection] = useState(null);
   const [pendingHighlightRemoval, setPendingHighlightRemoval] = useState(null);
-  const [personalClueMemos, setPersonalClueMemos] = useState({});
+  const [personalClueMemos, setPersonalClueMemos] = useState(
+    () => initialRoomCache?.personalClueMemos || {}
+  );
   const [publicClueAlert, setPublicClueAlert] = useState(null);
   const [handoutEditorOpen, setHandoutEditorOpen] = useState(false);
   const [editorTab, setEditorTab] = useState('write');
@@ -2045,14 +2102,17 @@ export default function App() {
   // Cross-Verification (교차 검증) Clue Linker State
   const [crossVerifyMode, setCrossVerifyMode] = useState(false);
   const [crossVerifyPair, setCrossVerifyPair] = useState([]);
-  const [verifiedLinks, setVerifiedLinks] = useState([
-    {
-      id: 'cv-1',
-      clueAId: 'ho-public-1',
-      clueBId: 'ho-secret-2',
-      summary: '1924년 지하실의 붉은 왁스 석판 ↔ 변사체 혈액 속 검은 결정체 반응 일치',
-    },
-  ]);
+  const [verifiedLinks, setVerifiedLinks] = useState(
+    () =>
+      initialRoomCache?.verifiedLinks || [
+        {
+          id: 'cv-1',
+          clueAId: 'ho-public-1',
+          clueBId: 'ho-secret-2',
+          summary: '1924년 지하실의 붉은 왁스 석판 ↔ 변사체 혈액 속 검은 결정체 반응 일치',
+        },
+      ]
+  );
 
   // YouTube & Direct Audio / Synth BGM Player (Error 153 Resilient)
   const [bgmPopoverOpen, setBgmPopoverOpen] = useState(false);
@@ -2100,8 +2160,12 @@ export default function App() {
   const [vaultCategoryTab, setVaultCategoryTab] = useState('캐릭터');
   const [selectedAssetIds, setSelectedAssetIds] = useState([]);
   const [vaultExternalUrl, setVaultExternalUrl] = useState('');
-  const [personalStandings, setPersonalStandings] = useState({});
-  const [personalSceneMaps, setPersonalSceneMaps] = useState({});
+  const [personalStandings, setPersonalStandings] = useState(
+    () => initialRoomCache?.personalStandings || {}
+  );
+  const [personalSceneMaps, setPersonalSceneMaps] = useState(
+    () => initialRoomCache?.personalSceneMaps || {}
+  );
   const [personalUiTheme, setPersonalUiTheme] = useState(() => {
     try {
       const raw = localStorage.getItem(PERSONAL_THEME_STORAGE_KEY);
@@ -2130,6 +2194,73 @@ export default function App() {
       // Ignore
     }
   }, [personalUiTheme]);
+
+  // F5 새로고침 대비 현재 방의 모든 진행 상태 자동 저장
+  useEffect(() => {
+    if (!roomId) return;
+    const timer = setTimeout(() => {
+      saveRoomCache(roomId, {
+        roomTitle,
+        scenes,
+        activeSceneId,
+        characters,
+        activeCharId,
+        channels,
+        activeChannelId,
+        messages: messages.slice(-400),
+        handouts,
+        cutinPresets,
+        roundCount,
+        verifiedLinks,
+        personalClueMemos,
+        personalStandings,
+        personalSceneMaps,
+        bgmPlaylist,
+      });
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [
+    roomId,
+    roomTitle,
+    scenes,
+    activeSceneId,
+    characters,
+    activeCharId,
+    channels,
+    activeChannelId,
+    messages,
+    handouts,
+    cutinPresets,
+    roundCount,
+    verifiedLinks,
+    personalClueMemos,
+    personalStandings,
+    personalSceneMaps,
+    bgmPlaylist,
+  ]);
+
+  // 동일 브라우저 내 다른 탭의 localStorage 변경 즉시 반영
+  useEffect(() => {
+    if (!roomId) return;
+    const onStorage = (ev) => {
+      if (ev.key !== `${ROOM_CACHE_PREFIX}${roomId}` || !ev.newValue) return;
+      try {
+        const parsed = JSON.parse(ev.newValue);
+        if (parsed.characters) setCharacters(parsed.characters);
+        if (parsed.messages) setMessages(parsed.messages);
+        if (parsed.handouts) setHandouts(parsed.handouts);
+        if (parsed.scenes) setScenes(parsed.scenes);
+        if (parsed.activeSceneId) setActiveSceneId(parsed.activeSceneId);
+        if (parsed.channels) setChannels(parsed.channels);
+        if (parsed.roundCount !== undefined) setRoundCount(parsed.roundCount);
+        if (parsed.verifiedLinks) setVerifiedLinks(parsed.verifiedLinks);
+      } catch {
+        // Ignore
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [roomId]);
 
   // Load Personal IndexedDB Assets per user
   useEffect(() => {
@@ -2444,7 +2575,7 @@ export default function App() {
       unsubScenes();
       unsubMeta();
     };
-  }, [roomId, isGm, userRole]);
+  }, [roomId, isGm, userRole, syncRetryTick]);
 
   // Keep seat active character aligned with seat role on initial entry
   useEffect(() => {
@@ -2937,6 +3068,18 @@ export default function App() {
       seat: authSeat,
       roomId: cleanRoom,
     };
+    const cachedForRoom = loadRoomCache(cleanRoom);
+    if (cachedForRoom && cleanRoom !== roomId) {
+      if (cachedForRoom.roomTitle) setRoomTitle(cachedForRoom.roomTitle);
+      if (cachedForRoom.scenes) setScenes(cachedForRoom.scenes);
+      if (cachedForRoom.activeSceneId) setActiveSceneId(cachedForRoom.activeSceneId);
+      if (cachedForRoom.characters) setCharacters(cachedForRoom.characters);
+      if (cachedForRoom.channels) setChannels(cachedForRoom.channels);
+      if (cachedForRoom.messages) setMessages(cachedForRoom.messages);
+      if (cachedForRoom.handouts) setHandouts(cachedForRoom.handouts);
+      if (cachedForRoom.roundCount !== undefined) setRoundCount(cachedForRoom.roundCount);
+      if (cachedForRoom.verifiedLinks) setVerifiedLinks(cachedForRoom.verifiedLinks);
+    }
     setRoomId(cleanRoom);
     setCurrentUser(userSession);
     try {
@@ -2947,6 +3090,35 @@ export default function App() {
     const updatedSeats = { ...loggedInSeats, [authSeat]: true };
     setLoggedInSeats(updatedSeats);
     syncMetaDoc('seats', { loggedInSeats: { [authSeat]: true } });
+  };
+
+  const handleResetRoomProgress = () => {
+    try {
+      localStorage.removeItem(`${ROOM_CACHE_PREFIX}${roomId}`);
+    } catch {
+      // Ignore
+    }
+    setScenes(INITIAL_SCENES);
+    setActiveSceneId('scene-1');
+    setCharacters(INITIAL_CHARACTERS);
+    setActiveCharId('char-ho1');
+    setChannels(INITIAL_CHANNELS);
+    setActiveChannelId('main');
+    setMessages(INITIAL_MESSAGES);
+    setHandouts(INITIAL_HANDOUTS);
+    setCutinPresets(INITIAL_CUTIN_PRESETS);
+    setRoundCount(1);
+    setVerifiedLinks([
+      {
+        id: 'cv-1',
+        clueAId: 'ho-public-1',
+        clueBId: 'ho-secret-2',
+        summary: '1924년 지하실의 붉은 왁스 석판 ↔ 변사체 혈액 속 검은 결정체 반응 일치',
+      },
+    ]);
+    setPersonalClueMemos({});
+    setResetConfirmOpen(false);
+    showToast('현재 방의 진행 데이터가 초기 상태로 리셋되었습니다.');
   };
 
   // Custom UI Skin Background Helper
@@ -3246,12 +3418,13 @@ export default function App() {
                   'index.html에 window.__firebase_config 키를 넣고 git push 하면 실시간 동기화됩니다.'
                 );
               } else if (firestoreSyncStatus === 'error') {
-                showToast(`Firebase 오류: ${firestoreErrorMsg}`);
+                setSyncRetryTick((t) => t + 1);
+                showToast(`Firebase 재연결 시도 중... (${firestoreErrorMsg})`);
               } else {
                 showToast(`실시간 동기화 정상 작동 중 (방 코드: ${roomId})`);
               }
             }}
-            className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded border text-[10px] font-mono font-extrabold cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded border text-[10px] font-mono font-extrabold cursor-pointer shrink-0 ${
               firestoreSyncStatus === 'connected'
                 ? 'bg-emerald-50 border-emerald-400 text-emerald-700'
                 : firestoreSyncStatus === 'error'
@@ -3272,7 +3445,7 @@ export default function App() {
               {firestoreSyncStatus === 'connected'
                 ? `실시간 ON · ${roomId}`
                 : firestoreSyncStatus === 'error'
-                ? '동기화 오류'
+                ? '동기화 오류 (클릭)'
                 : `로컬모드 · ${roomId}`}
             </span>
           </span>
@@ -3424,6 +3597,17 @@ export default function App() {
           >
             <Download className="w-3.5 h-3.5" />
           </button>
+
+          {isGm && (
+            <button
+              type="button"
+              onClick={() => setResetConfirmOpen(true)}
+              title="현재 방 데이터 초기화 (F5 저장 데이터 리셋)"
+              className="px-2 py-1 rounded-md bg-slate-100 hover:bg-amber-50 border border-slate-300 text-[11px] font-bold text-slate-700"
+            >
+              초기화
+            </button>
+          )}
 
           <button
             type="button"
@@ -3585,6 +3769,38 @@ export default function App() {
                   <span className="text-slate-600">{UI_SKIN_SPECS[hoveredUiSpecKey].tip}</span>
                 </div>
               )}
+            </div>
+          )}
+
+          {/* FIREBASE SYNC DIAGNOSTIC BANNER (WHEN ERROR OR NO-CONFIG) */}
+          {firestoreSyncStatus !== 'connected' && !uiEditMode && (
+            <div className="no-board-zoom absolute top-3 right-3 z-40 max-w-sm bg-white/95 backdrop-blur-md border-2 border-amber-400 rounded-xl p-3 shadow-xl text-xs space-y-1.5">
+              <div className="flex items-center justify-between gap-2 font-extrabold text-amber-800">
+                <span>
+                  {firestoreSyncStatus === 'error'
+                    ? '⚠ Firebase 실시간 동기화 차단됨'
+                    : firestoreSyncStatus === 'connecting'
+                    ? '⏳ Firebase 서버 연결 중...'
+                    : 'ℹ 현재 로컬 저장 모드 (F5 저장 지원)'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFirestoreSyncStatus(db ? 'connecting' : 'no-config');
+                    setSyncRetryTick((t) => t + 1);
+                  }}
+                  className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-extrabold shrink-0"
+                >
+                  재연결
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-700 leading-snug">
+                {firestoreSyncStatus === 'error'
+                  ? `원인: ${firestoreErrorMsg || '권한 거부'} — Firebase 콘솔 → Firestore Database → [규칙] 탭에서 allow read, write: if true; 로 고친 뒤 [게시]를 눌러주세요.`
+                  : firestoreSyncStatus === 'connecting'
+                  ? 'Firebase 프로젝트(trpg-b8fe4)에서 Firestore Database가 생성되어 있는지 확인해 주세요.'
+                  : 'index.html에 Firebase 키를 넣고 git push 하면 크롬·엣지 간 실시간 동기화가 켜집니다.'}
+              </p>
             </div>
           )}
 
@@ -4690,6 +4906,7 @@ export default function App() {
                           setHandouts((prev) =>
                             prev.map((h) => (h.id === activeHandout.id ? updated : h))
                           );
+                          syncHandoutDoc(updated, false);
                           setPendingHighlightSelection(null);
                           window.getSelection()?.removeAllRanges();
                         }}
@@ -4729,6 +4946,7 @@ export default function App() {
                           setHandouts((prev) =>
                             prev.map((h) => (h.id === activeHandout.id ? updated : h))
                           );
+                          syncHandoutDoc(updated, false);
                           setPendingHighlightRemoval(null);
                         }}
                         className="px-2.5 py-1 rounded bg-rose-600 text-white font-extrabold"
@@ -6027,7 +6245,9 @@ export default function App() {
                         clueBId: cB.id,
                         summary: `[${cA.title}] ↔ [${cB.title}] 교차 대조 완료`,
                       };
-                      setVerifiedLinks((prev) => [entry, ...prev]);
+                      const nextLinks = [entry, ...verifiedLinks];
+                      setVerifiedLinks(nextLinks);
+                      syncMetaDoc('stage', { verifiedLinks: nextLinks });
                       executeChatOrCommand(
                         `[단서 교차 검증 실행] "${cA.title}" ↔ "${cB.title}" 항목을 대조했습니다.`
                       );
@@ -7326,6 +7546,36 @@ export default function App() {
       {toastMsg && (
         <div className="fixed bottom-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-white/95 border-2 border-sky-500 text-xs font-extrabold text-sky-900 shadow-xl">
           {toastMsg}
+        </div>
+      )}
+
+      {/* GM ROOM RESET CONFIRMATION MODAL */}
+      {resetConfirmOpen && (
+        <div className="fixed inset-0 bg-slate-900/55 z-50 flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white border border-slate-300 rounded-xl shadow-2xl p-4 space-y-3 text-xs text-slate-900">
+            <div className="font-extrabold text-sm text-rose-700">
+              현재 방 진행 데이터 초기화
+            </div>
+            <p className="text-slate-600 leading-relaxed">
+              캐릭터 위치, 체력·이성 수치, 채팅 로그, 작성한 단서를 모두 처음 상태로 되돌립니다. 계속하시겠습니까?
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setResetConfirmOpen(false)}
+                className="px-3 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 font-bold text-slate-800"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                onClick={handleResetRoomProgress}
+                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 font-extrabold text-white"
+              >
+                초기화 실행
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
