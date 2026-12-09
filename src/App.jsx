@@ -1112,7 +1112,7 @@ export default function App() {
   const [logViewerOpen, setLogViewerOpen] = useState(false);
   const [logSearchQuery, setLogSearchQuery] = useState('');
   const [logChannelFilter, setLogChannelFilter] = useState('all');
-  const [importedLogs, setImportedLogs] = useState(null);
+  const [importedLogs] = useState(null);
 
   // BGM Player State (YouTube + Local Synced Audio File + Synth Ambient)
   const [bgmPopoverOpen, setBgmPopoverOpen] = useState(false);
