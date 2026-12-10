@@ -1128,6 +1128,7 @@ function parseAndRollChatCommand(rawInput, activeChar) {
           targetVal !== null ? ` <= ${targetVal}` : ''
         }${labelNote} (${rolls.join(', ')})`,
         total: sum,
+        rolls,
         target: targetVal,
         tier,
         success,
@@ -1340,10 +1341,10 @@ function TurnOrderHUD({
   round,
   characters,
   portraits,
+  portraitTransforms = {},
   standings,
   isGm,
   onSelect,
-  onNext,
 }) {
   const sorted = [...entries].sort((a, b) => (+b.dex || 0) - (+a.dex || 0));
   const ai = Math.max(
@@ -1364,6 +1365,7 @@ function TurnOrderHUD({
           portraits[e.id] ||
           (ch && standings?.[ch.id]?.[ch.expression || 'normal']) ||
           '';
+        const tf = portraitTransforms[e.id] || { zoom: 1, x: 50, y: 25 };
         const hp = ch
           ? Math.max(0, Math.min(100, (ch.hp / (ch.maxHp || 1)) * 100))
           : null;
@@ -1379,7 +1381,18 @@ function TurnOrderHUD({
               className="turn-card"
               onClick={() => isGm && onSelect(e.id)}
             >
-              {img && <img src={img} alt="" className="turn-card__bg" />}
+              {img && (
+                <img
+                  src={img}
+                  alt=""
+                  style={{
+                    objectPosition: `${tf.x}% ${tf.y}%`,
+                    transform: `scale(${tf.zoom})`,
+                    transformOrigin: `${tf.x}% ${tf.y}%`,
+                  }}
+                  className="turn-card__bg"
+                />
+              )}
               <span className="turn-card__dex">{e.dex}</span>
               <div className="turn-card__info">
                 <span className="turn-card__name">{e.name}</span>
@@ -1397,16 +1410,11 @@ function TurnOrderHUD({
           </div>
         );
       })}
-      {isGm && entries.length > 0 && (
-        <button type="button" className="turn-next" onClick={onNext}>
-          ▶ NEXT TURN
-        </button>
-      )}
     </div>
   );
 }
 
-/** Three.js 3D d10 주사위 롤러 (중복 캔버스 방지 및 안정된 궤도) */
+/** Three.js + Cannon.js 런타임 로더 (맵 전체 물리 기반 3D 주사위 시뮬레이션) */
 let threeLoadPromise = null;
 function loadThreeJs() {
   if (typeof window === 'undefined') return Promise.resolve(null);
@@ -1432,18 +1440,47 @@ function loadThreeJs() {
   return threeLoadPromise;
 }
 
+let cannonLoadPromise = null;
+function loadCannonJs() {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  if (window.CANNON) return Promise.resolve(window.CANNON);
+  if (!cannonLoadPromise) {
+    cannonLoadPromise = new Promise((resolve) => {
+      const existing = document.querySelector('script[data-cannonjs-cdn]');
+      if (existing) {
+        existing.addEventListener('load', () => resolve(window.CANNON || null));
+        existing.addEventListener('error', () => resolve(null));
+        return;
+      }
+      const script = document.createElement('script');
+      script.src =
+        'https://cdnjs.cloudflare.com/ajax/libs/cannon.js/0.6.2/cannon.min.js';
+      script.async = true;
+      script.dataset.cannonjsCdn = 'true';
+      script.onload = () => resolve(window.CANNON || null);
+      script.onerror = () => resolve(null);
+      document.head.appendChild(script);
+    });
+  }
+  return cannonLoadPromise;
+}
+
 function makeD10Geometry(THREE) {
+  // Exact coplanar pentagonal trapezohedron ratio so every kite face is 100% flat for physics
+  const H = 1.08;
+  const h = H * ((1 - Math.cos(Math.PI / 5)) / (1 + Math.cos(Math.PI / 5)));
   const r = [];
   for (let i = 0; i < 10; i++) {
     const a = (i * Math.PI) / 5;
-    r.push(new THREE.Vector3(Math.cos(a), i % 2 ? -0.11 : 0.11, Math.sin(a)));
+    r.push(new THREE.Vector3(Math.cos(a), i % 2 ? -h : h, Math.sin(a)));
   }
-  const T = new THREE.Vector3(0, 1.05, 0);
-  const B = new THREE.Vector3(0, -1.05, 0);
+  const T = new THREE.Vector3(0, H, 0);
+  const B = new THREE.Vector3(0, -H, 0);
   const pos = [];
   const info = [];
   for (let i = 0; i < 10; i++) {
-    let f = [i % 2 ? B : T, r[i], r[(i + 1) % 10], r[(i + 2) % 10]];
+    const apex = i % 2 ? B : T;
+    let f = [apex, r[i], r[(i + 1) % 10], r[(i + 2) % 10]];
     const c = f
       .reduce((s, v) => s.add(v.clone()), new THREE.Vector3())
       .multiplyScalar(0.25);
@@ -1454,13 +1491,18 @@ function makeD10Geometry(THREE) {
       n.negate();
       f = [f[0], f[3], f[2], f[1]];
     }
+    const rawUp = apex.clone().sub(c);
+    const up = rawUp
+      .sub(n.clone().multiplyScalar(rawUp.dot(n)))
+      .normalize();
+    const right = new THREE.Vector3().crossVectors(up, n).normalize();
     [
       [0, 1, 2],
       [0, 2, 3],
     ].forEach((t) =>
       t.forEach((k) => pos.push(f[k].x, f[k].y, f[k].z))
     );
-    info.push({ n, c });
+    info.push({ n, c, up, right, labelScale: 0.72 });
   }
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -1468,169 +1510,758 @@ function makeD10Geometry(THREE) {
   return { geom, info };
 }
 
-function makeDiceLabelMaterial(THREE, text) {
+function makePolyDiceGeometry(THREE, kind) {
+  let baseGeom;
+  let labelScale = 0.68;
+  if (kind === 'd4') {
+    baseGeom = new THREE.TetrahedronGeometry(1.18, 0);
+    labelScale = 0.72;
+  } else if (kind === 'd6') {
+    baseGeom = new THREE.BoxGeometry(1.52, 1.52, 1.52);
+    labelScale = 0.92;
+  } else if (kind === 'd8') {
+    baseGeom = new THREE.OctahedronGeometry(1.14, 0);
+    labelScale = 0.66;
+  } else if (kind === 'd12') {
+    baseGeom = new THREE.DodecahedronGeometry(1.08, 0);
+    labelScale = 0.56;
+  } else {
+    baseGeom = new THREE.IcosahedronGeometry(1.1, 0);
+    labelScale = 0.44;
+  }
+
+  const geom = baseGeom.index ? baseGeom.toNonIndexed() : baseGeom;
+  if (geom !== baseGeom) baseGeom.dispose();
+  geom.computeVertexNormals();
+
+  const posAttr = geom.attributes.position;
+  const triCount = posAttr.count / 3;
+  const groups = [];
+
+  for (let t = 0; t < triCount; t++) {
+    const a = new THREE.Vector3().fromBufferAttribute(posAttr, t * 3);
+    const b = new THREE.Vector3().fromBufferAttribute(posAttr, t * 3 + 1);
+    const c = new THREE.Vector3().fromBufferAttribute(posAttr, t * 3 + 2);
+    const center = a.clone().add(b).add(c).multiplyScalar(1 / 3);
+    const n = new THREE.Vector3()
+      .crossVectors(b.clone().sub(a), c.clone().sub(a))
+      .normalize();
+    if (n.dot(center) < 0) n.negate();
+
+    let found = groups.find((g) => g.n.dot(n) > 0.992);
+    if (!found) {
+      found = { n: n.clone(), centers: [], verts: [] };
+      groups.push(found);
+    }
+    found.centers.push(center);
+    found.verts.push(a, b, c);
+  }
+
+  const info = groups.map((g, idx) => {
+    const c = g.centers
+      .reduce((acc, v) => acc.add(v), new THREE.Vector3())
+      .multiplyScalar(1 / g.centers.length);
+    const n = g.n.clone().normalize();
+    const refUp =
+      Math.abs(n.y) < 0.92
+        ? new THREE.Vector3(0, 1, 0)
+        : new THREE.Vector3(0, 0, -1);
+    const right = new THREE.Vector3().crossVectors(refUp, n).normalize();
+    const up = new THREE.Vector3().crossVectors(n, right).normalize();
+    return { n, c, up, right, val: idx + 1, labelScale };
+  });
+
+  return { geom, info };
+}
+
+function makeNeonFaceTexture(THREE, rawText, needsDot = false) {
   const cv = document.createElement('canvas');
-  cv.width = 128;
-  cv.height = 128;
+  cv.width = 160;
+  cv.height = 160;
+  const ctx = cv.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 160, 160);
+    const str = String(rawText ?? '');
+    const withDot = needsDot && (str === '6' || str === '9') ? `${str}.` : str;
+    const fontSize = withDot.length >= 3 ? 58 : withDot.length === 2 ? 70 : 84;
+    ctx.font = `700 ${fontSize}px Rajdhani, "Noto Sans KR", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // Outer soft cyan glow
+    ctx.shadowColor = 'rgba(0, 232, 255, 0.95)';
+    ctx.shadowBlur = 18;
+    ctx.fillStyle = '#7ef6ff';
+    ctx.fillText(withDot, 80, 84);
+
+    // Crisp bright center
+    ctx.shadowBlur = 6;
+    ctx.fillStyle = '#e0fdff';
+    ctx.fillText(withDot, 80, 84);
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  if (THREE.sRGBEncoding) tex.encoding = THREE.sRGBEncoding;
+  return tex;
+}
+
+function makeNeonRayDieMesh(
+  THREE,
+  polyData,
+  labelFn,
+  scaleVal = 1.0,
+  needsDot = false,
+  createdGeoms = []
+) {
+  const group = new THREE.Group();
+
+  // Faint translucent crystal shell so back wireframe edges remain softly visible
+  const shellMat = new THREE.MeshBasicMaterial({
+    color: 0x062940,
+    transparent: true,
+    opacity: 0.14,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  group.add(new THREE.Mesh(polyData.geom, shellMat));
+
+  // Build 3-layer glowing neon beam tubes along every sharp edge
+  const edgesGeom = new THREE.EdgesGeometry(polyData.geom, 15);
+  createdGeoms.push(edgesGeom);
+  const edgePos = edgesGeom.attributes.position;
+  const unitCyl = new THREE.CylinderGeometry(1, 1, 1, 6, 1, true);
+  createdGeoms.push(unitCyl);
+
+  const coreMat = new THREE.MeshBasicMaterial({
+    color: 0xbef9ff,
+    transparent: true,
+    opacity: 0.95,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const midGlowMat = new THREE.MeshBasicMaterial({
+    color: 0x22e8ff,
+    transparent: true,
+    opacity: 0.42,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const outerHaloMat = new THREE.MeshBasicMaterial({
+    color: 0x0ea5e9,
+    transparent: true,
+    opacity: 0.16,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+
+  const yAxis = new THREE.Vector3(0, 1, 0);
+  const vA = new THREE.Vector3();
+  const vB = new THREE.Vector3();
+  const dir = new THREE.Vector3();
+  const mid = new THREE.Vector3();
+  const segQuat = new THREE.Quaternion();
+
+  for (let i = 0; i < edgePos.count; i += 2) {
+    vA.fromBufferAttribute(edgePos, i);
+    vB.fromBufferAttribute(edgePos, i + 1);
+    dir.subVectors(vB, vA);
+    const len = dir.length();
+    if (len < 1e-4) continue;
+    mid.addVectors(vA, vB).multiplyScalar(0.5);
+    segQuat.setFromUnitVectors(yAxis, dir.clone().normalize());
+
+    [
+      { mat: coreMat, radius: 0.017 },
+      { mat: midGlowMat, radius: 0.042 },
+      { mat: outerHaloMat, radius: 0.078 },
+    ].forEach(({ mat, radius }) => {
+      const beam = new THREE.Mesh(unitCyl, mat);
+      beam.position.copy(mid);
+      beam.quaternion.copy(segQuat);
+      beam.scale.set(radius, len, radius);
+      group.add(beam);
+    });
+  }
+
+  // Flat face-mounted glowing cyan digits
+  const planeGeom = new THREE.PlaneGeometry(1, 1);
+  createdGeoms.push(planeGeom);
+  const basisMat = new THREE.Matrix4();
+
+  polyData.info.forEach((f, idx) => {
+    const labelStr = labelFn(f, idx);
+    const tex = makeNeonFaceTexture(THREE, labelStr, needsDot);
+    const faceMat = new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+    const digitMesh = new THREE.Mesh(planeGeom, faceMat);
+    digitMesh.position.copy(f.c).addScaledVector(f.n, 0.018);
+    basisMat.makeBasis(f.right, f.up, f.n);
+    digitMesh.quaternion.setFromRotationMatrix(basisMat);
+    const sc = f.labelScale || 0.65;
+    digitMesh.scale.set(sc, sc, 1);
+    group.add(digitMesh);
+  });
+
+  group.scale.setScalar(scaleVal);
+  return group;
+}
+
+function buildCannonPolyShape(CANNON, THREE, kind, geom, scale) {
+  if (kind === 'd6') {
+    const half = 0.76 * scale;
+    return new CANNON.Box(new CANNON.Vec3(half, half, half));
+  }
+  try {
+    const posAttr = geom.attributes.position;
+    const idxAttr = geom.index;
+    const triCount = idxAttr ? idxAttr.count / 3 : posAttr.count / 3;
+    const getV = (idx) =>
+      new THREE.Vector3(
+        posAttr.getX(idx) * scale,
+        posAttr.getY(idx) * scale,
+        posAttr.getZ(idx) * scale
+      );
+
+    const uniqueVerts = [];
+    const findOrAddVert = (v) => {
+      for (let i = 0; i < uniqueVerts.length; i++) {
+        if (uniqueVerts[i].distanceToSquared(v) < 1e-4) return i;
+      }
+      uniqueVerts.push(v.clone());
+      return uniqueVerts.length - 1;
+    };
+
+    const clusters = [];
+    for (let t = 0; t < triCount; t++) {
+      const i0 = idxAttr ? idxAttr.getX(t * 3) : t * 3;
+      const i1 = idxAttr ? idxAttr.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = idxAttr ? idxAttr.getX(t * 3 + 2) : t * 3 + 2;
+      const a = getV(i0);
+      const b = getV(i1);
+      const c = getV(i2);
+      const center = a.clone().add(b).add(c).multiplyScalar(1 / 3);
+      const n = new THREE.Vector3()
+        .crossVectors(b.clone().sub(a), c.clone().sub(a))
+        .normalize();
+      if (n.dot(center) < 0) n.negate();
+
+      let cl = clusters.find((item) => item.n.dot(n) > 0.99);
+      if (!cl) {
+        cl = { n: n.clone(), vIndices: [] };
+        clusters.push(cl);
+      }
+      [a, b, c].forEach((v) => {
+        const vi = findOrAddVert(v);
+        if (!cl.vIndices.includes(vi)) cl.vIndices.push(vi);
+      });
+    }
+
+    const cannonVerts = uniqueVerts.map(
+      (v) => new CANNON.Vec3(v.x, v.y, v.z)
+    );
+
+    const cannonFaces = clusters.map((cl) => {
+      const n = cl.n.clone().normalize();
+      const centroid = cl.vIndices
+        .reduce(
+          (acc, vi) => acc.add(uniqueVerts[vi]),
+          new THREE.Vector3()
+        )
+        .multiplyScalar(1 / cl.vIndices.length);
+      const refAxis =
+        Math.abs(n.y) < 0.9
+          ? new THREE.Vector3(0, 1, 0)
+          : new THREE.Vector3(1, 0, 0);
+      const uAxis = new THREE.Vector3().crossVectors(refAxis, n).normalize();
+      const vAxis = new THREE.Vector3().crossVectors(n, uAxis).normalize();
+      // Sort vertices strictly CCW around outward normal n
+      return [...cl.vIndices].sort((ia, ib) => {
+        const da = uniqueVerts[ia].clone().sub(centroid);
+        const db = uniqueVerts[ib].clone().sub(centroid);
+        return (
+          Math.atan2(da.dot(vAxis), da.dot(uAxis)) -
+          Math.atan2(db.dot(vAxis), db.dot(uAxis))
+        );
+      });
+    });
+
+    return new CANNON.ConvexPolyhedron(cannonVerts, cannonFaces);
+  } catch {
+    const half = 0.85 * scale;
+    return new CANNON.Box(new CANNON.Vec3(half, half, half));
+  }
+}
+
+function makeSoftShadowMesh(THREE, radius = 1.25) {
+  const cv = document.createElement('canvas');
+  cv.width = 64;
+  cv.height = 64;
   const g = cv.getContext('2d');
   if (g) {
-    g.fillStyle = '#d6fbff';
-    g.font = 'bold 70px Rajdhani, sans-serif';
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    g.fillText(text, 64, 68);
+    const grad = g.createRadialGradient(32, 32, 4, 32, 32, 30);
+    grad.addColorStop(0, 'rgba(0, 229, 255, 0.32)');
+    grad.addColorStop(0.55, 'rgba(14, 165, 233, 0.14)');
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 64, 64);
   }
-  return new THREE.SpriteMaterial({
-    map: new THREE.CanvasTexture(cv),
-    transparent: true,
-  });
-}
-
-function makeD10Mesh(THREE, { geom, info }, tens) {
-  const m = new THREE.Mesh(
-    geom,
-    new THREE.MeshStandardMaterial({
-      color: 0x0b2a3d,
-      metalness: 0.3,
-      roughness: 0.35,
-      emissive: 0x062033,
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(radius * 2, radius * 2),
+    new THREE.MeshBasicMaterial({
+      map: new THREE.CanvasTexture(cv),
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
     })
   );
-  m.add(
-    new THREE.LineSegments(
-      new THREE.EdgesGeometry(geom),
-      new THREE.LineBasicMaterial({ color: 0x38e1ff })
-    )
-  );
-  info.forEach((f, i) => {
-    const s = new THREE.Sprite(
-      makeDiceLabelMaterial(THREE, tens ? (i ? `${i * 10}` : '00') : `${i}`)
-    );
-    s.position.copy(f.c).multiplyScalar(1.04).addScaledVector(f.n, 0.03);
-    s.scale.setScalar(0.62);
-    m.add(s);
-  });
-  m.scale.setScalar(0.85);
-  return m;
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.y = 0.02;
+  return mesh;
 }
 
-function DiceRoller({ total, extraTens = [], onSettled }) {
+function DiceRoller({
+  rollId,
+  total,
+  dieSides = 100,
+  rolls = [],
+  extraTens = [],
+  onSettled,
+}) {
   const host = useRef(null);
   const done = useRef(onSettled);
   done.current = onSettled;
   const extraTensRef = useRef(extraTens);
   extraTensRef.current = extraTens;
+  const rollsRef = useRef(rolls);
+  rollsRef.current = rolls;
 
   useEffect(() => {
     let cancelled = false;
     let cleanupFn = null;
 
-    loadThreeJs().then((THREE) => {
+    Promise.all([loadThreeJs(), loadCannonJs()]).then(([THREE, CANNON]) => {
       if (cancelled || !THREE) return;
       const el = host.current;
       if (!el) return;
       el.innerHTML = '';
       el.style.opacity = '1';
-      const W = el.clientWidth || 800;
-      const H = el.clientHeight || 500;
+
+      const W = el.clientWidth || 960;
+      const H = el.clientHeight || 600;
       let renderer;
       try {
-        renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+        renderer = new THREE.WebGLRenderer({
+          alpha: true,
+          antialias: true,
+          powerPreference: 'high-performance',
+        });
       } catch {
         return;
       }
       renderer.setSize(W, H);
       renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+      if (THREE.sRGBEncoding) renderer.outputEncoding = THREE.sRGBEncoding;
       el.appendChild(renderer.domElement);
 
-      const DICE_UP = new THREE.Vector3(0, 1, 0);
       const scene = new THREE.Scene();
-      const cam = new THREE.PerspectiveCamera(38, W / H, 0.1, 100);
-      cam.position.set(0, 11, 6.5);
-      cam.lookAt(0, 0, 0);
-      scene.add(new THREE.HemisphereLight(0xbfefff, 0x102030, 1.25));
-      const sun = new THREE.DirectionalLight(0xffffff, 1.4);
-      sun.position.set(4, 10, 3);
-      scene.add(sun);
+      const aspect = W / H;
+      const cam = new THREE.PerspectiveCamera(39, aspect, 0.1, 100);
+      cam.position.set(0, 14.2, 8.2);
+      cam.lookAt(0, 0, 0.4);
 
-      const d10 = makeD10Geometry(THREE);
-      const r = Math.abs(Number(total) || 0) % 100;
-      const specs = [
-        { tens: true, v: Math.floor(r / 10) },
-        { tens: false, v: r % 10 },
-        ...(extraTensRef.current || []).map((v) => ({
-          tens: true,
-          v: Math.max(0, Math.min(9, Number(v) || 0)),
-        })),
-      ];
-      const dice = specs.map((s, i) => {
-        const mesh = makeD10Mesh(THREE, d10, s.tens);
-        scene.add(mesh);
-        const yaw = new THREE.Quaternion().setFromAxisAngle(
-          DICE_UP,
-          (i * 0.6) + 0.2
+      const sidesNum = Number(dieSides) || 100;
+      const supportedPoly = [4, 6, 8, 12, 20];
+      const usePolyKind =
+        supportedPoly.includes(sidesNum) && (rollsRef.current || []).length > 0
+          ? `d${sidesNum}`
+          : null;
+
+      const createdGeoms = [];
+      const polyData = usePolyKind
+        ? makePolyDiceGeometry(THREE, usePolyKind)
+        : makeD10Geometry(THREE);
+      createdGeoms.push(polyData.geom);
+
+      let specs = [];
+      if (usePolyKind) {
+        specs = (rollsRef.current || []).slice(0, 8).map((val) => {
+          const clamped = Math.max(1, Math.min(sidesNum, Number(val) || 1));
+          return {
+            kind: usePolyKind,
+            tens: false,
+            desiredLabel: `${clamped}`,
+            allLabels: polyData.info.map((f) => `${f.val}`),
+          };
+        });
+      } else {
+        const r = Math.abs(Number(total) || 0) % 100;
+        const tensAll = Array.from({ length: 10 }, (_, i) =>
+          i ? `${i * 10}` : '00'
         );
-        const targetX = (i - (specs.length - 1) / 2) * 2.1;
-        return {
-          mesh,
-          p: new THREE.Vector3(targetX - 3.2, 3.0 + i * 0.4, -1.2),
-          v: new THREE.Vector3(3.4, 0.8, 1.1),
-          w: new THREE.Vector3(1.2, 1.5, -1.0)
-            .normalize()
-            .multiplyScalar(11 + i * 2),
-          rest: new THREE.Vector3(targetX, 0.85, 0.2),
-          q: yaw.multiply(
-            new THREE.Quaternion().setFromUnitVectors(d10.info[s.v].n, DICE_UP)
-          ),
-        };
-      });
+        const unitsAll = Array.from({ length: 10 }, (_, i) => `${i}`);
+        const tensDigit = Math.floor(r / 10);
+        const unitsDigit = r % 10;
+        specs = [
+          {
+            kind: 'd10',
+            tens: true,
+            desiredLabel: tensDigit ? `${tensDigit * 10}` : '00',
+            allLabels: tensAll,
+          },
+          {
+            kind: 'd10',
+            tens: false,
+            desiredLabel: `${unitsDigit}`,
+            allLabels: unitsAll,
+          },
+          ...(extraTensRef.current || []).map((v) => {
+            const d = Math.max(0, Math.min(9, Number(v) || 0));
+            return {
+              kind: 'd10',
+              tens: true,
+              desiredLabel: d ? `${d * 10}` : '00',
+              allLabels: tensAll,
+            };
+          }),
+        ];
+      }
 
-      let raf;
-      let last = performance.now();
-      const t0 = last;
-      let settled = false;
-      const dq = new THREE.Quaternion();
-      const loop = (now) => {
-        const dt = Math.min(0.033, (now - last) / 1000);
-        last = now;
-        const t = (now - t0) / 1000;
-        dice.forEach((d) => {
-          if (t < 0.95) {
-            d.v.y -= 26 * dt;
-            d.p.addScaledVector(d.v, dt);
-            if (d.p.y < 0.85) {
-              d.p.y = 0.85;
-              d.v.y *= -0.42;
-              d.v.x *= 0.72;
-              d.v.z *= 0.72;
+      const scaleVal = specs.length > 4 ? 0.94 : 1.1;
+
+      // Calculate visible map boundaries on floor y=0 so dice stay inside the map
+      // and slightly above the bottom dialogue box
+      const boundZTop = 4.4;
+      const boundZBottom = 2.0;
+      const boundX = Math.max(3.6, Math.min(7.6, 5.2 * aspect));
+
+      // Pre-simulate genuine 3D rigid-body physics (drop, floor bounce, die-to-die collisions, tumble to rest)
+      const frames = [];
+      const fixedStep = 1 / 60;
+      const maxSteps = 230;
+      let finalQuats = [];
+
+      if (CANNON) {
+        const world = new CANNON.World();
+        world.gravity.set(0, -26, 0);
+        world.broadphase = new CANNON.NaiveBroadphase();
+        world.solver.iterations = 14;
+        world.allowSleep = true;
+
+        const floorMat = new CANNON.Material('floor');
+        const wallMat = new CANNON.Material('wall');
+        const dieMat = new CANNON.Material('die');
+        world.defaultContactMaterial.friction = 0.42;
+        world.defaultContactMaterial.restitution = 0.28;
+        world.addContactMaterial(
+          new CANNON.ContactMaterial(dieMat, floorMat, {
+            friction: 0.46,
+            restitution: 0.36,
+          })
+        );
+        world.addContactMaterial(
+          new CANNON.ContactMaterial(dieMat, dieMat, {
+            friction: 0.34,
+            restitution: 0.48,
+          })
+        );
+        world.addContactMaterial(
+          new CANNON.ContactMaterial(dieMat, wallMat, {
+            friction: 0.25,
+            restitution: 0.45,
+          })
+        );
+
+        // Floor plane (y = 0, normal +Y)
+        const floorBody = new CANNON.Body({ mass: 0, material: floorMat });
+        floorBody.addShape(new CANNON.Plane());
+        floorBody.quaternion.setFromAxisAngle(
+          new CANNON.Vec3(1, 0, 0),
+          -Math.PI / 2
+        );
+        world.addBody(floorBody);
+
+        // 4 Invisible map boundary walls so dice bounce freely within the viewport
+        const addWall = (px, pz, axisYAngle) => {
+          const wb = new CANNON.Body({
+            mass: 0,
+            material: wallMat,
+            position: new CANNON.Vec3(px, 0, pz),
+          });
+          wb.addShape(new CANNON.Plane());
+          if (axisYAngle !== 0) {
+            wb.quaternion.setFromAxisAngle(
+              new CANNON.Vec3(0, 1, 0),
+              axisYAngle
+            );
+          }
+          world.addBody(wb);
+        };
+        addWall(-boundX, 0, Math.PI / 2); // Left wall (+X)
+        addWall(boundX, 0, -Math.PI / 2); // Right wall (-X)
+        addWall(0, -boundZTop, 0); // Top/back wall (+Z)
+        addWall(0, boundZBottom, Math.PI); // Bottom/front wall (-Z)
+
+        const polyShape = buildCannonPolyShape(
+          CANNON,
+          THREE,
+          specs[0]?.kind || 'd10',
+          polyData.geom,
+          scaleVal
+        );
+
+        // Randomize throw direction (from left or right edge into center of the map)
+        const throwDir = Math.random() < 0.5 ? 1 : -1;
+        const bodies = specs.map((_, i) => {
+          const clusterSpreadX = ((i % 3) - 1) * 1.15 + (Math.random() - 0.5) * 0.35;
+          const clusterSpreadZ =
+            (Math.floor(i / 3) - 0.3) * 1.15 + (Math.random() - 0.5) * 0.35;
+          const startX = -throwDir * (boundX * 0.48) + clusterSpreadX;
+          const startY = 4.6 + i * 0.65 + Math.random() * 0.9;
+          const startZ = -1.6 + clusterSpreadZ;
+
+          const body = new CANNON.Body({
+            mass: 1.2,
+            material: dieMat,
+            position: new CANNON.Vec3(startX, startY, startZ),
+            linearDamping: 0.12,
+            angularDamping: 0.16,
+            allowSleep: true,
+            sleepSpeedLimit: 0.14,
+            sleepTimeLimit: 0.35,
+          });
+          body.addShape(polyShape);
+          body.quaternion.setFromEuler(
+            Math.random() * Math.PI * 2,
+            Math.random() * Math.PI * 2,
+            Math.random() * Math.PI * 2
+          );
+
+          // Slightly converging horizontal velocities encourage dramatic mid-air & bounce collisions!
+          const aimVx = throwDir * (4.8 + Math.random() * 3.4) - clusterSpreadX * 0.85;
+          const aimVy = 0.8 + Math.random() * 1.8;
+          const aimVz = (Math.random() - 0.5) * 3.2 - clusterSpreadZ * 0.7;
+          body.velocity.set(aimVx, aimVy, aimVz);
+
+          body.angularVelocity.set(
+            (Math.random() - 0.5) * 20,
+            (Math.random() - 0.5) * 20,
+            (Math.random() - 0.5) * 20
+          );
+          world.addBody(body);
+          return body;
+        });
+
+        let calmSteps = 0;
+        for (let step = 0; step < maxSteps; step++) {
+          world.step(fixedStep);
+          let allCalm = true;
+          const snapshot = bodies.map((b) => {
+            const p = new THREE.Vector3(
+              isFinite(b.position.x) ? b.position.x : 0,
+              isFinite(b.position.y) ? Math.max(0.65, b.position.y) : 1,
+              isFinite(b.position.z) ? b.position.z : 0
+            );
+            const q = new THREE.Quaternion(
+              isFinite(b.quaternion.x) ? b.quaternion.x : 0,
+              isFinite(b.quaternion.y) ? b.quaternion.y : 0,
+              isFinite(b.quaternion.z) ? b.quaternion.z : 0,
+              isFinite(b.quaternion.w) ? b.quaternion.w : 1
+            ).normalize();
+            if (
+              b.velocity.length() > 0.22 ||
+              b.angularVelocity.length() > 0.55 ||
+              b.position.y > 1.75
+            ) {
+              allCalm = false;
             }
-            const w = d.w.length();
-            if (w > 1e-3) {
-              d.mesh.quaternion.premultiply(
-                dq.setFromAxisAngle(d.w.clone().normalize(), w * dt)
+            return { p, q };
+          });
+          frames.push(snapshot);
+          calmSteps = allCalm ? calmSteps + 1 : 0;
+          if (calmSteps >= 16 && step >= 65) break;
+        }
+
+        // Gently level each die's resting face horizontally over the last 10 frames for crisp readability
+        const lastSnap = frames[frames.length - 1];
+        const worldUp = new THREE.Vector3(0, 1, 0);
+        const camDir = new THREE.Vector3(0, 0.86, 0.51).normalize();
+        const leveledQuats = lastSnap.map((st, di) => {
+          const kind = specs[di].kind;
+          const refDir = kind === 'd4' ? camDir : worldUp;
+          let bestN = new THREE.Vector3(0, 1, 0);
+          let bestDot = -Infinity;
+          polyData.info.forEach((f) => {
+            const wn = f.n.clone().applyQuaternion(st.q).normalize();
+            const d = wn.dot(refDir);
+            if (d > bestDot) {
+              bestDot = d;
+              bestN = wn;
+            }
+          });
+          if (kind !== 'd4' && bestDot > 0.78) {
+            const corr = new THREE.Quaternion().setFromUnitVectors(
+              bestN,
+              worldUp
+            );
+            return corr.multiply(st.q.clone()).normalize();
+          }
+          return st.q.clone();
+        });
+
+        const blendCount = Math.min(12, frames.length);
+        for (let k = 0; k < blendCount; k++) {
+          const alpha = (k + 1) / blendCount;
+          const fIdx = frames.length - blendCount + k;
+          frames[fIdx] = frames[fIdx].map((st, di) => ({
+            p: st.p.clone(),
+            q: st.q.clone().slerp(leveledQuats[di], alpha),
+          }));
+        }
+        finalQuats = leveledQuats;
+      } else {
+        // Lightweight kinematic fallback if Cannon CDN is unreachable
+        const fallbackFrames = 95;
+        const dirs = specs.map((_, i) => ({
+          p: new THREE.Vector3(-4.2 + i * 1.3, 4.8 + i * 0.5, -1.2),
+          v: new THREE.Vector3(4.5, 1.2, 0.8 * (i % 2 ? 1 : -1)),
+          q: new THREE.Quaternion(),
+          w: new THREE.Vector3(8 + i, 11, -7),
+        }));
+        const dq = new THREE.Quaternion();
+        for (let step = 0; step < fallbackFrames; step++) {
+          const snap = dirs.map((d) => {
+            d.v.y -= 26 * fixedStep;
+            d.p.addScaledVector(d.v, fixedStep);
+            if (d.p.y < 1.0) {
+              d.p.y = 1.0;
+              d.v.y *= -0.42;
+              d.v.x *= 0.76;
+              d.v.z *= 0.76;
+              d.w.multiplyScalar(0.82);
+            }
+            const wl = d.w.length();
+            if (wl > 0.05) {
+              d.q.premultiply(
+                dq.setFromAxisAngle(d.w.clone().normalize(), wl * fixedStep)
               );
             }
-            d.w.multiplyScalar(Math.exp(-dt * 1.5));
-          } else {
-            const k = 1 - Math.exp(-dt * 8);
-            d.p.lerp(d.rest, k);
-            d.mesh.quaternion.slerp(d.q, k);
-          }
-          d.mesh.position.copy(d.p);
-        });
-        if (t > 1.8 && !settled) {
-          settled = true;
-          done.current?.();
+            return { p: d.p.clone(), q: d.q.clone() };
+          });
+          frames.push(snap);
         }
-        if (t > 3.4) el.style.opacity = '0';
+        finalQuats = frames[frames.length - 1].map((st) => st.q.clone());
+      }
+
+      // Bind exact CoC 7e calculated value onto whichever face physically landed on top!
+      const worldUp = new THREE.Vector3(0, 1, 0);
+      const camDir = new THREE.Vector3(0, 0.86, 0.51).normalize();
+
+      const diceMeshes = specs.map((s, i) => {
+        const fq = finalQuats[i] || new THREE.Quaternion();
+        const refDir = s.kind === 'd4' ? camDir : worldUp;
+        let winIdx = 0;
+        let bestDot = -Infinity;
+        polyData.info.forEach((f, idx) => {
+          const d = f.n.clone().applyQuaternion(fq).normalize().dot(refDir);
+          if (d > bestDot) {
+            bestDot = d;
+            winIdx = idx;
+          }
+        });
+
+        // Swap labels so face `winIdx` carries the exact target result
+        const labels = [...s.allLabels];
+        const desiredIdx = labels.indexOf(s.desiredLabel);
+        if (desiredIdx >= 0 && desiredIdx !== winIdx) {
+          const tmp = labels[winIdx];
+          labels[winIdx] = labels[desiredIdx];
+          labels[desiredIdx] = tmp;
+        } else {
+          labels[winIdx] = s.desiredLabel;
+        }
+
+        const needsDot =
+          (s.kind === 'd10' || s.kind === 'd12' || s.kind === 'd20') && !s.tens;
+        const mesh = makeNeonRayDieMesh(
+          THREE,
+          polyData,
+          (_, idx) => labels[idx] ?? `${idx + 1}`,
+          scaleVal,
+          needsDot,
+          createdGeoms
+        );
+        scene.add(mesh);
+
+        const shadow = makeSoftShadowMesh(THREE, scaleVal * 1.15);
+        scene.add(shadow);
+        return { mesh, shadow };
+      });
+
+      // Handle dynamic container resize
+      const onResize = () => {
+        if (!el) return;
+        const nw = el.clientWidth || W;
+        const nh = el.clientHeight || H;
+        cam.aspect = nw / nh;
+        cam.updateProjectionMatrix();
+        renderer.setSize(nw, nh);
+      };
+      const ro =
+        typeof ResizeObserver !== 'undefined'
+          ? new ResizeObserver(onResize)
+          : null;
+      if (ro) ro.observe(el);
+
+      let raf = null;
+      const t0 = performance.now();
+      const totalFrameCount = Math.max(1, frames.length);
+      let settled = false;
+
+      const loop = (now) => {
+        const elapsedSec = (now - t0) / 1000;
+        const exactFrame = elapsedSec * 60;
+        const idxA = Math.min(totalFrameCount - 1, Math.floor(exactFrame));
+        const idxB = Math.min(totalFrameCount - 1, idxA + 1);
+        const frac = Math.max(0, Math.min(1, exactFrame - idxA));
+
+        const frameA = frames[idxA];
+        const frameB = frames[idxB];
+
+        diceMeshes.forEach(({ mesh, shadow }, i) => {
+          const a = frameA[i];
+          const b = frameB[i];
+          mesh.position.copy(a.p).lerp(b.p, frac);
+          mesh.quaternion.copy(a.q).slerp(b.q, frac);
+          shadow.position.set(mesh.position.x, 0.02, mesh.position.z);
+          const heightFactor = Math.max(
+            0.35,
+            1.15 - Math.max(0, mesh.position.y - 0.9) * 0.14
+          );
+          shadow.scale.setScalar(heightFactor);
+          shadow.material.opacity = Math.max(0.15, heightFactor * 0.9);
+        });
+
         renderer.render(scene, cam);
+
+        if (idxA >= totalFrameCount - 1) {
+          if (!settled) {
+            settled = true;
+            done.current?.();
+          }
+          return;
+        }
         raf = requestAnimationFrame(loop);
       };
+
       raf = requestAnimationFrame(loop);
 
       cleanupFn = () => {
-        cancelAnimationFrame(raf);
-        d10.geom.dispose();
+        if (raf !== null) cancelAnimationFrame(raf);
+        if (ro) ro.disconnect();
+        createdGeoms.forEach((g) => g.dispose());
         renderer.dispose();
         if (renderer.domElement.parentNode === el) {
           el.removeChild(renderer.domElement);
@@ -1642,12 +2273,16 @@ function DiceRoller({ total, extraTens = [], onSettled }) {
       cancelled = true;
       if (cleanupFn) cleanupFn();
     };
-  }, [total]);
+  }, [rollId, total, dieSides]);
 
   return (
     <div
       ref={host}
-      className="pointer-events-none absolute inset-0 z-40 transition-opacity duration-700"
+      style={{
+        filter:
+          'drop-shadow(0 0 5px rgba(34, 240, 255, 0.85)) drop-shadow(0 0 14px rgba(0, 200, 255, 0.48))',
+      }}
+      className="pointer-events-none absolute inset-0 z-30 transition-opacity duration-500"
     />
   );
 }
@@ -1825,6 +2460,7 @@ export default function App() {
     { id: 'turn-ho4', charId: 'char-ho4', name: '탐사자 HO4', dex: 75, isEnemy: false },
   ]);
   const [turnPortraits, setTurnPortraits] = useState({});
+  const [turnPortraitTransforms, setTurnPortraitTransforms] = useState({});
   const [activeTurnCharId, setActiveTurnCharId] = useState('turn-ho4');
   const [newTurnName, setNewTurnName] = useState('');
   const [newTurnDex, setNewTurnDex] = useState(50);
@@ -1945,6 +2581,8 @@ export default function App() {
           setTurnTrackerActive(cached.turnTrackerActive);
         if (cached.turnEntries) setTurnEntries(cached.turnEntries);
         if (cached.turnPortraits) setTurnPortraits(cached.turnPortraits);
+        if (cached.turnPortraitTransforms)
+          setTurnPortraitTransforms(cached.turnPortraitTransforms);
         if (cached.activeTurnCharId)
           setActiveTurnCharId(cached.activeTurnCharId);
         if (cached.sceneBgmMap) setSceneBgmMap(cached.sceneBgmMap);
@@ -1976,6 +2614,7 @@ export default function App() {
         turnTrackerActive,
         turnEntries,
         turnPortraits,
+        turnPortraitTransforms,
         activeTurnCharId,
         sceneBgmMap,
         gmSecretNotes,
@@ -1999,6 +2638,7 @@ export default function App() {
     turnTrackerActive,
     turnEntries,
     turnPortraits,
+    turnPortraitTransforms,
     activeTurnCharId,
     sceneBgmMap,
     gmSecretNotes,
@@ -2171,7 +2811,7 @@ export default function App() {
               clearTimeout(diceBannerTimerRef.current);
             diceBannerTimerRef.current = setTimeout(
               () => setDiceRollBanner(null),
-              4500
+              6500
             );
           }
           if (payload.turnTracker) {
@@ -2183,6 +2823,11 @@ export default function App() {
             }
             if (payload.turnTracker.portraits) {
               setTurnPortraits(payload.turnTracker.portraits);
+            }
+            if (payload.turnTracker.portraitTransforms) {
+              setTurnPortraitTransforms(
+                payload.turnTracker.portraitTransforms
+              );
             }
             if (payload.turnTracker.activeTurnCharId) {
               setActiveTurnCharId(payload.turnTracker.activeTurnCharId);
@@ -2332,9 +2977,9 @@ export default function App() {
     [roomId, broadcastEvent, handleFirestoreWriteError]
   );
 
-  // Firestore Real-Time Listeners (Uses docChanges(), Timestamp Guards, & Auth Gate)
+  // Firestore Real-Time Listeners (Immediate Room Sync Across All Browsers)
   useEffect(() => {
-    if (!db || !currentUser || !firebaseUser) {
+    if (!db || !currentUser || !roomId) {
       if (!hasFirebaseConfig) setFirestoreSyncStatus('local');
       return;
     }
@@ -2517,6 +3162,9 @@ export default function App() {
             if (data.turnTracker.portraits) {
               setTurnPortraits(data.turnTracker.portraits);
             }
+            if (data.turnTracker.portraitTransforms) {
+              setTurnPortraitTransforms(data.turnTracker.portraitTransforms);
+            }
             if (data.turnTracker.activeTurnCharId) {
               setActiveTurnCharId(data.turnTracker.activeTurnCharId);
             }
@@ -2557,7 +3205,7 @@ export default function App() {
               clearTimeout(diceBannerTimerRef.current);
             diceBannerTimerRef.current = setTimeout(
               () => setDiceRollBanner(null),
-              4500
+              6500
             );
           }
           if (
@@ -2622,7 +3270,7 @@ export default function App() {
       unsubScenes();
       unsubMeta();
     };
-  }, [currentUser, firebaseUser, roomId, syncRetryTick]);
+  }, [currentUser, roomId, syncRetryTick]);
 
   // Apply Audio Volume to HTMLAudioElement, YouTube Iframe (postMessage), and Synth Drone
   useEffect(() => {
@@ -2799,7 +3447,7 @@ export default function App() {
           clearTimeout(diceBannerTimerRef.current);
         diceBannerTimerRef.current = setTimeout(
           () => setDiceRollBanner(null),
-          4500
+          6500
         );
         syncMetaDoc('dice', { diceRollBanner: bannerObj });
       } else if (
@@ -4130,8 +4778,8 @@ export default function App() {
                   e.stopPropagation();
                   exportRoomBackupJson();
                 }}
-                title="방 전체 데이터 백업 내보내기 (.json)"
-                className="hidden sm:flex p-1.5 rounded-md bg-slate-100 hover:bg-sky-50 text-slate-600 hover:text-sky-700 border border-slate-300"
+                title="방 전체 백업 JSON 저장"
+                className="p-1.5 rounded-md bg-slate-100 hover:bg-sky-50 text-slate-600 hover:text-sky-700 border border-slate-300"
               >
                 <Download className="w-3.5 h-3.5" />
               </button>
@@ -4159,6 +4807,10 @@ export default function App() {
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
+                const nextSeats = { ...loggedInSeats };
+                delete nextSeats[userRole];
+                setLoggedInSeats(nextSeats);
+                syncMetaDoc('seats', { loggedInSeats: nextSeats });
                 try {
                   localStorage.removeItem(SESSION_STORAGE_KEY);
                 } catch {
@@ -4496,6 +5148,7 @@ export default function App() {
               round={roundCount}
               characters={characters}
               portraits={turnPortraits}
+              portraitTransforms={turnPortraitTransforms}
               standings={personalStandings}
               isGm={isGm}
               onSelect={(entryId) => {
@@ -4504,214 +5157,47 @@ export default function App() {
                   turnTracker: { activeTurnCharId: entryId },
                 });
               }}
-              onNext={() => {
-                const orderedTurns = [...turnEntries].sort(
-                  (a, b) => (Number(b.dex) || 0) - (Number(a.dex) || 0)
-                );
-                if (!orderedTurns.length) return;
-                const curIdx = orderedTurns.findIndex(
-                  (t) =>
-                    t.id === activeTurnCharId || t.charId === activeTurnCharId
-                );
-                const nextIdx =
-                  curIdx < 0 ? 0 : (curIdx + 1) % orderedTurns.length;
-                const nextEntry = orderedTurns[nextIdx];
-                const wrappedRound =
-                  curIdx >= 0 && nextIdx === 0 ? roundCount + 1 : roundCount;
-                setActiveTurnCharId(nextEntry.id);
-                if (wrappedRound !== roundCount) {
-                  setRoundCount(wrappedRound);
-                  syncMetaDoc('stage', { roundCount: wrappedRound });
-                }
-                syncMetaDoc('turn_tracker', {
-                  turnTracker: {
-                    activeTurnCharId: nextEntry.id,
-                  },
-                });
-              }}
             />
           )}
 
-          {/* THREE.JS 3D ROLLING D10 DICE CANVAS (FOR D100 CHECKS) */}
-          {diceRollBanner && diceRollBanner.dieSides === 100 && (
-            <DiceRoller
-              key={diceRollBanner.id}
-              total={diceRollBanner.total}
-              extraTens={diceRollBanner.extraTens || []}
-            />
-          )}
-
-          {/* 3D POLYHEDRAL DICE OVERLAY (TUMBLING 3D PRISM + RESULT) */}
+          {/* FULL-MAP 3D PHYSICS NEON DICE SIMULATION + RESULT CARD */}
           {diceRollBanner && (
-            <div
-              key={diceRollBanner.id}
-              className="dice-result pointer-events-none absolute top-6 left-1/2 -translate-x-1/2 z-40 bg-slate-900/95 text-white border-2 border-sky-400 rounded-2xl px-6 py-4 shadow-[0_20px_50px_rgba(2,132,199,0.5)] flex items-center gap-4"
-            >
-              <div className="px-2.5 py-1 rounded-md bg-slate-900/90 text-white text-[10px] font-black tracking-wider flex items-center justify-between border border-sky-400/50 shadow">
-                <span>ACTION ORDER</span>
-                <span className="text-sky-300 font-mono">ROUND {roundCount}</span>
-              </div>
+            <>
+              <DiceRoller
+                key={`canvas-${diceRollBanner.id}`}
+                rollId={diceRollBanner.id}
+                total={diceRollBanner.total}
+                dieSides={diceRollBanner.dieSides || 100}
+                rolls={diceRollBanner.rolls || []}
+                extraTens={diceRollBanner.extraTens || []}
+              />
 
-              {[...turnEntries]
-                .sort((a, b) => (Number(b.dex) || 0) - (Number(a.dex) || 0))
-                .map((entry, idx) => {
-                  const isCurrentTurn =
-                    activeTurnCharId === entry.id ||
-                    activeTurnCharId === entry.charId;
-                  const linkedChar = entry.charId
-                    ? characters[entry.charId]
-                    : null;
-                  const portraitImg =
-                    turnPortraits[entry.id] ||
-                    (linkedChar
-                      ? personalStandings?.[linkedChar.id]?.[
-                          linkedChar.expression || 'normal'
-                        ]
-                      : '') ||
-                    '';
-
-                  return (
-                    <div
-                      key={entry.id}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (!isGm) return;
-                        setActiveTurnCharId(entry.id);
-                        syncMetaDoc('turn_tracker', {
-                          turnTracker: { activeTurnCharId: entry.id },
-                        });
-                      }}
-                      className={`relative rounded-lg overflow-hidden border transition-all flex items-center justify-between ${
-                        isCurrentTurn
-                          ? 'bg-gradient-to-r from-sky-600 to-blue-700 text-white border-white shadow-[0_6px_18px_rgba(2,132,199,0.45)] scale-[1.03] py-2 px-2.5'
-                          : 'bg-slate-900/85 text-slate-100 border-slate-600/80 py-1.5 px-2 opacity-90'
-                      } ${isGm ? 'cursor-pointer' : ''}`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <div className="w-8 h-8 rounded-md bg-slate-800 border border-white/25 overflow-hidden flex items-center justify-center shrink-0">
-                          {portraitImg ? (
-                            <img
-                              src={portraitImg}
-                              alt={entry.name}
-                              className="w-full h-full object-cover object-top"
-                            />
-                          ) : (
-                            <span className="font-black text-xs text-sky-300">
-                              {entry.name.slice(0, 1)}
-                            </span>
-                          )}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="text-[11px] font-black truncate">
-                            {entry.name}
-                          </div>
-                          <div className="text-[9px] font-mono opacity-80">
-                            {isCurrentTurn
-                              ? '● CURRENT TURN'
-                              : `NEXT #${idx + 1}`}
-                          </div>
-                        </div>
-                      </div>
-                      <span className="font-mono text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-black/35 shrink-0">
-                        {entry.dex}
-                      </span>
+              <div
+                key={diceRollBanner.id}
+                className="dice-result pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 max-w-[94vw]"
+              >
+                <div className="bg-slate-900/95 text-white border border-sky-400/80 rounded-xl px-4 py-2 shadow-xl flex items-center gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-extrabold text-sky-300 truncate">
+                      {diceRollBanner.senderName} · {diceRollBanner.formula}
                     </div>
-                  );
-                })}
-
-              {isGm && turnEntries.length > 0 && (
-                <button
-                  type="button"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    const orderedTurns = [...turnEntries].sort(
-                      (a, b) => (Number(b.dex) || 0) - (Number(a.dex) || 0)
-                    );
-                    const curIdx = orderedTurns.findIndex(
-                      (t) =>
-                        t.id === activeTurnCharId ||
-                        t.charId === activeTurnCharId
-                    );
-                    const nextIdx =
-                      curIdx < 0 ? 0 : (curIdx + 1) % orderedTurns.length;
-                    const nextEntry = orderedTurns[nextIdx];
-                    const wrappedRound =
-                      curIdx >= 0 && nextIdx === 0
-                        ? roundCount + 1
-                        : roundCount;
-                    setActiveTurnCharId(nextEntry.id);
-                    if (wrappedRound !== roundCount) {
-                      setRoundCount(wrappedRound);
-                      syncMetaDoc('stage', { roundCount: wrappedRound });
-                    }
-                    syncMetaDoc('turn_tracker', {
-                      turnTracker: {
-                        activeTurnCharId: nextEntry.id,
-                      },
-                    });
-                  }}
-                  className="w-full py-1.5 rounded-md bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-[11px] shadow-md transition shrink-0"
-                >
-                  ▶ 다음 턴 넘기기
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* 3D POLYHEDRAL DICE RESULT BADGE (SINGLE CLEAN CARD, NO OVERLAP) */}
-          {diceRollBanner && (
-            <div
-              key={diceRollBanner.id}
-              className="dice-result pointer-events-none absolute top-5 left-1/2 -translate-x-1/2 z-40 bg-slate-900/95 text-white border-2 border-sky-400 rounded-2xl px-5 py-3 shadow-[0_16px_40px_rgba(2,132,199,0.45)] flex items-center gap-3.5 max-w-[92vw]"
-            >
-              <div className="coc-dice-3d relative w-12 h-12 flex items-center justify-center shrink-0">
-                <svg
-                  viewBox="0 0 64 64"
-                  className="w-full h-full text-sky-400 drop-shadow-[0_0_8px_rgba(56,189,248,0.85)]"
-                >
-                  <polygon
-                    points="32,3 59,18 59,46 32,61 5,46 5,18"
-                    fill="rgba(2,132,199,0.22)"
-                    stroke="currentColor"
-                    strokeWidth="2.5"
-                  />
-                  <polygon
-                    points="32,3 59,46 5,46"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                  />
-                  <polygon
-                    points="32,61 59,18 5,18"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.2"
-                  />
-                </svg>
-                <span className="absolute font-mono font-black text-sm text-white">
-                  {diceRollBanner.total}
-                </span>
-              </div>
-              <div className="min-w-0">
-                <div className="text-[11px] font-extrabold text-sky-300 truncate">
-                  {diceRollBanner.senderName} · {diceRollBanner.formula}
-                </div>
-                <div className="flex items-center gap-2 mt-0.5">
-                  <span className="text-xl font-black font-mono text-white">
-                    {diceRollBanner.total}
-                  </span>
-                  {diceRollBanner.tier && (
-                    <span
-                      style={{ backgroundColor: diceRollBanner.badgeColor }}
-                      className="px-2.5 py-0.5 rounded-full text-[11px] font-black text-white shrink-0"
-                    >
-                      {diceRollBanner.tier}
-                    </span>
-                  )}
+                    <div className="flex items-center gap-2 mt-0.5">
+                      <span className="text-lg font-black font-mono text-white">
+                        {diceRollBanner.total}
+                      </span>
+                      {diceRollBanner.tier && (
+                        <span
+                          style={{ backgroundColor: diceRollBanner.badgeColor }}
+                          className="px-2 py-0.5 rounded-full text-[10px] font-black text-white shrink-0"
+                        >
+                          {diceRollBanner.tier}
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 </div>
               </div>
-            </div>
+            </>
           )}
 
           {/* CUT-IN 연출 OVERLAY (BANNER / CENTER / FLASH) */}
@@ -5131,6 +5617,33 @@ export default function App() {
               {isGm && (
                 <button
                   type="button"
+                  onClick={() => {
+                    const next = !turnTrackerActive;
+                    setTurnTrackerActive(next);
+                    syncMetaDoc('turn_tracker', {
+                      turnTracker: {
+                        active: next,
+                        entries: turnEntries,
+                        portraits: turnPortraits,
+                        portraitTransforms: turnPortraitTransforms,
+                        activeTurnCharId,
+                      },
+                    });
+                  }}
+                  title="좌측 턴 트래커 HUD 켜기/끄기"
+                  className={`px-2 py-1 rounded font-black text-[10px] shrink-0 transition ${
+                    turnTrackerActive
+                      ? 'bg-emerald-600 text-white shadow-2xs'
+                      : 'bg-slate-200 hover:bg-slate-300 text-slate-700'
+                  }`}
+                >
+                  {turnTrackerActive ? '턴 ON' : '턴 OFF'}
+                </button>
+              )}
+
+              {isGm && (
+                <button
+                  type="button"
                   onClick={() => setScenesWindowOpen((v) => !v)}
                   className={`px-2 py-1 rounded flex items-center gap-1 shrink-0 ${
                     scenesWindowOpen
@@ -5184,36 +5697,76 @@ export default function App() {
               title="턴 트래커 · 행동순 HUD 설정"
               icon={<Clock className="w-3.5 h-3.5 text-sky-600" />}
               initialPos={{ x: 310, y: 74 }}
-              initialWidth={400}
+              initialWidth={420}
               onClose={() => setTurnTrackerOpen(false)}
               headerExtra={
-                isGm && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = !turnTrackerActive;
-                      setTurnTrackerActive(next);
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !turnTrackerActive;
+                    setTurnTrackerActive(next);
+                    if (isGm) {
                       syncMetaDoc('turn_tracker', {
                         turnTracker: {
                           active: next,
                           entries: turnEntries,
                           portraits: turnPortraits,
+                          portraitTransforms: turnPortraitTransforms,
                           activeTurnCharId,
                         },
                       });
-                    }}
-                    className={`px-2 py-0.5 rounded text-[10px] font-black ${
-                      turnTrackerActive
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-slate-300 text-slate-800'
-                    }`}
-                  >
-                    {turnTrackerActive ? '턴 UI ON' : '턴 UI OFF'}
-                  </button>
-                )
+                    }
+                  }}
+                  className={`px-2 py-0.5 rounded text-[10px] font-black ${
+                    turnTrackerActive
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-300 text-slate-800'
+                  }`}
+                >
+                  {turnTrackerActive ? '턴 UI ON' : '턴 UI OFF'}
+                </button>
               }
             >
               <div className="space-y-2.5">
+                {/* Prominent ON / OFF Toggle Row */}
+                <div className="flex items-center justify-between bg-slate-900 text-white p-2.5 rounded-lg border border-sky-500/40">
+                  <div>
+                    <div className="font-black text-xs text-sky-300">
+                      좌측 턴 트래커 HUD 표시
+                    </div>
+                    <div className="text-[10px] text-slate-300">
+                      {isGm
+                        ? 'ON 시 모든 플레이어 화면 왼쪽에 턴 순서가 표시됩니다.'
+                        : '내 화면의 턴 순서 HUD 표시를 켜거나 끕니다.'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !turnTrackerActive;
+                      setTurnTrackerActive(next);
+                      if (isGm) {
+                        syncMetaDoc('turn_tracker', {
+                          turnTracker: {
+                            active: next,
+                            entries: turnEntries,
+                            portraits: turnPortraits,
+                            portraitTransforms: turnPortraitTransforms,
+                            activeTurnCharId,
+                          },
+                        });
+                      }
+                    }}
+                    className={`px-3.5 py-1.5 rounded-lg font-black text-xs transition shrink-0 ${
+                      turnTrackerActive
+                        ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow'
+                        : 'bg-slate-700 hover:bg-slate-600 text-slate-200'
+                    }`}
+                  >
+                    {turnTrackerActive ? '● ON (켜짐)' : '○ OFF (꺼짐)'}
+                  </button>
+                </div>
+
                 <div className="flex items-center justify-between bg-slate-50 p-2 rounded border border-slate-200">
                   <span className="font-extrabold text-slate-800">
                     현재 라운드: ROUND {roundCount}
@@ -5246,87 +5799,169 @@ export default function App() {
                   )}
                 </div>
 
-                <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                <div className="space-y-2 max-h-64 overflow-y-auto">
                   {[...turnEntries]
                     .sort((a, b) => (Number(b.dex) || 0) - (Number(a.dex) || 0))
                     .map((entry) => {
                       const imgUrl = turnPortraits[entry.id] || '';
+                      const tf = turnPortraitTransforms[entry.id] || {
+                        zoom: 1,
+                        x: 50,
+                        y: 25,
+                      };
+                      const updateTransform = (patch) => {
+                        const nextTfMap = {
+                          ...turnPortraitTransforms,
+                          [entry.id]: { ...tf, ...patch },
+                        };
+                        setTurnPortraitTransforms(nextTfMap);
+                        syncMetaDoc('turn_tracker', {
+                          turnTracker: {
+                            portraitTransforms: nextTfMap,
+                          },
+                        });
+                      };
                       return (
                         <div
                           key={entry.id}
-                          className="p-2 rounded-lg bg-white border border-slate-200 flex items-center justify-between gap-2"
+                          className="p-2 rounded-lg bg-white border border-slate-200 space-y-2"
                         >
-                          <div className="flex items-center gap-2 min-w-0 flex-1">
-                            <div className="w-9 h-9 rounded-md bg-slate-100 border border-slate-300 overflow-hidden flex items-center justify-center shrink-0">
-                              {imgUrl ? (
-                                <img
-                                  src={imgUrl}
-                                  alt={entry.name}
-                                  className="w-full h-full object-cover object-top"
-                                />
-                              ) : (
-                                <span className="font-black text-xs text-slate-500">
-                                  {entry.name.slice(0, 1)}
-                                </span>
-                              )}
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="font-extrabold text-slate-900 truncate">
-                                {entry.name}
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0 flex-1">
+                              <div className="w-16 h-10 rounded-md bg-slate-900 border border-slate-300 overflow-hidden flex items-center justify-center shrink-0 relative">
+                                {imgUrl ? (
+                                  <img
+                                    src={imgUrl}
+                                    alt={entry.name}
+                                    style={{
+                                      objectPosition: `${tf.x}% ${tf.y}%`,
+                                      transform: `scale(${tf.zoom})`,
+                                      transformOrigin: `${tf.x}% ${tf.y}%`,
+                                    }}
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  <span className="font-black text-xs text-slate-300">
+                                    {entry.name.slice(0, 1)}
+                                  </span>
+                                )}
                               </div>
-                              <div className="text-[10px] text-slate-500 font-mono">
-                                민첩(DEX): {entry.dex}
+                              <div className="min-w-0 flex-1">
+                                <div className="font-extrabold text-slate-900 truncate">
+                                  {entry.name}
+                                </div>
+                                <div className="text-[10px] text-slate-500 font-mono">
+                                  민첩(DEX): {entry.dex}
+                                </div>
                               </div>
                             </div>
-                          </div>
 
-                          {isGm && (
-                            <div className="flex items-center gap-1 shrink-0">
-                              <label className="px-2 py-1 rounded bg-sky-50 hover:bg-sky-100 border border-sky-300 text-sky-700 font-bold text-[10px] cursor-pointer">
-                                이미지
-                                <input
-                                  type="file"
-                                  accept="image/*"
-                                  className="hidden"
-                                  onChange={async (e) => {
-                                    const f = e.target.files?.[0];
-                                    if (!f) return;
-                                    const dataUrl =
-                                      await compressImageFileToDataUrl(
-                                        f,
-                                        200,
-                                        200,
-                                        0.8,
-                                        true
-                                      );
-                                    const nextPortraits = {
-                                      ...turnPortraits,
-                                      [entry.id]: dataUrl,
-                                    };
-                                    setTurnPortraits(nextPortraits);
+                            {isGm && (
+                              <div className="flex items-center gap-1 shrink-0">
+                                <label className="px-2 py-1 rounded bg-sky-50 hover:bg-sky-100 border border-sky-300 text-sky-700 font-bold text-[10px] cursor-pointer">
+                                  이미지
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    className="hidden"
+                                    onChange={async (e) => {
+                                      const f = e.target.files?.[0];
+                                      if (!f) return;
+                                      const dataUrl =
+                                        await compressImageFileToDataUrl(
+                                          f,
+                                          320,
+                                          320,
+                                          0.82,
+                                          true
+                                        );
+                                      const nextPortraits = {
+                                        ...turnPortraits,
+                                        [entry.id]: dataUrl,
+                                      };
+                                      setTurnPortraits(nextPortraits);
+                                      syncMetaDoc('turn_tracker', {
+                                        turnTracker: {
+                                          portraits: nextPortraits,
+                                        },
+                                      });
+                                    }}
+                                  />
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextEntries = turnEntries.filter(
+                                      (t) => t.id !== entry.id
+                                    );
+                                    setTurnEntries(nextEntries);
                                     syncMetaDoc('turn_tracker', {
-                                      turnTracker: {
-                                        portraits: nextPortraits,
-                                      },
+                                      turnTracker: { entries: nextEntries },
                                     });
                                   }}
+                                  className="p-1 text-slate-400 hover:text-rose-600"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Thumbnail Zoom & X/Y Crop Position Sliders */}
+                          {isGm && imgUrl && (
+                            <div className="pt-1.5 border-t border-slate-100 grid grid-cols-3 gap-2 text-[10px] text-slate-600">
+                              <label className="flex flex-col gap-0.5">
+                                <span className="font-bold">
+                                  확대 ({Math.round(tf.zoom * 100)}%)
+                                </span>
+                                <input
+                                  type="range"
+                                  min={1}
+                                  max={2.4}
+                                  step={0.05}
+                                  value={tf.zoom}
+                                  onChange={(e) =>
+                                    updateTransform({
+                                      zoom: parseFloat(e.target.value),
+                                    })
+                                  }
+                                  className="accent-sky-600"
                                 />
                               </label>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const nextEntries = turnEntries.filter(
-                                    (t) => t.id !== entry.id
-                                  );
-                                  setTurnEntries(nextEntries);
-                                  syncMetaDoc('turn_tracker', {
-                                    turnTracker: { entries: nextEntries },
-                                  });
-                                }}
-                                className="p-1 text-slate-400 hover:text-rose-600"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              <label className="flex flex-col gap-0.5">
+                                <span className="font-bold">
+                                  좌우 X ({tf.x}%)
+                                </span>
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={100}
+                                  value={tf.x}
+                                  onChange={(e) =>
+                                    updateTransform({
+                                      x: parseInt(e.target.value, 10),
+                                    })
+                                  }
+                                  className="accent-sky-600"
+                                />
+                              </label>
+                              <label className="flex flex-col gap-0.5">
+                                <span className="font-bold">
+                                  상하 Y ({tf.y}%)
+                                </span>
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={100}
+                                  value={tf.y}
+                                  onChange={(e) =>
+                                    updateTransform({
+                                      y: parseInt(e.target.value, 10),
+                                    })
+                                  }
+                                  className="accent-sky-600"
+                                />
+                              </label>
                             </div>
                           )}
                         </div>
@@ -7820,7 +8455,7 @@ export default function App() {
                 }
               }}
               style={getCustomBgStyle(personalUiTheme.composerBg, 0.94)}
-              className="p-2.5 bg-white border-t border-slate-300 space-y-1.5 relative"
+              className="p-3 bg-white border-t border-slate-300 space-y-2 relative"
             >
               {/* Typing Indicator */}
               {typingAlert && (
@@ -7948,9 +8583,9 @@ export default function App() {
               </div>
 
               {/* Message Textarea with Korean IME Composition Guard + Send Button */}
-              <div className="flex items-end gap-1.5">
+              <div className="flex items-stretch gap-1.5">
                 <textarea
-                  rows={2}
+                  rows={5}
                   value={chatInput}
                   onChange={(e) => {
                     setChatInput(e.target.value);
@@ -7975,8 +8610,8 @@ export default function App() {
                       setChatInput('');
                     }
                   }}
-                  placeholder="대사 또는 판정식 입력 (/r 1d100, @관찰력, /san 1/1d6)"
-                  className="flex-1 bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 resize-none focus:outline-none focus:border-sky-600"
+                  placeholder="대사 또는 판정식 입력 (/r 1d100, @관찰력, /san 1/1d6) · Shift+Enter 줄바꿈"
+                  className="flex-1 min-h-[124px] max-h-[240px] bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-[13px] leading-relaxed text-slate-900 resize-y focus:outline-none focus:border-sky-600"
                 />
                 <button
                   type="button"
@@ -7985,9 +8620,9 @@ export default function App() {
                     executeChatOrCommand(chatInput);
                     setChatInput('');
                   }}
-                  className="px-3 py-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-black text-xs flex items-center gap-1 shadow-xs shrink-0"
+                  className="px-3.5 py-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-black text-xs flex flex-col items-center justify-center gap-1 shadow-xs shrink-0"
                 >
-                  <Send className="w-3.5 h-3.5" />
+                  <Send className="w-4 h-4" />
                   <span>전송</span>
                 </button>
               </div>
