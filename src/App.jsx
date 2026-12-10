@@ -2133,10 +2133,10 @@ function DiceRoller({
     <>
       <div
         ref={host}
-        className="pointer-events-none absolute inset-0 z-30 transition-opacity duration-300"
+        className="pointer-events-none absolute inset-0 z-10 transition-opacity duration-300"
       />
       {fallbackActive && (
-        <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
           <div className="coc-dice-3d w-24 h-24 rounded-2xl bg-slate-900/90 border-2 border-cyan-400 shadow-[0_0_24px_rgba(34,232,255,0.75)] flex items-center justify-center">
             <span className="text-3xl font-black font-mono text-cyan-200">
               {total}
@@ -5168,7 +5168,7 @@ export default function App() {
 
               <div
                 key={diceRollBanner.id}
-                className="dice-result pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 max-w-[94vw]"
+                className="dice-result pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-10 max-w-[94vw]"
               >
                 <div className="bg-slate-900/95 text-white border border-sky-400/80 rounded-xl px-4 py-2 shadow-xl flex items-center gap-3">
                   <div className="min-w-0">
@@ -5432,7 +5432,7 @@ export default function App() {
               ================================================================== */}
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="no-board-zoom pointer-events-none absolute inset-x-4 bottom-14 z-20 flex flex-col items-center transition-all"
+            className="no-board-zoom pointer-events-none absolute inset-x-4 bottom-14 z-[60] flex flex-col items-center transition-all"
           >
             <div className="w-full max-w-3xl relative flex items-end">
               {speakerCutin.showStanding &&
@@ -8114,7 +8114,7 @@ export default function App() {
               if (uiEditMode) setUiSkinModalKey('chatBg');
             }}
             style={getCustomBgStyle(personalUiTheme.chatBg, 0.94)}
-            className={`w-[88vw] sm:w-96 h-full bg-white border-l border-slate-300 flex flex-col shrink-0 z-20 ${
+            className={`w-[88vw] sm:w-96 h-full bg-white border-l border-slate-300 flex flex-col shrink-0 z-[80] ${
               uiEditMode ? 'ring-2 ring-inset ring-sky-500 cursor-pointer' : ''
             }`}
           >
