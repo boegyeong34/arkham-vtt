@@ -1036,9 +1036,9 @@ function parseAndRollChatCommand(rawInput, activeChar) {
     return {
       isDice: true,
       diceResult: {
-        formula: `합동 판정 1d100 -> 기능1(${t1}: ${ev1.tier}) & 기능2(${t2}: ${ev2.tier})`,
+        formula: `합동 판정 1d100 <= ${t1} & ${t2} (${ev1.tier} / ${ev2.tier})`,
         total: roll,
-        tier: bothPass ? '합동 성공' : '합동 실패',
+        tier: bothPass ? '합동 판정 모두 성공' : '합동 판정 실패',
         success: bothPass,
         badgeColor: bothPass ? '#16a34a' : '#64748b',
         dieSides: 100,
@@ -1046,12 +1046,20 @@ function parseAndRollChatCommand(rawInput, activeChar) {
     };
   }
 
-  // 6. Standard CoC CC Command: CC<=65, CC1<=65, CC-1<=65
+  // 6. Standard CoC CC Command: CC<=65, CC1<=65, CC-1<=65, CCB<=65, CCP<=65
   const ccMatch = trimmed.match(
-    /^CC([+-]?\d)?\s*<=\s*(\d+)(?:\s+(.*))?$/i
+    /^CC([BP]?[+-]?\d*)?\s*<=\s*(\d+)(?:\s+(.*))?$/i
   );
   if (ccMatch) {
-    const bp = ccMatch[1] ? parseInt(ccMatch[1], 10) : 0;
+    const bpRaw = (ccMatch[1] || '').toUpperCase();
+    let bp = 0;
+    if (bpRaw === 'B') bp = 1;
+    else if (bpRaw === 'P') bp = -1;
+    else if (bpRaw.startsWith('B')) bp = parseInt(bpRaw.slice(1) || '1', 10) || 1;
+    else if (bpRaw.startsWith('P'))
+      bp = -(Math.abs(parseInt(bpRaw.slice(1) || '1', 10)) || 1);
+    else if (bpRaw) bp = parseInt(bpRaw, 10) || 0;
+
     const targetVal = parseInt(ccMatch[2], 10);
     const labelNote = ccMatch[3] ? ` [${ccMatch[3]}]` : '';
     const { roll, candidates, extraTens } = rollCoc1d100WithBonusPenalty(bp);
@@ -1081,12 +1089,14 @@ function parseAndRollChatCommand(rawInput, activeChar) {
     };
   }
 
-  // 7. Generic Dice Expression: /r XdY+Z <= T (Only 1d100 gets CoC tiers; 3d6<=10 gets simple Pass/Fail!)
+  // 7. Generic Dice Expression: /r XdY+Z <= T or d100 (Only 1d100 gets CoC tiers; 3d6<=10 gets simple Pass/Fail!)
   const cmdMatch = trimmed.match(
-    /^(?:\/r(?:oll)?\s+)?(\d+)d(\d+)(?:([+-])(\d+))?(?:\s*<=\s*(\d+))?(?:\s+(.*))?$/i
+    /^(?:\/r(?:oll)?\s+)?(\d*)d(\d+)(?:([+-])(\d+))?(?:\s*<=\s*(\d+))?(?:\s+(.*))?$/i
   );
   if (cmdMatch) {
-    const count = Math.min(20, Math.max(1, parseInt(cmdMatch[1], 10)));
+    const count = cmdMatch[1]
+      ? Math.min(20, Math.max(1, parseInt(cmdMatch[1], 10)))
+      : 1;
     const sides = Math.min(1000, Math.max(2, parseInt(cmdMatch[2], 10)));
     const modSign = cmdMatch[3] || '';
     const modVal = cmdMatch[4] ? parseInt(cmdMatch[4], 10) : 0;
@@ -1106,10 +1116,8 @@ function parseAndRollChatCommand(rawInput, activeChar) {
     let tier = '';
     let success = null;
     let badgeColor = '#0284c7';
-    const isCoc100 = count === 1 && sides === 100 && modVal === 0;
-
     if (targetVal !== null) {
-      if (isCoc100) {
+      if (count === 1 && sides === 100 && !modSign) {
         const ev = evaluateCoc7eThreshold(sum, targetVal);
         tier = ev.tier;
         success = ev.success;
@@ -1134,13 +1142,6 @@ function parseAndRollChatCommand(rawInput, activeChar) {
         success,
         badgeColor,
         dieSides: sides,
-        canPush: Boolean(
-          isCoc100 &&
-            targetVal !== null &&
-            !success &&
-            !trimmed.includes('밀어붙이기')
-        ),
-        pushCommand: `CC<=${targetVal} ${cmdMatch[6] || '판정'} [밀어붙이기]`,
       },
     };
   }
@@ -1158,21 +1159,29 @@ function extractYoutubeVideoId(urlOrId) {
   return m ? m[1] : '';
 }
 
-// Safari-safe sentence splitter (no lookbehind)
-function splitScenarioLines(text, mode) {
-  const src = String(text || '');
+function splitScenarioLines(src, mode = 'line') {
+  const text = String(src || '');
   if (mode === 'sentence') {
-    const matches = src.match(/[^.!?\n]+[.!?]*/g);
-    return (matches || []).map((s) => s.trim()).filter(Boolean);
+    const chunks = [];
+    text.split('\n').forEach((para) => {
+      const cleanPara = para.trim();
+      if (!cleanPara) return;
+      const sentences = cleanPara.match(/[^.!?]+[.!?]*/g) || [cleanPara];
+      sentences.forEach((s) => {
+        const t = s.trim();
+        if (t) chunks.push(t);
+      });
+    });
+    return chunks;
   }
-  return src
+  return text
     .split('\n')
     .map((l) => l.trim())
     .filter(Boolean);
 }
 
 /* ============================================================================
-   AUTO-CLAMPING FLOATING WINDOW COMPONENT
+   AUTO-CLAMPING FLOATING WINDOW COMPONENT (NEVER CLIPS OFF SCREEN)
    ============================================================================ */
 function MapFloatingWindow({
   title,
@@ -1285,8 +1294,862 @@ function MapFloatingWindow({
   );
 }
 
+/** Three.js + Cannon.js 런타임 로더 (사전 로딩 및 실패 시 재시도 지원) */
+let threeLoadPromise = null;
+function loadThreeJs() {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  if (window.THREE) return Promise.resolve(window.THREE);
+  if (!threeLoadPromise) {
+    threeLoadPromise = new Promise((resolve) => {
+      const existing = document.querySelector('script[data-threejs-cdn]');
+      if (existing) {
+        if (window.THREE) {
+          resolve(window.THREE);
+          return;
+        }
+        existing.addEventListener('load', () => resolve(window.THREE || null));
+        existing.addEventListener('error', () => {
+          threeLoadPromise = null;
+          resolve(null);
+        });
+        return;
+      }
+      const script = document.createElement('script');
+      script.src =
+        'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js';
+      script.async = true;
+      script.dataset.threejsCdn = 'true';
+      script.onload = () => resolve(window.THREE || null);
+      script.onerror = () => {
+        threeLoadPromise = null;
+        resolve(null);
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return threeLoadPromise;
+}
+
+let cannonLoadPromise = null;
+function loadCannonJs() {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  if (window.CANNON) return Promise.resolve(window.CANNON);
+  if (!cannonLoadPromise) {
+    cannonLoadPromise = new Promise((resolve) => {
+      const existing = document.querySelector('script[data-cannonjs-cdn]');
+      if (existing) {
+        if (window.CANNON) {
+          resolve(window.CANNON);
+          return;
+        }
+        existing.addEventListener('load', () => resolve(window.CANNON || null));
+        existing.addEventListener('error', () => {
+          cannonLoadPromise = null;
+          resolve(null);
+        });
+        return;
+      }
+      const script = document.createElement('script');
+      script.src =
+        'https://cdnjs.cloudflare.com/ajax/libs/cannon.js/0.6.2/cannon.min.js';
+      script.async = true;
+      script.dataset.cannonjsCdn = 'true';
+      script.onload = () => resolve(window.CANNON || null);
+      script.onerror = () => {
+        cannonLoadPromise = null;
+        resolve(null);
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return cannonLoadPromise;
+}
+
+function makeD10Geometry(THREE) {
+  const H = 1.08;
+  const h = H * ((1 - Math.cos(Math.PI / 5)) / (1 + Math.cos(Math.PI / 5)));
+  const r = [];
+  for (let i = 0; i < 10; i++) {
+    const a = (i * Math.PI) / 5;
+    r.push(new THREE.Vector3(Math.cos(a), i % 2 ? -h : h, Math.sin(a)));
+  }
+  const T = new THREE.Vector3(0, H, 0);
+  const B = new THREE.Vector3(0, -H, 0);
+  const pos = [];
+  const info = [];
+  for (let i = 0; i < 10; i++) {
+    const apex = i % 2 ? B : T;
+    let f = [apex, r[i], r[(i + 1) % 10], r[(i + 2) % 10]];
+    const c = f
+      .reduce((s, v) => s.add(v.clone()), new THREE.Vector3())
+      .multiplyScalar(0.25);
+    const n = new THREE.Vector3()
+      .crossVectors(f[1].clone().sub(f[0]), f[2].clone().sub(f[0]))
+      .normalize();
+    if (n.dot(c) < 0) {
+      n.negate();
+      f = [f[0], f[3], f[2], f[1]];
+    }
+    const rawUp = apex.clone().sub(c);
+    const up = rawUp
+      .sub(n.clone().multiplyScalar(rawUp.dot(n)))
+      .normalize();
+    const right = new THREE.Vector3().crossVectors(up, n).normalize();
+    [
+      [0, 1, 2],
+      [0, 2, 3],
+    ].forEach((t) =>
+      t.forEach((k) => pos.push(f[k].x, f[k].y, f[k].z))
+    );
+    info.push({ n, c, up, right, labelScale: 0.72 });
+  }
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geom.computeVertexNormals();
+  return { geom, info };
+}
+
+const polyGeomCache = new Map();
+function getCachedPolyDiceGeometry(THREE, kind) {
+  if (polyGeomCache.has(kind)) return polyGeomCache.get(kind);
+  if (kind === 'd10') {
+    const d10 = makeD10Geometry(THREE);
+    polyGeomCache.set(kind, d10);
+    return d10;
+  }
+
+  let baseGeom;
+  let labelScale = 0.68;
+  if (kind === 'd4') {
+    baseGeom = new THREE.TetrahedronGeometry(1.18, 0);
+    labelScale = 0.72;
+  } else if (kind === 'd6') {
+    baseGeom = new THREE.BoxGeometry(1.52, 1.52, 1.52);
+    labelScale = 0.92;
+  } else if (kind === 'd8') {
+    baseGeom = new THREE.OctahedronGeometry(1.14, 0);
+    labelScale = 0.66;
+  } else if (kind === 'd12') {
+    baseGeom = new THREE.DodecahedronGeometry(1.08, 0);
+    labelScale = 0.56;
+  } else {
+    baseGeom = new THREE.IcosahedronGeometry(1.1, 0);
+    labelScale = 0.44;
+  }
+
+  const geom = baseGeom.index ? baseGeom.toNonIndexed() : baseGeom;
+  if (geom !== baseGeom) baseGeom.dispose();
+  geom.computeVertexNormals();
+
+  const posAttr = geom.attributes.position;
+  const triCount = posAttr.count / 3;
+  const groups = [];
+
+  for (let t = 0; t < triCount; t++) {
+    const a = new THREE.Vector3().fromBufferAttribute(posAttr, t * 3);
+    const b = new THREE.Vector3().fromBufferAttribute(posAttr, t * 3 + 1);
+    const c = new THREE.Vector3().fromBufferAttribute(posAttr, t * 3 + 2);
+    const center = a.clone().add(b).add(c).multiplyScalar(1 / 3);
+    const n = new THREE.Vector3()
+      .crossVectors(b.clone().sub(a), c.clone().sub(a))
+      .normalize();
+    if (n.dot(center) < 0) n.negate();
+
+    let found = groups.find((g) => g.n.dot(n) > 0.992);
+    if (!found) {
+      found = { n: n.clone(), centers: [], verts: [] };
+      groups.push(found);
+    }
+    found.centers.push(center);
+    found.verts.push(a, b, c);
+  }
+
+  const info = groups.map((g, idx) => {
+    const c = g.centers
+      .reduce((acc, v) => acc.add(v), new THREE.Vector3())
+      .multiplyScalar(1 / g.centers.length);
+    const n = g.n.clone().normalize();
+    const refUp =
+      Math.abs(n.y) < 0.92
+        ? new THREE.Vector3(0, 1, 0)
+        : new THREE.Vector3(0, 0, -1);
+    const right = new THREE.Vector3().crossVectors(refUp, n).normalize();
+    const up = new THREE.Vector3().crossVectors(n, right).normalize();
+    return { n, c, up, right, val: idx + 1, labelScale };
+  });
+
+  const result = { geom, info };
+  polyGeomCache.set(kind, result);
+  return result;
+}
+
+// Global texture & merged edge-beam cache so rolling creates almost zero GPU overhead
+const neonFaceTextureCache = new Map();
+function getNeonFaceTexture(THREE, rawText, needsDot = false) {
+  const str = String(rawText ?? '');
+  const withDot = needsDot && (str === '6' || str === '9') ? `${str}.` : str;
+  const cacheKey = withDot;
+  if (neonFaceTextureCache.has(cacheKey)) {
+    return neonFaceTextureCache.get(cacheKey);
+  }
+  const cv = document.createElement('canvas');
+  cv.width = 128;
+  cv.height = 128;
+  const ctx = cv.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 128, 128);
+    const fontSize = withDot.length >= 3 ? 48 : withDot.length === 2 ? 58 : 70;
+    ctx.font = `700 ${fontSize}px Rajdhani, "Noto Sans KR", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    ctx.shadowColor = 'rgba(0, 232, 255, 0.95)';
+    ctx.shadowBlur = 14;
+    ctx.fillStyle = '#7ef6ff';
+    ctx.fillText(withDot, 64, 67);
+
+    ctx.shadowBlur = 5;
+    ctx.fillStyle = '#e0fdff';
+    ctx.fillText(withDot, 64, 67);
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  if (THREE.sRGBEncoding) tex.encoding = THREE.sRGBEncoding;
+  neonFaceTextureCache.set(cacheKey, tex);
+  return tex;
+}
+
+const mergedBeamGeomCache = new Map();
+function getMergedEdgeBeams(THREE, kind, polyGeom) {
+  if (mergedBeamGeomCache.has(kind)) return mergedBeamGeomCache.get(kind);
+
+  const edgesGeom = new THREE.EdgesGeometry(polyGeom, 15);
+  const edgePos = edgesGeom.attributes.position;
+  const unitCyl = new THREE.CylinderGeometry(1, 1, 1, 5, 1, true);
+  const uPos = unitCyl.attributes.position;
+  const uIdx = unitCyl.index;
+
+  const buildMergedForRadius = (radius) => {
+    const positions = [];
+    const indices = [];
+    const yAxis = new THREE.Vector3(0, 1, 0);
+    const vA = new THREE.Vector3();
+    const vB = new THREE.Vector3();
+    const dir = new THREE.Vector3();
+    const mid = new THREE.Vector3();
+    const segQuat = new THREE.Quaternion();
+    const scaleVec = new THREE.Vector3();
+    const mat4 = new THREE.Matrix4();
+    const tmpV = new THREE.Vector3();
+
+    let vertOffset = 0;
+    for (let i = 0; i < edgePos.count; i += 2) {
+      vA.fromBufferAttribute(edgePos, i);
+      vB.fromBufferAttribute(edgePos, i + 1);
+      dir.subVectors(vB, vA);
+      const len = dir.length();
+      if (len < 1e-4) continue;
+      mid.addVectors(vA, vB).multiplyScalar(0.5);
+      segQuat.setFromUnitVectors(yAxis, dir.clone().normalize());
+      scaleVec.set(radius, len, radius);
+      mat4.compose(mid, segQuat, scaleVec);
+
+      for (let v = 0; v < uPos.count; v++) {
+        tmpV.fromBufferAttribute(uPos, v).applyMatrix4(mat4);
+        positions.push(tmpV.x, tmpV.y, tmpV.z);
+      }
+      for (let k = 0; k < uIdx.count; k++) {
+        indices.push(uIdx.getX(k) + vertOffset);
+      }
+      vertOffset += uPos.count;
+    }
+
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute(positions, 3)
+    );
+    merged.setIndex(indices);
+    return merged;
+  };
+
+  const result = {
+    coreGeom: buildMergedForRadius(0.018),
+    glowGeom: buildMergedForRadius(0.055),
+  };
+  edgesGeom.dispose();
+  unitCyl.dispose();
+  mergedBeamGeomCache.set(kind, result);
+  return result;
+}
+
+let sharedDieMaterials = null;
+function getSharedDieMaterials(THREE) {
+  if (sharedDieMaterials) return sharedDieMaterials;
+  const shadowCv = document.createElement('canvas');
+  shadowCv.width = 64;
+  shadowCv.height = 64;
+  const g = shadowCv.getContext('2d');
+  if (g) {
+    const grad = g.createRadialGradient(32, 32, 4, 32, 32, 30);
+    grad.addColorStop(0, 'rgba(0, 229, 255, 0.34)');
+    grad.addColorStop(0.55, 'rgba(14, 165, 233, 0.14)');
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 64, 64);
+  }
+  sharedDieMaterials = {
+    shellMat: new THREE.MeshBasicMaterial({
+      color: 0x062940,
+      transparent: true,
+      opacity: 0.14,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+    coreMat: new THREE.MeshBasicMaterial({
+      color: 0xcffafe,
+      transparent: true,
+      opacity: 0.96,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+    glowMat: new THREE.MeshBasicMaterial({
+      color: 0x22e8ff,
+      transparent: true,
+      opacity: 0.34,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+    planeGeom: new THREE.PlaneGeometry(1, 1),
+    shadowPlaneGeom: new THREE.PlaneGeometry(2.4, 2.4),
+    shadowTex: new THREE.CanvasTexture(shadowCv),
+  };
+  return sharedDieMaterials;
+}
+
+function makeNeonRayDieMesh(
+  THREE,
+  kind,
+  polyData,
+  labelFn,
+  scaleVal = 1.0,
+  needsDot = false
+) {
+  const group = new THREE.Group();
+  const mats = getSharedDieMaterials(THREE);
+  const beams = getMergedEdgeBeams(THREE, kind, polyData.geom);
+
+  // 3 lightweight meshes per die (transparent shell + merged core beams + merged glow beams)
+  group.add(new THREE.Mesh(polyData.geom, mats.shellMat));
+  group.add(new THREE.Mesh(beams.coreGeom, mats.coreMat));
+  group.add(new THREE.Mesh(beams.glowGeom, mats.glowMat));
+
+  const basisMat = new THREE.Matrix4();
+  polyData.info.forEach((f, idx) => {
+    const labelStr = labelFn(f, idx);
+    const tex = getNeonFaceTexture(THREE, labelStr, needsDot);
+    const faceMat = new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+    const digitMesh = new THREE.Mesh(mats.planeGeom, faceMat);
+    digitMesh.position.copy(f.c).addScaledVector(f.n, 0.018);
+    basisMat.makeBasis(f.right, f.up, f.n);
+    digitMesh.quaternion.setFromRotationMatrix(basisMat);
+    const sc = f.labelScale || 0.65;
+    digitMesh.scale.set(sc, sc, 1);
+    group.add(digitMesh);
+  });
+
+  group.scale.setScalar(scaleVal);
+  return group;
+}
+
+function makeSoftShadowMesh(THREE, radius = 1.25) {
+  const mats = getSharedDieMaterials(THREE);
+  const mesh = new THREE.Mesh(
+    mats.shadowPlaneGeom,
+    new THREE.MeshBasicMaterial({
+      map: mats.shadowTex,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    })
+  );
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.y = 0.02;
+  mesh.scale.setScalar(radius / 1.2);
+  return mesh;
+}
+
+function DiceRoller({
+  rollId,
+  total,
+  dieSides = 100,
+  rolls = [],
+  extraTens = [],
+  onSettled,
+}) {
+  const host = useRef(null);
+  const done = useRef(onSettled);
+  done.current = onSettled;
+  const extraTensRef = useRef(extraTens);
+  extraTensRef.current = extraTens;
+  const rollsRef = useRef(rolls);
+  rollsRef.current = rolls;
+  const [fallbackActive, setFallbackActive] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    let cleanupFn = null;
+    setFallbackActive(false);
+
+    Promise.all([loadThreeJs(), loadCannonJs()]).then(([THREE, CANNON]) => {
+      if (cancelled) return;
+      const el = host.current;
+      if (!el || !THREE) {
+        setFallbackActive(true);
+        return;
+      }
+      el.innerHTML = '';
+      el.style.opacity = '1';
+
+      const W = Math.max(320, el.clientWidth || window.innerWidth || 960);
+      const H = Math.max(240, el.clientHeight || window.innerHeight || 600);
+      let renderer;
+      try {
+        renderer = new THREE.WebGLRenderer({
+          alpha: true,
+          antialias: true,
+          powerPreference: 'high-performance',
+        });
+      } catch {
+        setFallbackActive(true);
+        return;
+      }
+      renderer.setSize(W, H);
+      renderer.setPixelRatio(Math.min(1.5, window.devicePixelRatio || 1));
+      if (THREE.sRGBEncoding) renderer.outputEncoding = THREE.sRGBEncoding;
+      el.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      const aspect = W / H;
+      const cam = new THREE.PerspectiveCamera(39, aspect, 0.1, 100);
+      cam.position.set(0, 14.2, 8.2);
+      cam.lookAt(0, 0, 0.4);
+
+      const sidesNum = Number(dieSides) || 100;
+      const supportedPoly = [4, 6, 8, 12, 20];
+      const usePolyKind =
+        supportedPoly.includes(sidesNum) && (rollsRef.current || []).length > 0
+          ? `d${sidesNum}`
+          : 'd10';
+
+      const polyData = getCachedPolyDiceGeometry(THREE, usePolyKind);
+
+      let specs = [];
+      if (usePolyKind !== 'd10') {
+        specs = (rollsRef.current || []).slice(0, 8).map((val) => {
+          const clamped = Math.max(1, Math.min(sidesNum, Number(val) || 1));
+          return {
+            kind: usePolyKind,
+            tens: false,
+            desiredLabel: `${clamped}`,
+            allLabels: polyData.info.map((f) => `${f.val}`),
+          };
+        });
+      } else {
+        const r = Math.abs(Number(total) || 0) % 100;
+        const tensAll = Array.from({ length: 10 }, (_, i) =>
+          i ? `${i * 10}` : '00'
+        );
+        const unitsAll = Array.from({ length: 10 }, (_, i) => `${i}`);
+        const tensDigit = Math.floor(r / 10);
+        const unitsDigit = r % 10;
+        specs = [
+          {
+            kind: 'd10',
+            tens: true,
+            desiredLabel: tensDigit ? `${tensDigit * 10}` : '00',
+            allLabels: tensAll,
+          },
+          {
+            kind: 'd10',
+            tens: false,
+            desiredLabel: `${unitsDigit}`,
+            allLabels: unitsAll,
+          },
+          ...(extraTensRef.current || []).map((v) => {
+            const d = Math.max(0, Math.min(9, Number(v) || 0));
+            return {
+              kind: 'd10',
+              tens: true,
+              desiredLabel: d ? `${d * 10}` : '00',
+              allLabels: tensAll,
+            };
+          }),
+        ];
+      }
+
+      const scaleVal = specs.length > 4 ? 0.95 : 1.12;
+      const boundZTop = 4.3;
+      const boundZBottom = 1.9;
+      const boundX = Math.max(3.6, Math.min(7.5, 5.1 * aspect));
+
+      // Fast, snappy rigid-body simulation (settles in ~1.15s with crisp bounces & collisions)
+      const frames = [];
+      const fixedStep = 1 / 60;
+      const maxSteps = 105;
+      let finalQuats = [];
+
+      if (CANNON) {
+        const world = new CANNON.World();
+        world.gravity.set(0, -46, 0);
+        world.broadphase = new CANNON.NaiveBroadphase();
+        world.solver.iterations = 7;
+        world.allowSleep = true;
+
+        const floorMat = new CANNON.Material('floor');
+        const wallMat = new CANNON.Material('wall');
+        const dieMat = new CANNON.Material('die');
+        world.defaultContactMaterial.friction = 0.45;
+        world.defaultContactMaterial.restitution = 0.32;
+        world.addContactMaterial(
+          new CANNON.ContactMaterial(dieMat, floorMat, {
+            friction: 0.48,
+            restitution: 0.36,
+          })
+        );
+        world.addContactMaterial(
+          new CANNON.ContactMaterial(dieMat, dieMat, {
+            friction: 0.34,
+            restitution: 0.52,
+          })
+        );
+        world.addContactMaterial(
+          new CANNON.ContactMaterial(dieMat, wallMat, {
+            friction: 0.25,
+            restitution: 0.48,
+          })
+        );
+
+        const floorBody = new CANNON.Body({ mass: 0, material: floorMat });
+        floorBody.addShape(new CANNON.Plane());
+        floorBody.quaternion.setFromAxisAngle(
+          new CANNON.Vec3(1, 0, 0),
+          -Math.PI / 2
+        );
+        world.addBody(floorBody);
+
+        const addWall = (px, pz, axisYAngle) => {
+          const wb = new CANNON.Body({
+            mass: 0,
+            material: wallMat,
+            position: new CANNON.Vec3(px, 0, pz),
+          });
+          wb.addShape(new CANNON.Plane());
+          if (axisYAngle !== 0) {
+            wb.quaternion.setFromAxisAngle(
+              new CANNON.Vec3(0, 1, 0),
+              axisYAngle
+            );
+          }
+          world.addBody(wb);
+        };
+        addWall(-boundX, 0, Math.PI / 2);
+        addWall(boundX, 0, -Math.PI / 2);
+        addWall(0, -boundZTop, 0);
+        addWall(0, boundZBottom, Math.PI);
+
+        // Fast, explosion-proof Box collider for snappy tumbling & die-to-die collisions
+        const halfExt = 0.78 * scaleVal;
+        const boxShape = new CANNON.Box(
+          new CANNON.Vec3(halfExt, halfExt, halfExt)
+        );
+
+        const throwDir = Math.random() < 0.5 ? 1 : -1;
+        const bodies = specs.map((_, i) => {
+          const spreadX = ((i % 3) - 1) * 1.15 + (Math.random() - 0.5) * 0.3;
+          const spreadZ =
+            (Math.floor(i / 3) - 0.3) * 1.15 + (Math.random() - 0.5) * 0.3;
+          const startX = -throwDir * (boundX * 0.48) + spreadX;
+          const startY = 3.8 + i * 0.45 + Math.random() * 0.6;
+          const startZ = -1.4 + spreadZ;
+
+          const body = new CANNON.Body({
+            mass: 1.2,
+            material: dieMat,
+            position: new CANNON.Vec3(startX, startY, startZ),
+            linearDamping: 0.16,
+            angularDamping: 0.22,
+            allowSleep: true,
+            sleepSpeedLimit: 0.18,
+            sleepTimeLimit: 0.25,
+          });
+          body.addShape(boxShape);
+          body.quaternion.setFromEuler(
+            Math.random() * Math.PI * 2,
+            Math.random() * Math.PI * 2,
+            Math.random() * Math.PI * 2
+          );
+
+          const aimVx = throwDir * (6.2 + Math.random() * 3.0) - spreadX * 0.9;
+          const aimVy = -1.4 + Math.random() * 1.6;
+          const aimVz = (Math.random() - 0.5) * 3.2 - spreadZ * 0.7;
+          body.velocity.set(aimVx, aimVy, aimVz);
+
+          body.angularVelocity.set(
+            (Math.random() - 0.5) * 26,
+            (Math.random() - 0.5) * 26,
+            (Math.random() - 0.5) * 26
+          );
+          world.addBody(body);
+          return body;
+        });
+
+        let calmSteps = 0;
+        for (let step = 0; step < maxSteps; step++) {
+          world.step(fixedStep);
+          let allCalm = true;
+          const snapshot = bodies.map((b) => {
+            const p = new THREE.Vector3(
+              isFinite(b.position.x) ? b.position.x : 0,
+              isFinite(b.position.y) ? Math.max(halfExt, b.position.y) : 1,
+              isFinite(b.position.z) ? b.position.z : 0
+            );
+            const q = new THREE.Quaternion(
+              isFinite(b.quaternion.x) ? b.quaternion.x : 0,
+              isFinite(b.quaternion.y) ? b.quaternion.y : 0,
+              isFinite(b.quaternion.z) ? b.quaternion.z : 0,
+              isFinite(b.quaternion.w) ? b.quaternion.w : 1
+            ).normalize();
+            if (
+              b.velocity.length() > 0.28 ||
+              b.angularVelocity.length() > 0.7 ||
+              b.position.y > halfExt + 0.5
+            ) {
+              allCalm = false;
+            }
+            return { p, q };
+          });
+          frames.push(snapshot);
+          calmSteps = allCalm ? calmSteps + 1 : 0;
+          if (calmSteps >= 10 && step >= 42) break;
+        }
+
+        const lastSnap = frames[frames.length - 1];
+        const worldUp = new THREE.Vector3(0, 1, 0);
+        const camDir = new THREE.Vector3(0, 0.86, 0.51).normalize();
+        const leveledQuats = lastSnap.map((st, di) => {
+          const kind = specs[di].kind;
+          const refDir = kind === 'd4' ? camDir : worldUp;
+          let bestN = new THREE.Vector3(0, 1, 0);
+          let bestDot = -Infinity;
+          polyData.info.forEach((f) => {
+            const wn = f.n.clone().applyQuaternion(st.q).normalize();
+            const d = wn.dot(refDir);
+            if (d > bestDot) {
+              bestDot = d;
+              bestN = wn;
+            }
+          });
+          if (kind !== 'd4' && bestDot > 0.7) {
+            const corr = new THREE.Quaternion().setFromUnitVectors(
+              bestN,
+              worldUp
+            );
+            return corr.multiply(st.q.clone()).normalize();
+          }
+          return st.q.clone();
+        });
+
+        const blendCount = Math.min(8, frames.length);
+        for (let k = 0; k < blendCount; k++) {
+          const alpha = (k + 1) / blendCount;
+          const fIdx = frames.length - blendCount + k;
+          frames[fIdx] = frames[fIdx].map((st, di) => ({
+            p: st.p.clone(),
+            q: st.q.clone().slerp(leveledQuats[di], alpha),
+          }));
+        }
+        finalQuats = leveledQuats;
+      } else {
+        const fallbackFrames = 65;
+        const dirs = specs.map((_, i) => ({
+          p: new THREE.Vector3(-4.0 + i * 1.4, 4.0 + i * 0.4, -1.1),
+          v: new THREE.Vector3(5.8, -1.0, 0.9 * (i % 2 ? 1 : -1)),
+          q: new THREE.Quaternion(),
+          w: new THREE.Vector3(12 + i, 15, -10),
+        }));
+        const dq = new THREE.Quaternion();
+        for (let step = 0; step < fallbackFrames; step++) {
+          const snap = dirs.map((d) => {
+            d.v.y -= 44 * fixedStep;
+            d.p.addScaledVector(d.v, fixedStep);
+            if (d.p.y < 0.95) {
+              d.p.y = 0.95;
+              d.v.y *= -0.4;
+              d.v.x *= 0.74;
+              d.v.z *= 0.74;
+              d.w.multiplyScalar(0.78);
+            }
+            const wl = d.w.length();
+            if (wl > 0.05) {
+              d.q.premultiply(
+                dq.setFromAxisAngle(d.w.clone().normalize(), wl * fixedStep)
+              );
+            }
+            return { p: d.p.clone(), q: d.q.clone() };
+          });
+          frames.push(snap);
+        }
+        finalQuats = frames[frames.length - 1].map((st) => st.q.clone());
+      }
+
+      const worldUp = new THREE.Vector3(0, 1, 0);
+      const camDir = new THREE.Vector3(0, 0.86, 0.51).normalize();
+
+      const diceMeshes = specs.map((s, i) => {
+        const fq = finalQuats[i] || new THREE.Quaternion();
+        const refDir = s.kind === 'd4' ? camDir : worldUp;
+        let winIdx = 0;
+        let bestDot = -Infinity;
+        polyData.info.forEach((f, idx) => {
+          const d = f.n.clone().applyQuaternion(fq).normalize().dot(refDir);
+          if (d > bestDot) {
+            bestDot = d;
+            winIdx = idx;
+          }
+        });
+
+        const labels = [...s.allLabels];
+        const desiredIdx = labels.indexOf(s.desiredLabel);
+        if (desiredIdx >= 0 && desiredIdx !== winIdx) {
+          const tmp = labels[winIdx];
+          labels[winIdx] = labels[desiredIdx];
+          labels[desiredIdx] = tmp;
+        } else {
+          labels[winIdx] = s.desiredLabel;
+        }
+
+        const needsDot =
+          (s.kind === 'd10' || s.kind === 'd12' || s.kind === 'd20') && !s.tens;
+        const mesh = makeNeonRayDieMesh(
+          THREE,
+          s.kind,
+          polyData,
+          (_, idx) => labels[idx] ?? `${idx + 1}`,
+          scaleVal,
+          needsDot
+        );
+        scene.add(mesh);
+
+        const shadow = makeSoftShadowMesh(THREE, scaleVal * 1.15);
+        scene.add(shadow);
+        return { mesh, shadow };
+      });
+
+      const onResize = () => {
+        if (!el) return;
+        const nw = Math.max(320, el.clientWidth || W);
+        const nh = Math.max(240, el.clientHeight || H);
+        cam.aspect = nw / nh;
+        cam.updateProjectionMatrix();
+        renderer.setSize(nw, nh);
+      };
+      const ro =
+        typeof ResizeObserver !== 'undefined'
+          ? new ResizeObserver(onResize)
+          : null;
+      if (ro) ro.observe(el);
+
+      let raf = null;
+      const t0 = performance.now();
+      const totalFrameCount = Math.max(1, frames.length);
+      let settled = false;
+
+      // Render frame 0 immediately so there is zero delay on roll
+      const renderAtFrame = (exactFrame) => {
+        const idxA = Math.min(totalFrameCount - 1, Math.floor(exactFrame));
+        const idxB = Math.min(totalFrameCount - 1, idxA + 1);
+        const frac = Math.max(0, Math.min(1, exactFrame - idxA));
+
+        const frameA = frames[idxA];
+        const frameB = frames[idxB];
+
+        diceMeshes.forEach(({ mesh, shadow }, i) => {
+          const a = frameA[i];
+          const b = frameB[i];
+          mesh.position.copy(a.p).lerp(b.p, frac);
+          mesh.quaternion.copy(a.q).slerp(b.q, frac);
+          shadow.position.set(mesh.position.x, 0.02, mesh.position.z);
+          const heightFactor = Math.max(
+            0.35,
+            1.15 - Math.max(0, mesh.position.y - 0.9) * 0.14
+          );
+          shadow.scale.setScalar(heightFactor);
+          shadow.material.opacity = Math.max(0.15, heightFactor * 0.9);
+        });
+
+        renderer.render(scene, cam);
+        return idxA >= totalFrameCount - 1;
+      };
+
+      renderAtFrame(0);
+
+      const loop = (now) => {
+        const elapsedSec = (now - t0) / 1000;
+        const finished = renderAtFrame(elapsedSec * 72);
+        if (finished) {
+          if (!settled) {
+            settled = true;
+            done.current?.();
+          }
+          return;
+        }
+        raf = requestAnimationFrame(loop);
+      };
+
+      raf = requestAnimationFrame(loop);
+
+      cleanupFn = () => {
+        if (raf !== null) cancelAnimationFrame(raf);
+        if (ro) ro.disconnect();
+        renderer.dispose();
+        if (renderer.domElement.parentNode === el) {
+          el.removeChild(renderer.domElement);
+        }
+      };
+    });
+
+    return () => {
+      cancelled = true;
+      if (cleanupFn) cleanupFn();
+    };
+  }, [rollId, total, dieSides]);
+
+  return (
+    <>
+      <div
+        ref={host}
+        className="pointer-events-none absolute inset-0 z-30 transition-opacity duration-300"
+      />
+      {fallbackActive && (
+        <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
+          <div className="coc-dice-3d w-24 h-24 rounded-2xl bg-slate-900/90 border-2 border-cyan-400 shadow-[0_0_24px_rgba(34,232,255,0.75)] flex items-center justify-center">
+            <span className="text-3xl font-black font-mono text-cyan-200">
+              {total}
+            </span>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 /* ============================================================================
-   GAME THEME CSS + TURN ORDER HUD + PARTY BAR + THREE.JS 3D DICE ROLLER
+   GAME THEME CSS + TURN ORDER HUD
    ============================================================================ */
 const GAME_THEME_CSS = `
 @import url('https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;700&display=swap');
@@ -1411,879 +2274,6 @@ function TurnOrderHUD({
         );
       })}
     </div>
-  );
-}
-
-/** Three.js + Cannon.js 런타임 로더 (맵 전체 물리 기반 3D 주사위 시뮬레이션) */
-let threeLoadPromise = null;
-function loadThreeJs() {
-  if (typeof window === 'undefined') return Promise.resolve(null);
-  if (window.THREE) return Promise.resolve(window.THREE);
-  if (!threeLoadPromise) {
-    threeLoadPromise = new Promise((resolve) => {
-      const existing = document.querySelector('script[data-threejs-cdn]');
-      if (existing) {
-        existing.addEventListener('load', () => resolve(window.THREE || null));
-        existing.addEventListener('error', () => resolve(null));
-        return;
-      }
-      const script = document.createElement('script');
-      script.src =
-        'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js';
-      script.async = true;
-      script.dataset.threejsCdn = 'true';
-      script.onload = () => resolve(window.THREE || null);
-      script.onerror = () => resolve(null);
-      document.head.appendChild(script);
-    });
-  }
-  return threeLoadPromise;
-}
-
-let cannonLoadPromise = null;
-function loadCannonJs() {
-  if (typeof window === 'undefined') return Promise.resolve(null);
-  if (window.CANNON) return Promise.resolve(window.CANNON);
-  if (!cannonLoadPromise) {
-    cannonLoadPromise = new Promise((resolve) => {
-      const existing = document.querySelector('script[data-cannonjs-cdn]');
-      if (existing) {
-        existing.addEventListener('load', () => resolve(window.CANNON || null));
-        existing.addEventListener('error', () => resolve(null));
-        return;
-      }
-      const script = document.createElement('script');
-      script.src =
-        'https://cdnjs.cloudflare.com/ajax/libs/cannon.js/0.6.2/cannon.min.js';
-      script.async = true;
-      script.dataset.cannonjsCdn = 'true';
-      script.onload = () => resolve(window.CANNON || null);
-      script.onerror = () => resolve(null);
-      document.head.appendChild(script);
-    });
-  }
-  return cannonLoadPromise;
-}
-
-function makeD10Geometry(THREE) {
-  // Exact coplanar pentagonal trapezohedron ratio so every kite face is 100% flat for physics
-  const H = 1.08;
-  const h = H * ((1 - Math.cos(Math.PI / 5)) / (1 + Math.cos(Math.PI / 5)));
-  const r = [];
-  for (let i = 0; i < 10; i++) {
-    const a = (i * Math.PI) / 5;
-    r.push(new THREE.Vector3(Math.cos(a), i % 2 ? -h : h, Math.sin(a)));
-  }
-  const T = new THREE.Vector3(0, H, 0);
-  const B = new THREE.Vector3(0, -H, 0);
-  const pos = [];
-  const info = [];
-  for (let i = 0; i < 10; i++) {
-    const apex = i % 2 ? B : T;
-    let f = [apex, r[i], r[(i + 1) % 10], r[(i + 2) % 10]];
-    const c = f
-      .reduce((s, v) => s.add(v.clone()), new THREE.Vector3())
-      .multiplyScalar(0.25);
-    const n = new THREE.Vector3()
-      .crossVectors(f[1].clone().sub(f[0]), f[2].clone().sub(f[0]))
-      .normalize();
-    if (n.dot(c) < 0) {
-      n.negate();
-      f = [f[0], f[3], f[2], f[1]];
-    }
-    const rawUp = apex.clone().sub(c);
-    const up = rawUp
-      .sub(n.clone().multiplyScalar(rawUp.dot(n)))
-      .normalize();
-    const right = new THREE.Vector3().crossVectors(up, n).normalize();
-    [
-      [0, 1, 2],
-      [0, 2, 3],
-    ].forEach((t) =>
-      t.forEach((k) => pos.push(f[k].x, f[k].y, f[k].z))
-    );
-    info.push({ n, c, up, right, labelScale: 0.72 });
-  }
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geom.computeVertexNormals();
-  return { geom, info };
-}
-
-function makePolyDiceGeometry(THREE, kind) {
-  let baseGeom;
-  let labelScale = 0.68;
-  if (kind === 'd4') {
-    baseGeom = new THREE.TetrahedronGeometry(1.18, 0);
-    labelScale = 0.72;
-  } else if (kind === 'd6') {
-    baseGeom = new THREE.BoxGeometry(1.52, 1.52, 1.52);
-    labelScale = 0.92;
-  } else if (kind === 'd8') {
-    baseGeom = new THREE.OctahedronGeometry(1.14, 0);
-    labelScale = 0.66;
-  } else if (kind === 'd12') {
-    baseGeom = new THREE.DodecahedronGeometry(1.08, 0);
-    labelScale = 0.56;
-  } else {
-    baseGeom = new THREE.IcosahedronGeometry(1.1, 0);
-    labelScale = 0.44;
-  }
-
-  const geom = baseGeom.index ? baseGeom.toNonIndexed() : baseGeom;
-  if (geom !== baseGeom) baseGeom.dispose();
-  geom.computeVertexNormals();
-
-  const posAttr = geom.attributes.position;
-  const triCount = posAttr.count / 3;
-  const groups = [];
-
-  for (let t = 0; t < triCount; t++) {
-    const a = new THREE.Vector3().fromBufferAttribute(posAttr, t * 3);
-    const b = new THREE.Vector3().fromBufferAttribute(posAttr, t * 3 + 1);
-    const c = new THREE.Vector3().fromBufferAttribute(posAttr, t * 3 + 2);
-    const center = a.clone().add(b).add(c).multiplyScalar(1 / 3);
-    const n = new THREE.Vector3()
-      .crossVectors(b.clone().sub(a), c.clone().sub(a))
-      .normalize();
-    if (n.dot(center) < 0) n.negate();
-
-    let found = groups.find((g) => g.n.dot(n) > 0.992);
-    if (!found) {
-      found = { n: n.clone(), centers: [], verts: [] };
-      groups.push(found);
-    }
-    found.centers.push(center);
-    found.verts.push(a, b, c);
-  }
-
-  const info = groups.map((g, idx) => {
-    const c = g.centers
-      .reduce((acc, v) => acc.add(v), new THREE.Vector3())
-      .multiplyScalar(1 / g.centers.length);
-    const n = g.n.clone().normalize();
-    const refUp =
-      Math.abs(n.y) < 0.92
-        ? new THREE.Vector3(0, 1, 0)
-        : new THREE.Vector3(0, 0, -1);
-    const right = new THREE.Vector3().crossVectors(refUp, n).normalize();
-    const up = new THREE.Vector3().crossVectors(n, right).normalize();
-    return { n, c, up, right, val: idx + 1, labelScale };
-  });
-
-  return { geom, info };
-}
-
-function makeNeonFaceTexture(THREE, rawText, needsDot = false) {
-  const cv = document.createElement('canvas');
-  cv.width = 160;
-  cv.height = 160;
-  const ctx = cv.getContext('2d');
-  if (ctx) {
-    ctx.clearRect(0, 0, 160, 160);
-    const str = String(rawText ?? '');
-    const withDot = needsDot && (str === '6' || str === '9') ? `${str}.` : str;
-    const fontSize = withDot.length >= 3 ? 58 : withDot.length === 2 ? 70 : 84;
-    ctx.font = `700 ${fontSize}px Rajdhani, "Noto Sans KR", sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-
-    // Outer soft cyan glow
-    ctx.shadowColor = 'rgba(0, 232, 255, 0.95)';
-    ctx.shadowBlur = 18;
-    ctx.fillStyle = '#7ef6ff';
-    ctx.fillText(withDot, 80, 84);
-
-    // Crisp bright center
-    ctx.shadowBlur = 6;
-    ctx.fillStyle = '#e0fdff';
-    ctx.fillText(withDot, 80, 84);
-  }
-  const tex = new THREE.CanvasTexture(cv);
-  if (THREE.sRGBEncoding) tex.encoding = THREE.sRGBEncoding;
-  return tex;
-}
-
-function makeNeonRayDieMesh(
-  THREE,
-  polyData,
-  labelFn,
-  scaleVal = 1.0,
-  needsDot = false,
-  createdGeoms = []
-) {
-  const group = new THREE.Group();
-
-  // Faint translucent crystal shell so back wireframe edges remain softly visible
-  const shellMat = new THREE.MeshBasicMaterial({
-    color: 0x062940,
-    transparent: true,
-    opacity: 0.14,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
-  group.add(new THREE.Mesh(polyData.geom, shellMat));
-
-  // Build 3-layer glowing neon beam tubes along every sharp edge
-  const edgesGeom = new THREE.EdgesGeometry(polyData.geom, 15);
-  createdGeoms.push(edgesGeom);
-  const edgePos = edgesGeom.attributes.position;
-  const unitCyl = new THREE.CylinderGeometry(1, 1, 1, 6, 1, true);
-  createdGeoms.push(unitCyl);
-
-  const coreMat = new THREE.MeshBasicMaterial({
-    color: 0xbef9ff,
-    transparent: true,
-    opacity: 0.95,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const midGlowMat = new THREE.MeshBasicMaterial({
-    color: 0x22e8ff,
-    transparent: true,
-    opacity: 0.42,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const outerHaloMat = new THREE.MeshBasicMaterial({
-    color: 0x0ea5e9,
-    transparent: true,
-    opacity: 0.16,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-
-  const yAxis = new THREE.Vector3(0, 1, 0);
-  const vA = new THREE.Vector3();
-  const vB = new THREE.Vector3();
-  const dir = new THREE.Vector3();
-  const mid = new THREE.Vector3();
-  const segQuat = new THREE.Quaternion();
-
-  for (let i = 0; i < edgePos.count; i += 2) {
-    vA.fromBufferAttribute(edgePos, i);
-    vB.fromBufferAttribute(edgePos, i + 1);
-    dir.subVectors(vB, vA);
-    const len = dir.length();
-    if (len < 1e-4) continue;
-    mid.addVectors(vA, vB).multiplyScalar(0.5);
-    segQuat.setFromUnitVectors(yAxis, dir.clone().normalize());
-
-    [
-      { mat: coreMat, radius: 0.017 },
-      { mat: midGlowMat, radius: 0.042 },
-      { mat: outerHaloMat, radius: 0.078 },
-    ].forEach(({ mat, radius }) => {
-      const beam = new THREE.Mesh(unitCyl, mat);
-      beam.position.copy(mid);
-      beam.quaternion.copy(segQuat);
-      beam.scale.set(radius, len, radius);
-      group.add(beam);
-    });
-  }
-
-  // Flat face-mounted glowing cyan digits
-  const planeGeom = new THREE.PlaneGeometry(1, 1);
-  createdGeoms.push(planeGeom);
-  const basisMat = new THREE.Matrix4();
-
-  polyData.info.forEach((f, idx) => {
-    const labelStr = labelFn(f, idx);
-    const tex = makeNeonFaceTexture(THREE, labelStr, needsDot);
-    const faceMat = new THREE.MeshBasicMaterial({
-      map: tex,
-      transparent: true,
-      depthWrite: false,
-      side: THREE.FrontSide,
-    });
-    const digitMesh = new THREE.Mesh(planeGeom, faceMat);
-    digitMesh.position.copy(f.c).addScaledVector(f.n, 0.018);
-    basisMat.makeBasis(f.right, f.up, f.n);
-    digitMesh.quaternion.setFromRotationMatrix(basisMat);
-    const sc = f.labelScale || 0.65;
-    digitMesh.scale.set(sc, sc, 1);
-    group.add(digitMesh);
-  });
-
-  group.scale.setScalar(scaleVal);
-  return group;
-}
-
-function buildCannonPolyShape(CANNON, THREE, kind, geom, scale) {
-  if (kind === 'd6') {
-    const half = 0.76 * scale;
-    return new CANNON.Box(new CANNON.Vec3(half, half, half));
-  }
-  try {
-    const posAttr = geom.attributes.position;
-    const idxAttr = geom.index;
-    const triCount = idxAttr ? idxAttr.count / 3 : posAttr.count / 3;
-    const getV = (idx) =>
-      new THREE.Vector3(
-        posAttr.getX(idx) * scale,
-        posAttr.getY(idx) * scale,
-        posAttr.getZ(idx) * scale
-      );
-
-    const uniqueVerts = [];
-    const findOrAddVert = (v) => {
-      for (let i = 0; i < uniqueVerts.length; i++) {
-        if (uniqueVerts[i].distanceToSquared(v) < 1e-4) return i;
-      }
-      uniqueVerts.push(v.clone());
-      return uniqueVerts.length - 1;
-    };
-
-    const clusters = [];
-    for (let t = 0; t < triCount; t++) {
-      const i0 = idxAttr ? idxAttr.getX(t * 3) : t * 3;
-      const i1 = idxAttr ? idxAttr.getX(t * 3 + 1) : t * 3 + 1;
-      const i2 = idxAttr ? idxAttr.getX(t * 3 + 2) : t * 3 + 2;
-      const a = getV(i0);
-      const b = getV(i1);
-      const c = getV(i2);
-      const center = a.clone().add(b).add(c).multiplyScalar(1 / 3);
-      const n = new THREE.Vector3()
-        .crossVectors(b.clone().sub(a), c.clone().sub(a))
-        .normalize();
-      if (n.dot(center) < 0) n.negate();
-
-      let cl = clusters.find((item) => item.n.dot(n) > 0.99);
-      if (!cl) {
-        cl = { n: n.clone(), vIndices: [] };
-        clusters.push(cl);
-      }
-      [a, b, c].forEach((v) => {
-        const vi = findOrAddVert(v);
-        if (!cl.vIndices.includes(vi)) cl.vIndices.push(vi);
-      });
-    }
-
-    const cannonVerts = uniqueVerts.map(
-      (v) => new CANNON.Vec3(v.x, v.y, v.z)
-    );
-
-    const cannonFaces = clusters.map((cl) => {
-      const n = cl.n.clone().normalize();
-      const centroid = cl.vIndices
-        .reduce(
-          (acc, vi) => acc.add(uniqueVerts[vi]),
-          new THREE.Vector3()
-        )
-        .multiplyScalar(1 / cl.vIndices.length);
-      const refAxis =
-        Math.abs(n.y) < 0.9
-          ? new THREE.Vector3(0, 1, 0)
-          : new THREE.Vector3(1, 0, 0);
-      const uAxis = new THREE.Vector3().crossVectors(refAxis, n).normalize();
-      const vAxis = new THREE.Vector3().crossVectors(n, uAxis).normalize();
-      // Sort vertices strictly CCW around outward normal n
-      return [...cl.vIndices].sort((ia, ib) => {
-        const da = uniqueVerts[ia].clone().sub(centroid);
-        const db = uniqueVerts[ib].clone().sub(centroid);
-        return (
-          Math.atan2(da.dot(vAxis), da.dot(uAxis)) -
-          Math.atan2(db.dot(vAxis), db.dot(uAxis))
-        );
-      });
-    });
-
-    return new CANNON.ConvexPolyhedron(cannonVerts, cannonFaces);
-  } catch {
-    const half = 0.85 * scale;
-    return new CANNON.Box(new CANNON.Vec3(half, half, half));
-  }
-}
-
-function makeSoftShadowMesh(THREE, radius = 1.25) {
-  const cv = document.createElement('canvas');
-  cv.width = 64;
-  cv.height = 64;
-  const g = cv.getContext('2d');
-  if (g) {
-    const grad = g.createRadialGradient(32, 32, 4, 32, 32, 30);
-    grad.addColorStop(0, 'rgba(0, 229, 255, 0.32)');
-    grad.addColorStop(0.55, 'rgba(14, 165, 233, 0.14)');
-    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    g.fillStyle = grad;
-    g.fillRect(0, 0, 64, 64);
-  }
-  const mesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(radius * 2, radius * 2),
-    new THREE.MeshBasicMaterial({
-      map: new THREE.CanvasTexture(cv),
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    })
-  );
-  mesh.rotation.x = -Math.PI / 2;
-  mesh.position.y = 0.02;
-  return mesh;
-}
-
-function DiceRoller({
-  rollId,
-  total,
-  dieSides = 100,
-  rolls = [],
-  extraTens = [],
-  onSettled,
-}) {
-  const host = useRef(null);
-  const done = useRef(onSettled);
-  done.current = onSettled;
-  const extraTensRef = useRef(extraTens);
-  extraTensRef.current = extraTens;
-  const rollsRef = useRef(rolls);
-  rollsRef.current = rolls;
-
-  useEffect(() => {
-    let cancelled = false;
-    let cleanupFn = null;
-
-    Promise.all([loadThreeJs(), loadCannonJs()]).then(([THREE, CANNON]) => {
-      if (cancelled || !THREE) return;
-      const el = host.current;
-      if (!el) return;
-      el.innerHTML = '';
-      el.style.opacity = '1';
-
-      const W = el.clientWidth || 960;
-      const H = el.clientHeight || 600;
-      let renderer;
-      try {
-        renderer = new THREE.WebGLRenderer({
-          alpha: true,
-          antialias: true,
-          powerPreference: 'high-performance',
-        });
-      } catch {
-        return;
-      }
-      renderer.setSize(W, H);
-      renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-      if (THREE.sRGBEncoding) renderer.outputEncoding = THREE.sRGBEncoding;
-      el.appendChild(renderer.domElement);
-
-      const scene = new THREE.Scene();
-      const aspect = W / H;
-      const cam = new THREE.PerspectiveCamera(39, aspect, 0.1, 100);
-      cam.position.set(0, 14.2, 8.2);
-      cam.lookAt(0, 0, 0.4);
-
-      const sidesNum = Number(dieSides) || 100;
-      const supportedPoly = [4, 6, 8, 12, 20];
-      const usePolyKind =
-        supportedPoly.includes(sidesNum) && (rollsRef.current || []).length > 0
-          ? `d${sidesNum}`
-          : null;
-
-      const createdGeoms = [];
-      const polyData = usePolyKind
-        ? makePolyDiceGeometry(THREE, usePolyKind)
-        : makeD10Geometry(THREE);
-      createdGeoms.push(polyData.geom);
-
-      let specs = [];
-      if (usePolyKind) {
-        specs = (rollsRef.current || []).slice(0, 8).map((val) => {
-          const clamped = Math.max(1, Math.min(sidesNum, Number(val) || 1));
-          return {
-            kind: usePolyKind,
-            tens: false,
-            desiredLabel: `${clamped}`,
-            allLabels: polyData.info.map((f) => `${f.val}`),
-          };
-        });
-      } else {
-        const r = Math.abs(Number(total) || 0) % 100;
-        const tensAll = Array.from({ length: 10 }, (_, i) =>
-          i ? `${i * 10}` : '00'
-        );
-        const unitsAll = Array.from({ length: 10 }, (_, i) => `${i}`);
-        const tensDigit = Math.floor(r / 10);
-        const unitsDigit = r % 10;
-        specs = [
-          {
-            kind: 'd10',
-            tens: true,
-            desiredLabel: tensDigit ? `${tensDigit * 10}` : '00',
-            allLabels: tensAll,
-          },
-          {
-            kind: 'd10',
-            tens: false,
-            desiredLabel: `${unitsDigit}`,
-            allLabels: unitsAll,
-          },
-          ...(extraTensRef.current || []).map((v) => {
-            const d = Math.max(0, Math.min(9, Number(v) || 0));
-            return {
-              kind: 'd10',
-              tens: true,
-              desiredLabel: d ? `${d * 10}` : '00',
-              allLabels: tensAll,
-            };
-          }),
-        ];
-      }
-
-      const scaleVal = specs.length > 4 ? 0.94 : 1.1;
-
-      // Calculate visible map boundaries on floor y=0 so dice stay inside the map
-      // and slightly above the bottom dialogue box
-      const boundZTop = 4.4;
-      const boundZBottom = 2.0;
-      const boundX = Math.max(3.6, Math.min(7.6, 5.2 * aspect));
-
-      // Pre-simulate genuine 3D rigid-body physics (drop, floor bounce, die-to-die collisions, tumble to rest)
-      const frames = [];
-      const fixedStep = 1 / 60;
-      const maxSteps = 230;
-      let finalQuats = [];
-
-      if (CANNON) {
-        const world = new CANNON.World();
-        world.gravity.set(0, -26, 0);
-        world.broadphase = new CANNON.NaiveBroadphase();
-        world.solver.iterations = 14;
-        world.allowSleep = true;
-
-        const floorMat = new CANNON.Material('floor');
-        const wallMat = new CANNON.Material('wall');
-        const dieMat = new CANNON.Material('die');
-        world.defaultContactMaterial.friction = 0.42;
-        world.defaultContactMaterial.restitution = 0.28;
-        world.addContactMaterial(
-          new CANNON.ContactMaterial(dieMat, floorMat, {
-            friction: 0.46,
-            restitution: 0.36,
-          })
-        );
-        world.addContactMaterial(
-          new CANNON.ContactMaterial(dieMat, dieMat, {
-            friction: 0.34,
-            restitution: 0.48,
-          })
-        );
-        world.addContactMaterial(
-          new CANNON.ContactMaterial(dieMat, wallMat, {
-            friction: 0.25,
-            restitution: 0.45,
-          })
-        );
-
-        // Floor plane (y = 0, normal +Y)
-        const floorBody = new CANNON.Body({ mass: 0, material: floorMat });
-        floorBody.addShape(new CANNON.Plane());
-        floorBody.quaternion.setFromAxisAngle(
-          new CANNON.Vec3(1, 0, 0),
-          -Math.PI / 2
-        );
-        world.addBody(floorBody);
-
-        // 4 Invisible map boundary walls so dice bounce freely within the viewport
-        const addWall = (px, pz, axisYAngle) => {
-          const wb = new CANNON.Body({
-            mass: 0,
-            material: wallMat,
-            position: new CANNON.Vec3(px, 0, pz),
-          });
-          wb.addShape(new CANNON.Plane());
-          if (axisYAngle !== 0) {
-            wb.quaternion.setFromAxisAngle(
-              new CANNON.Vec3(0, 1, 0),
-              axisYAngle
-            );
-          }
-          world.addBody(wb);
-        };
-        addWall(-boundX, 0, Math.PI / 2); // Left wall (+X)
-        addWall(boundX, 0, -Math.PI / 2); // Right wall (-X)
-        addWall(0, -boundZTop, 0); // Top/back wall (+Z)
-        addWall(0, boundZBottom, Math.PI); // Bottom/front wall (-Z)
-
-        const polyShape = buildCannonPolyShape(
-          CANNON,
-          THREE,
-          specs[0]?.kind || 'd10',
-          polyData.geom,
-          scaleVal
-        );
-
-        // Randomize throw direction (from left or right edge into center of the map)
-        const throwDir = Math.random() < 0.5 ? 1 : -1;
-        const bodies = specs.map((_, i) => {
-          const clusterSpreadX = ((i % 3) - 1) * 1.15 + (Math.random() - 0.5) * 0.35;
-          const clusterSpreadZ =
-            (Math.floor(i / 3) - 0.3) * 1.15 + (Math.random() - 0.5) * 0.35;
-          const startX = -throwDir * (boundX * 0.48) + clusterSpreadX;
-          const startY = 4.6 + i * 0.65 + Math.random() * 0.9;
-          const startZ = -1.6 + clusterSpreadZ;
-
-          const body = new CANNON.Body({
-            mass: 1.2,
-            material: dieMat,
-            position: new CANNON.Vec3(startX, startY, startZ),
-            linearDamping: 0.12,
-            angularDamping: 0.16,
-            allowSleep: true,
-            sleepSpeedLimit: 0.14,
-            sleepTimeLimit: 0.35,
-          });
-          body.addShape(polyShape);
-          body.quaternion.setFromEuler(
-            Math.random() * Math.PI * 2,
-            Math.random() * Math.PI * 2,
-            Math.random() * Math.PI * 2
-          );
-
-          // Slightly converging horizontal velocities encourage dramatic mid-air & bounce collisions!
-          const aimVx = throwDir * (4.8 + Math.random() * 3.4) - clusterSpreadX * 0.85;
-          const aimVy = 0.8 + Math.random() * 1.8;
-          const aimVz = (Math.random() - 0.5) * 3.2 - clusterSpreadZ * 0.7;
-          body.velocity.set(aimVx, aimVy, aimVz);
-
-          body.angularVelocity.set(
-            (Math.random() - 0.5) * 20,
-            (Math.random() - 0.5) * 20,
-            (Math.random() - 0.5) * 20
-          );
-          world.addBody(body);
-          return body;
-        });
-
-        let calmSteps = 0;
-        for (let step = 0; step < maxSteps; step++) {
-          world.step(fixedStep);
-          let allCalm = true;
-          const snapshot = bodies.map((b) => {
-            const p = new THREE.Vector3(
-              isFinite(b.position.x) ? b.position.x : 0,
-              isFinite(b.position.y) ? Math.max(0.65, b.position.y) : 1,
-              isFinite(b.position.z) ? b.position.z : 0
-            );
-            const q = new THREE.Quaternion(
-              isFinite(b.quaternion.x) ? b.quaternion.x : 0,
-              isFinite(b.quaternion.y) ? b.quaternion.y : 0,
-              isFinite(b.quaternion.z) ? b.quaternion.z : 0,
-              isFinite(b.quaternion.w) ? b.quaternion.w : 1
-            ).normalize();
-            if (
-              b.velocity.length() > 0.22 ||
-              b.angularVelocity.length() > 0.55 ||
-              b.position.y > 1.75
-            ) {
-              allCalm = false;
-            }
-            return { p, q };
-          });
-          frames.push(snapshot);
-          calmSteps = allCalm ? calmSteps + 1 : 0;
-          if (calmSteps >= 16 && step >= 65) break;
-        }
-
-        // Gently level each die's resting face horizontally over the last 10 frames for crisp readability
-        const lastSnap = frames[frames.length - 1];
-        const worldUp = new THREE.Vector3(0, 1, 0);
-        const camDir = new THREE.Vector3(0, 0.86, 0.51).normalize();
-        const leveledQuats = lastSnap.map((st, di) => {
-          const kind = specs[di].kind;
-          const refDir = kind === 'd4' ? camDir : worldUp;
-          let bestN = new THREE.Vector3(0, 1, 0);
-          let bestDot = -Infinity;
-          polyData.info.forEach((f) => {
-            const wn = f.n.clone().applyQuaternion(st.q).normalize();
-            const d = wn.dot(refDir);
-            if (d > bestDot) {
-              bestDot = d;
-              bestN = wn;
-            }
-          });
-          if (kind !== 'd4' && bestDot > 0.78) {
-            const corr = new THREE.Quaternion().setFromUnitVectors(
-              bestN,
-              worldUp
-            );
-            return corr.multiply(st.q.clone()).normalize();
-          }
-          return st.q.clone();
-        });
-
-        const blendCount = Math.min(12, frames.length);
-        for (let k = 0; k < blendCount; k++) {
-          const alpha = (k + 1) / blendCount;
-          const fIdx = frames.length - blendCount + k;
-          frames[fIdx] = frames[fIdx].map((st, di) => ({
-            p: st.p.clone(),
-            q: st.q.clone().slerp(leveledQuats[di], alpha),
-          }));
-        }
-        finalQuats = leveledQuats;
-      } else {
-        // Lightweight kinematic fallback if Cannon CDN is unreachable
-        const fallbackFrames = 95;
-        const dirs = specs.map((_, i) => ({
-          p: new THREE.Vector3(-4.2 + i * 1.3, 4.8 + i * 0.5, -1.2),
-          v: new THREE.Vector3(4.5, 1.2, 0.8 * (i % 2 ? 1 : -1)),
-          q: new THREE.Quaternion(),
-          w: new THREE.Vector3(8 + i, 11, -7),
-        }));
-        const dq = new THREE.Quaternion();
-        for (let step = 0; step < fallbackFrames; step++) {
-          const snap = dirs.map((d) => {
-            d.v.y -= 26 * fixedStep;
-            d.p.addScaledVector(d.v, fixedStep);
-            if (d.p.y < 1.0) {
-              d.p.y = 1.0;
-              d.v.y *= -0.42;
-              d.v.x *= 0.76;
-              d.v.z *= 0.76;
-              d.w.multiplyScalar(0.82);
-            }
-            const wl = d.w.length();
-            if (wl > 0.05) {
-              d.q.premultiply(
-                dq.setFromAxisAngle(d.w.clone().normalize(), wl * fixedStep)
-              );
-            }
-            return { p: d.p.clone(), q: d.q.clone() };
-          });
-          frames.push(snap);
-        }
-        finalQuats = frames[frames.length - 1].map((st) => st.q.clone());
-      }
-
-      // Bind exact CoC 7e calculated value onto whichever face physically landed on top!
-      const worldUp = new THREE.Vector3(0, 1, 0);
-      const camDir = new THREE.Vector3(0, 0.86, 0.51).normalize();
-
-      const diceMeshes = specs.map((s, i) => {
-        const fq = finalQuats[i] || new THREE.Quaternion();
-        const refDir = s.kind === 'd4' ? camDir : worldUp;
-        let winIdx = 0;
-        let bestDot = -Infinity;
-        polyData.info.forEach((f, idx) => {
-          const d = f.n.clone().applyQuaternion(fq).normalize().dot(refDir);
-          if (d > bestDot) {
-            bestDot = d;
-            winIdx = idx;
-          }
-        });
-
-        // Swap labels so face `winIdx` carries the exact target result
-        const labels = [...s.allLabels];
-        const desiredIdx = labels.indexOf(s.desiredLabel);
-        if (desiredIdx >= 0 && desiredIdx !== winIdx) {
-          const tmp = labels[winIdx];
-          labels[winIdx] = labels[desiredIdx];
-          labels[desiredIdx] = tmp;
-        } else {
-          labels[winIdx] = s.desiredLabel;
-        }
-
-        const needsDot =
-          (s.kind === 'd10' || s.kind === 'd12' || s.kind === 'd20') && !s.tens;
-        const mesh = makeNeonRayDieMesh(
-          THREE,
-          polyData,
-          (_, idx) => labels[idx] ?? `${idx + 1}`,
-          scaleVal,
-          needsDot,
-          createdGeoms
-        );
-        scene.add(mesh);
-
-        const shadow = makeSoftShadowMesh(THREE, scaleVal * 1.15);
-        scene.add(shadow);
-        return { mesh, shadow };
-      });
-
-      // Handle dynamic container resize
-      const onResize = () => {
-        if (!el) return;
-        const nw = el.clientWidth || W;
-        const nh = el.clientHeight || H;
-        cam.aspect = nw / nh;
-        cam.updateProjectionMatrix();
-        renderer.setSize(nw, nh);
-      };
-      const ro =
-        typeof ResizeObserver !== 'undefined'
-          ? new ResizeObserver(onResize)
-          : null;
-      if (ro) ro.observe(el);
-
-      let raf = null;
-      const t0 = performance.now();
-      const totalFrameCount = Math.max(1, frames.length);
-      let settled = false;
-
-      const loop = (now) => {
-        const elapsedSec = (now - t0) / 1000;
-        const exactFrame = elapsedSec * 60;
-        const idxA = Math.min(totalFrameCount - 1, Math.floor(exactFrame));
-        const idxB = Math.min(totalFrameCount - 1, idxA + 1);
-        const frac = Math.max(0, Math.min(1, exactFrame - idxA));
-
-        const frameA = frames[idxA];
-        const frameB = frames[idxB];
-
-        diceMeshes.forEach(({ mesh, shadow }, i) => {
-          const a = frameA[i];
-          const b = frameB[i];
-          mesh.position.copy(a.p).lerp(b.p, frac);
-          mesh.quaternion.copy(a.q).slerp(b.q, frac);
-          shadow.position.set(mesh.position.x, 0.02, mesh.position.z);
-          const heightFactor = Math.max(
-            0.35,
-            1.15 - Math.max(0, mesh.position.y - 0.9) * 0.14
-          );
-          shadow.scale.setScalar(heightFactor);
-          shadow.material.opacity = Math.max(0.15, heightFactor * 0.9);
-        });
-
-        renderer.render(scene, cam);
-
-        if (idxA >= totalFrameCount - 1) {
-          if (!settled) {
-            settled = true;
-            done.current?.();
-          }
-          return;
-        }
-        raf = requestAnimationFrame(loop);
-      };
-
-      raf = requestAnimationFrame(loop);
-
-      cleanupFn = () => {
-        if (raf !== null) cancelAnimationFrame(raf);
-        if (ro) ro.disconnect();
-        createdGeoms.forEach((g) => g.dispose());
-        renderer.dispose();
-        if (renderer.domElement.parentNode === el) {
-          el.removeChild(renderer.domElement);
-        }
-      };
-    });
-
-    return () => {
-      cancelled = true;
-      if (cleanupFn) cleanupFn();
-    };
-  }, [rollId, total, dieSides]);
-
-  return (
-    <div
-      ref={host}
-      style={{
-        filter:
-          'drop-shadow(0 0 5px rgba(34, 240, 255, 0.85)) drop-shadow(0 0 14px rgba(0, 200, 255, 0.48))',
-      }}
-      className="pointer-events-none absolute inset-0 z-30 transition-opacity duration-500"
-    />
   );
 }
 
@@ -2537,7 +2527,7 @@ export default function App() {
     (err, contextLabel = '동기화') => {
       const msg =
         err?.code === 'permission-denied'
-          ? 'Firestore 보안 규칙 권한 오류'
+          ? 'Firestore 보안 규칙 권한이 필요합니다.'
           : err?.message || `${contextLabel} 쓰기 오류`;
       setFirestoreSyncStatus('error');
       setFirestoreErrorMsg(msg);
@@ -2546,8 +2536,10 @@ export default function App() {
     [showToast]
   );
 
-  // Load Personal Vault on Mount
+  // Load Personal Vault & Preload 3D Dice Engines on Mount
   useEffect(() => {
+    loadThreeJs();
+    loadCannonJs();
     (async () => {
       const savedStandings = await idbGet('personalStandings');
       if (savedStandings) setPersonalStandings(savedStandings);
@@ -3432,10 +3424,10 @@ export default function App() {
       setMessages((prev) => [...prev, msgObj]);
       syncMessageDoc(msgObj);
 
-      // Only broadcast 3D Dice Overlay on public non-whisper channels
-      if (evalRes.isDice && !isSecretRoll && !allowedSeats) {
+      // Always show 3D Dice locally to the roller; only broadcast publicly when non-secret & non-whisper
+      if (evalRes.isDice) {
         const bannerObj = {
-          id: `dice-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          id: `dice-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           ts: Date.now(),
           senderName: speaker?.name || '탐사자',
           color: speaker?.color || '#0284c7',
@@ -3447,9 +3439,11 @@ export default function App() {
           clearTimeout(diceBannerTimerRef.current);
         diceBannerTimerRef.current = setTimeout(
           () => setDiceRollBanner(null),
-          6500
+          5500
         );
-        syncMetaDoc('dice', { diceRollBanner: bannerObj });
+        if (!isSecretRoll && !allowedSeats) {
+          syncMetaDoc('dice', { diceRollBanner: bannerObj });
+        }
       } else if (
         !evalRes.isDice &&
         !allowedSeats &&
