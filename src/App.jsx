@@ -36,8 +36,16 @@ import {
   UserPlus,
   FolderUp,
   ShieldAlert,
+  Bold,
+  Italic,
+  Underline,
+  Strikethrough,
+  AlignLeft,
+  AlignCenter,
+  AlignRight,
+  Quote,
+  Minus,
 } from 'lucide-react';
-import * as THREE from 'three';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
 import {
@@ -1296,35 +1304,36 @@ const GAME_THEME_CSS = `
 .gamefx :is(aside,.no-board-zoom.fixed){box-shadow:0 0 0 1px var(--ln),0 0 26px rgba(56,225,255,.12)!important}
 .gamefx ::-webkit-scrollbar{width:6px}.gamefx ::-webkit-scrollbar-thumb{background:var(--ln);border-radius:3px}
 
-.turn-hud{position:absolute;top:12px;left:12px;z-index:30;display:flex;flex-direction:column;gap:5px;width:200px;max-height:calc(100vh - 140px);overflow-y:auto}
-.turn-hud__round{font:700 12px Rajdhani,sans-serif;letter-spacing:.2em;color:var(--ac,#0284c7);padding:2px 10px;border-left:3px solid var(--ac,#0284c7);background:linear-gradient(90deg,rgba(56,225,255,.22),transparent)}
-.turn-slot{filter:drop-shadow(0 0 0 transparent);transition:.3s}
-.turn-slot.is-now{filter:drop-shadow(0 0 8px var(--c));transform:translateX(10px)}
-.turn-card{--c:#38e1ff;position:relative;display:flex;align-items:center;gap:8px;width:100%;height:40px;padding:0 10px 0 0;border:0;border-left:3px solid var(--c);color:#cfe9f7;text-align:left;cursor:pointer;
-  background:linear-gradient(90deg,rgba(10,25,42,.92),rgba(10,25,42,.55));clip-path:polygon(0 0,100% 0,100% 68%,93% 100%,0 100%);transition:height .3s}
-.is-now .turn-card{height:68px;background:linear-gradient(90deg,var(--c),#0b1d33 75%);color:#fff}
-.turn-card__img{flex:none;width:40px;height:100%;display:grid;place-items:center;background:#0b1d33;font-weight:700;overflow:hidden}
-.is-now .turn-card__img{width:68px}
-.turn-card__img img{width:100%;height:100%;object-fit:cover;object-position:top}
-.turn-card__name{flex:1;min-width:0;font-weight:700;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.turn-card__dex{font:700 11px Rajdhani,sans-serif;padding:1px 6px;background:rgba(0,0,0,.4)}
-.turn-card__hp{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.12)}
-.turn-card__hp i{display:block;height:100%;background:#ff5d73}
-.turn-next{margin-top:4px;padding:6px;border:1px solid var(--ac,#0284c7);background:rgba(56,225,255,.15);color:var(--ac,#0284c7);font:700 13px Rajdhani,sans-serif;letter-spacing:.15em;cursor:pointer;clip-path:polygon(0 0,100% 0,100% 70%,92% 100%,0 100%)}
+.turn-hud{position:absolute;top:14px;left:0;z-index:30;display:flex;flex-direction:column;gap:4px;width:295px;max-height:calc(100vh - 150px);overflow-y:auto;pointer-events:auto}
+.turn-hud__round{font:700 11px Rajdhani,sans-serif;letter-spacing:.22em;color:#7dd3fc;padding:4px 14px;border-left:4px solid #38bdf8;background:linear-gradient(90deg,rgba(2,6,14,.95) 0%,rgba(6,13,26,.78) 65%,rgba(6,13,26,0) 100%)}
+.turn-slot{transition:transform .25s ease,filter .25s ease}
+.turn-slot.is-now{filter:drop-shadow(0 4px 14px rgba(56,225,255,.35));transform:translateX(6px)}
+.turn-card{--c:#38bdf8;position:relative;display:flex;align-items:center;gap:10px;width:270px;height:46px;padding:0 28px 0 12px;border:0;border-left:4px solid var(--c);color:#f1f5f9;text-align:left;cursor:pointer;overflow:hidden;
+  background:linear-gradient(90deg,rgba(2,5,12,.97) 0%,rgba(8,14,26,.9) 52%,rgba(8,14,26,.42) 82%,rgba(8,14,26,0) 100%);transition:all .25s ease}
+.is-now .turn-card{width:295px;height:66px;border-left-width:5px;
+  background:linear-gradient(90deg,rgba(3,9,20,.98) 0%,rgba(12,34,62,.92) 55%,rgba(12,34,62,.45) 84%,rgba(12,34,62,0) 100%);color:#fff}
+.turn-card__bg{position:absolute;inset:0;width:85%;height:100%;object-fit:cover;object-position:center 22%;opacity:.55;pointer-events:none;
+  -webkit-mask-image:linear-gradient(90deg,rgba(0,0,0,.9) 25%,rgba(0,0,0,.35) 72%,transparent 100%);
+  mask-image:linear-gradient(90deg,rgba(0,0,0,.9) 25%,rgba(0,0,0,.35) 72%,transparent 100%)}
+.is-now .turn-card__bg{opacity:.78}
+.turn-card__dex{position:relative;z-index:2;flex:none;min-width:42px;font:700 18px Rajdhani,sans-serif;line-height:1;color:#60a5fa;text-shadow:0 1px 6px rgba(0,0,0,.95)}
+.is-now .turn-card__dex{font-size:22px;color:#38bdf8}
+.turn-card__info{position:relative;z-index:2;flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.turn-card__name{font-weight:800;font-size:12px;color:#fff;text-shadow:0 1px 4px rgba(0,0,0,.95);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.is-now .turn-card__name{font-size:14px}
+.turn-card__sub{font:700 9px Rajdhani,sans-serif;letter-spacing:.12em;color:#93c5fd;text-transform:uppercase;text-shadow:0 1px 3px rgba(0,0,0,.9)}
+.turn-card__hp{position:relative;z-index:2;width:110px;height:4px;background:rgba(15,23,42,.85);border:1px solid rgba(96,165,250,.45);transform:skewX(-18deg);overflow:hidden}
+.turn-card__hp i{display:block;height:100%;background:linear-gradient(90deg,#3b82f6,#60a5fa)}
+.turn-next{width:230px;margin-top:2px;padding:6px 14px;border:0;border-left:4px solid #38bdf8;text-align:left;
+  background:linear-gradient(90deg,rgba(2,132,199,.88) 0%,rgba(2,132,199,.35) 75%,transparent 100%);
+  color:#fff;font:700 12px Rajdhani,sans-serif;letter-spacing:.16em;cursor:pointer;transition:opacity .2s}
+.turn-next:hover{opacity:.9}
 
-.party{position:absolute;left:50%;transform:translateX(-50%);z-index:25;display:flex;align-items:flex-end;gap:10px;max-width:96vw;overflow-x:auto;padding:4px 6px}
-.pm{flex:none;width:92px;padding:4px;border:1px solid var(--ln,rgba(56,225,255,.4));background:var(--bg,rgba(7,17,31,.88));color:#e6f4ff;text-align:center;cursor:pointer;clip-path:polygon(0 0,100% 0,100% 80%,90% 100%,0 100%)}
-.pm.on{border-color:var(--ac,#38e1ff);box-shadow:inset 0 0 10px rgba(56,225,255,.4)}
-.pm b{display:block;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bar{height:5px;margin-top:3px;background:rgba(255,255,255,.12)}.bar i{display:block;height:100%}
-.orb{flex:none;position:relative;width:48px;height:48px;border-radius:50%;border:2px solid var(--ac,#38e1ff);background:radial-gradient(circle,#0d3b52,#06121f);color:#fff;font:700 11px Rajdhani,sans-serif;cursor:pointer;box-shadow:0 0 10px rgba(56,225,255,.4);transition:transform .15s}
-.orb i{position:absolute;top:-6px;left:-4px;width:16px;height:16px;border-radius:50%;background:var(--ac,#38e1ff);color:#031018;font-style:normal;line-height:16px}
-.orb:hover{transform:scale(1.1)}
-.dice-result{animation:diceIn .35s ease-out}
-@keyframes diceIn{from{opacity:0;transform:translate(-50%,10px) scale(.9)}to{opacity:1;transform:translate(-50%,0) scale(1)}}
+.dice-result{animation:diceIn .3s ease-out}
+@keyframes diceIn{from{opacity:0;transform:translate(-50%,-8px) scale(.94)}to{opacity:1;transform:translate(-50%,0) scale(1)}}
 `;
 
-/** 좌측 세로 턴 순서 카드 (현재 턴이 맨 위, 크게 강조) */
+/** 좌측 검은 그라데이션 컷인 스타일 턴 순서 HUD (현재 턴이 맨 위, 크게 강조) */
 function TurnOrderHUD({
   entries,
   activeId,
@@ -1348,7 +1357,7 @@ function TurnOrderHUD({
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="turn-hud__round">ROUND {round}</div>
+      <div className="turn-hud__round">ACTION ORDER · ROUND {round}</div>
       {ordered.map((e, i) => {
         const ch = e.charId ? characters[e.charId] : null;
         const img =
@@ -1358,7 +1367,7 @@ function TurnOrderHUD({
         const hp = ch
           ? Math.max(0, Math.min(100, (ch.hp / (ch.maxHp || 1)) * 100))
           : null;
-        const color = e.isEnemy ? '#ff5d73' : ch?.color || '#38e1ff';
+        const color = e.isEnemy ? '#f43f5e' : ch?.color || '#38bdf8';
         return (
           <div
             key={e.id}
@@ -1370,103 +1379,60 @@ function TurnOrderHUD({
               className="turn-card"
               onClick={() => isGm && onSelect(e.id)}
             >
-              <span className="turn-card__img">
-                {img ? <img src={img} alt="" /> : e.name.slice(0, 1)}
-              </span>
-              <span className="turn-card__name">{e.name}</span>
+              {img && <img src={img} alt="" className="turn-card__bg" />}
               <span className="turn-card__dex">{e.dex}</span>
-              {hp !== null && (
-                <span className="turn-card__hp">
-                  <i style={{ width: `${hp}%` }} />
-                </span>
-              )}
+              <div className="turn-card__info">
+                <span className="turn-card__name">{e.name}</span>
+                {hp !== null ? (
+                  <span className="turn-card__hp">
+                    <i style={{ width: `${hp}%` }} />
+                  </span>
+                ) : (
+                  <span className="turn-card__sub">
+                    {i === 0 ? 'CURRENT TURN' : `NEXT #${i + 1}`}
+                  </span>
+                )}
+              </div>
             </button>
           </div>
         );
       })}
       {isGm && entries.length > 0 && (
         <button type="button" className="turn-next" onClick={onNext}>
-          NEXT TURN ▶
+          ▶ NEXT TURN
         </button>
       )}
     </div>
   );
 }
 
-/** 하단 파티 바: 탐사자 카드(HP/SAN) + 선택 캐릭터의 상위 4개 기능 = 숫자키 1~4 */
-function PartyBar({
-  characters,
-  activeCharId,
-  bottomOffset = 58,
-  onPick,
-  onSkill,
-}) {
-  const party = Object.values(characters).filter((c) => c.ownerSeat !== 'gm');
-  const active = characters[activeCharId];
-  const skills = (active?.skills || []).slice(0, 4);
-
-  useEffect(() => {
-    const h = (e) => {
-      if (/^(input|textarea|select)$/i.test(e.target?.tagName || '')) return;
-      const s = skills[Number(e.key) - 1];
-      if (s) onSkill(s.name);
-    };
-    window.addEventListener('keydown', h);
-    return () => window.removeEventListener('keydown', h);
-  }, [skills, onSkill]);
-
-  return (
-    <div
-      style={{ bottom: `${bottomOffset}px` }}
-      className="party no-board-zoom"
-      onPointerDown={(e) => e.stopPropagation()}
-      onClick={(e) => e.stopPropagation()}
-    >
-      {party.map((c) => (
-        <div
-          key={c.id}
-          className={`pm ${c.id === activeCharId ? 'on' : ''}`}
-          onClick={() => onPick(c.id)}
-        >
-          <b style={{ color: c.color }}>{c.name}</b>
-          <div className="bar">
-            <i
-              style={{
-                width: `${Math.max(0, Math.min(100, (c.hp / (c.maxHp || 1)) * 100))}%`,
-                background: '#ff5d73',
-              }}
-            />
-          </div>
-          <div className="bar">
-            <i
-              style={{
-                width: `${Math.max(0, Math.min(100, (c.san / (c.maxSan || 99)) * 100))}%`,
-                background: '#38e1ff',
-              }}
-            />
-          </div>
-        </div>
-      ))}
-      {skills.map((s, i) => (
-        <button
-          key={s.name}
-          type="button"
-          className="orb"
-          title={`${s.name} ${s.value}% (단축키 ${i + 1})`}
-          onClick={() => onSkill(s.name)}
-        >
-          <i>{i + 1}</i>
-          {s.name.slice(0, 3)}
-        </button>
-      ))}
-    </div>
-  );
+/** Three.js 3D d10 주사위 롤러 (중복 캔버스 방지 및 안정된 궤도) */
+let threeLoadPromise = null;
+function loadThreeJs() {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  if (window.THREE) return Promise.resolve(window.THREE);
+  if (!threeLoadPromise) {
+    threeLoadPromise = new Promise((resolve) => {
+      const existing = document.querySelector('script[data-threejs-cdn]');
+      if (existing) {
+        existing.addEventListener('load', () => resolve(window.THREE || null));
+        existing.addEventListener('error', () => resolve(null));
+        return;
+      }
+      const script = document.createElement('script');
+      script.src =
+        'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js';
+      script.async = true;
+      script.dataset.threejsCdn = 'true';
+      script.onload = () => resolve(window.THREE || null);
+      script.onerror = () => resolve(null);
+      document.head.appendChild(script);
+    });
+  }
+  return threeLoadPromise;
 }
 
-/** Three.js 3D d10 주사위 롤러 (계산된 결과가 윗면에 오도록 착지) */
-const DICE_UP = new THREE.Vector3(0, 1, 0);
-
-function makeD10Geometry() {
+function makeD10Geometry(THREE) {
   const r = [];
   for (let i = 0; i < 10; i++) {
     const a = (i * Math.PI) / 5;
@@ -1502,7 +1468,7 @@ function makeD10Geometry() {
   return { geom, info };
 }
 
-function makeDiceLabelMaterial(text) {
+function makeDiceLabelMaterial(THREE, text) {
   const cv = document.createElement('canvas');
   cv.width = 128;
   cv.height = 128;
@@ -1520,7 +1486,7 @@ function makeDiceLabelMaterial(text) {
   });
 }
 
-function makeD10Mesh({ geom, info }, tens) {
+function makeD10Mesh(THREE, { geom, info }, tens) {
   const m = new THREE.Mesh(
     geom,
     new THREE.MeshStandardMaterial({
@@ -1538,7 +1504,7 @@ function makeD10Mesh({ geom, info }, tens) {
   );
   info.forEach((f, i) => {
     const s = new THREE.Sprite(
-      makeDiceLabelMaterial(tens ? (i ? `${i * 10}` : '00') : `${i}`)
+      makeDiceLabelMaterial(THREE, tens ? (i ? `${i * 10}` : '00') : `${i}`)
     );
     s.position.copy(f.c).multiplyScalar(1.04).addScaledVector(f.n, 0.03);
     s.scale.setScalar(0.62);
@@ -1556,122 +1522,125 @@ function DiceRoller({ total, extraTens = [], onSettled }) {
   extraTensRef.current = extraTens;
 
   useEffect(() => {
-    const el = host.current;
-    if (!el) return;
-    el.style.opacity = '1';
-    const W = el.clientWidth || 800;
-    const H = el.clientHeight || 500;
-    let renderer;
-    try {
-      renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
-    } catch {
-      return;
-    }
-    renderer.setSize(W, H);
-    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-    el.appendChild(renderer.domElement);
+    let cancelled = false;
+    let cleanupFn = null;
 
-    const scene = new THREE.Scene();
-    const cam = new THREE.PerspectiveCamera(40, W / H, 0.1, 100);
-    cam.position.set(0, 11, 7);
-    cam.lookAt(0, 0, 0);
-    scene.add(new THREE.HemisphereLight(0xbfefff, 0x102030, 1.2));
-    const sun = new THREE.DirectionalLight(0xffffff, 1.4);
-    sun.position.set(4, 10, 3);
-    scene.add(sun);
+    loadThreeJs().then((THREE) => {
+      if (cancelled || !THREE) return;
+      const el = host.current;
+      if (!el) return;
+      el.innerHTML = '';
+      el.style.opacity = '1';
+      const W = el.clientWidth || 800;
+      const H = el.clientHeight || 500;
+      let renderer;
+      try {
+        renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+      } catch {
+        return;
+      }
+      renderer.setSize(W, H);
+      renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+      el.appendChild(renderer.domElement);
 
-    const d10 = makeD10Geometry();
-    const r = Math.abs(Number(total) || 0) % 100;
-    const specs = [
-      { tens: false, v: r % 10 },
-      { tens: true, v: Math.floor(r / 10) },
-      ...(extraTensRef.current || []).map((v) => ({
-        tens: true,
-        v: Math.max(0, Math.min(9, Number(v) || 0)),
-      })),
-    ];
-    const dice = specs.map((s, i) => {
-      const mesh = makeD10Mesh(d10, s.tens);
-      scene.add(mesh);
-      const yaw = new THREE.Quaternion().setFromAxisAngle(
-        DICE_UP,
-        Math.random() * 6.28
-      );
-      return {
-        mesh,
-        p: new THREE.Vector3(-7, 4 + i, -2 + i * 1.3),
-        v: new THREE.Vector3(10 + Math.random() * 3, 2, 1 + Math.random() * 2),
-        w: new THREE.Vector3(
-          Math.random() - 0.5,
-          Math.random() - 0.5,
-          Math.random() - 0.5
-        )
-          .normalize()
-          .multiplyScalar(14 + Math.random() * 8),
-        rest: new THREE.Vector3((i - (specs.length - 1) / 2) * 2.3, 0.85, 0.3),
-        q: yaw.multiply(
-          new THREE.Quaternion().setFromUnitVectors(d10.info[s.v].n, DICE_UP)
-        ),
+      const DICE_UP = new THREE.Vector3(0, 1, 0);
+      const scene = new THREE.Scene();
+      const cam = new THREE.PerspectiveCamera(38, W / H, 0.1, 100);
+      cam.position.set(0, 11, 6.5);
+      cam.lookAt(0, 0, 0);
+      scene.add(new THREE.HemisphereLight(0xbfefff, 0x102030, 1.25));
+      const sun = new THREE.DirectionalLight(0xffffff, 1.4);
+      sun.position.set(4, 10, 3);
+      scene.add(sun);
+
+      const d10 = makeD10Geometry(THREE);
+      const r = Math.abs(Number(total) || 0) % 100;
+      const specs = [
+        { tens: true, v: Math.floor(r / 10) },
+        { tens: false, v: r % 10 },
+        ...(extraTensRef.current || []).map((v) => ({
+          tens: true,
+          v: Math.max(0, Math.min(9, Number(v) || 0)),
+        })),
+      ];
+      const dice = specs.map((s, i) => {
+        const mesh = makeD10Mesh(THREE, d10, s.tens);
+        scene.add(mesh);
+        const yaw = new THREE.Quaternion().setFromAxisAngle(
+          DICE_UP,
+          (i * 0.6) + 0.2
+        );
+        const targetX = (i - (specs.length - 1) / 2) * 2.1;
+        return {
+          mesh,
+          p: new THREE.Vector3(targetX - 3.2, 3.0 + i * 0.4, -1.2),
+          v: new THREE.Vector3(3.4, 0.8, 1.1),
+          w: new THREE.Vector3(1.2, 1.5, -1.0)
+            .normalize()
+            .multiplyScalar(11 + i * 2),
+          rest: new THREE.Vector3(targetX, 0.85, 0.2),
+          q: yaw.multiply(
+            new THREE.Quaternion().setFromUnitVectors(d10.info[s.v].n, DICE_UP)
+          ),
+        };
+      });
+
+      let raf;
+      let last = performance.now();
+      const t0 = last;
+      let settled = false;
+      const dq = new THREE.Quaternion();
+      const loop = (now) => {
+        const dt = Math.min(0.033, (now - last) / 1000);
+        last = now;
+        const t = (now - t0) / 1000;
+        dice.forEach((d) => {
+          if (t < 0.95) {
+            d.v.y -= 26 * dt;
+            d.p.addScaledVector(d.v, dt);
+            if (d.p.y < 0.85) {
+              d.p.y = 0.85;
+              d.v.y *= -0.42;
+              d.v.x *= 0.72;
+              d.v.z *= 0.72;
+            }
+            const w = d.w.length();
+            if (w > 1e-3) {
+              d.mesh.quaternion.premultiply(
+                dq.setFromAxisAngle(d.w.clone().normalize(), w * dt)
+              );
+            }
+            d.w.multiplyScalar(Math.exp(-dt * 1.5));
+          } else {
+            const k = 1 - Math.exp(-dt * 8);
+            d.p.lerp(d.rest, k);
+            d.mesh.quaternion.slerp(d.q, k);
+          }
+          d.mesh.position.copy(d.p);
+        });
+        if (t > 1.8 && !settled) {
+          settled = true;
+          done.current?.();
+        }
+        if (t > 3.4) el.style.opacity = '0';
+        renderer.render(scene, cam);
+        raf = requestAnimationFrame(loop);
+      };
+      raf = requestAnimationFrame(loop);
+
+      cleanupFn = () => {
+        cancelAnimationFrame(raf);
+        d10.geom.dispose();
+        renderer.dispose();
+        if (renderer.domElement.parentNode === el) {
+          el.removeChild(renderer.domElement);
+        }
       };
     });
 
-    let raf;
-    let last = performance.now();
-    const t0 = last;
-    let settled = false;
-    const dq = new THREE.Quaternion();
-    const loop = (now) => {
-      const dt = Math.min(0.033, (now - last) / 1000);
-      last = now;
-      const t = (now - t0) / 1000;
-      dice.forEach((d) => {
-        if (t < 1.15) {
-          d.v.y -= 32 * dt;
-          d.p.addScaledVector(d.v, dt);
-          if (d.p.y < 0.85) {
-            d.p.y = 0.85;
-            d.v.y *= -0.5;
-            d.v.x *= 0.8;
-            d.v.z *= 0.8;
-          }
-          if (Math.abs(d.p.x) > 6) {
-            d.v.x *= -0.7;
-            d.p.x = Math.sign(d.p.x) * 6;
-          }
-          if (Math.abs(d.p.z) > 3) {
-            d.v.z *= -0.7;
-            d.p.z = Math.sign(d.p.z) * 3;
-          }
-          const w = d.w.length();
-          if (w > 1e-3) {
-            d.mesh.quaternion.premultiply(
-              dq.setFromAxisAngle(d.w.clone().normalize(), w * dt)
-            );
-          }
-          d.w.multiplyScalar(Math.exp(-dt * 1.2));
-        } else {
-          const k = 1 - Math.exp(-dt * 7);
-          d.p.lerp(d.rest, k);
-          d.mesh.quaternion.slerp(d.q, k);
-        }
-        d.mesh.position.copy(d.p);
-      });
-      if (t > 2 && !settled) {
-        settled = true;
-        done.current?.();
-      }
-      if (t > 3.6) el.style.opacity = '0';
-      renderer.render(scene, cam);
-      raf = requestAnimationFrame(loop);
-    };
-    raf = requestAnimationFrame(loop);
     return () => {
-      cancelAnimationFrame(raf);
-      d10.geom.dispose();
-      renderer.dispose();
-      if (renderer.domElement.parentNode === el) {
-        el.removeChild(renderer.domElement);
-      }
+      cancelled = true;
+      if (cleanupFn) cleanupFn();
     };
   }, [total]);
 
@@ -1774,7 +1743,6 @@ export default function App() {
   const [bottomDockOpen, setBottomDockOpen] = useState(true);
   const [cinemaFocusMode, setCinemaFocusMode] = useState(false);
   const [gameThemeEnabled, setGameThemeEnabled] = useState(true);
-  const [partyBarOpen, setPartyBarOpen] = useState(true);
 
   // Board Camera, Tools, Pings, Ruler
   const [boardZoom, setBoardZoom] = useState(1);
@@ -1795,8 +1763,16 @@ export default function App() {
   const [editingHandout, setEditingHandout] = useState(null);
   const [hoTitleDraft, setHoTitleDraft] = useState('');
   const [hoSummaryDraft, setHoSummaryDraft] = useState('');
+  const [hoContentHtmlDraft, setHoContentHtmlDraft] = useState('');
   const [hoVisDraft, setHoVisDraft] = useState(['all']);
   const [hoImgDraft, setHoImgDraft] = useState('');
+  const smartEditorRef = useRef(null);
+
+  // Sync SmartEditor DOM content when opening create/edit modal
+  useEffect(() => {
+    if (!handoutEditorOpen || !smartEditorRef.current) return;
+    smartEditorRef.current.innerHTML = hoContentHtmlDraft || '';
+  }, [handoutEditorOpen]);
 
   // Chat Input, Palette, Autocomplete, Edit & Typing Status
   const [chatInput, setChatInput] = useState('');
@@ -4568,7 +4544,7 @@ export default function App() {
           {/* 3D POLYHEDRAL DICE OVERLAY (TUMBLING 3D PRISM + RESULT) */}
           {diceRollBanner && (
             <div
-              key={`${diceRollBanner.id}-banner`}
+              key={diceRollBanner.id}
               className="dice-result pointer-events-none absolute top-6 left-1/2 -translate-x-1/2 z-40 bg-slate-900/95 text-white border-2 border-sky-400 rounded-2xl px-6 py-4 shadow-[0_20px_50px_rgba(2,132,199,0.5)] flex items-center gap-4"
             >
               <div className="px-2.5 py-1 rounded-md bg-slate-900/90 text-white text-[10px] font-black tracking-wider flex items-center justify-between border border-sky-400/50 shadow">
@@ -4683,20 +4659,20 @@ export default function App() {
             </div>
           )}
 
-          {/* 3D POLYHEDRAL DICE OVERLAY (TUMBLING 3D PRISM + RESULT) */}
+          {/* 3D POLYHEDRAL DICE RESULT BADGE (SINGLE CLEAN CARD, NO OVERLAP) */}
           {diceRollBanner && (
             <div
               key={diceRollBanner.id}
-              className="pointer-events-none absolute top-6 left-1/2 -translate-x-1/2 z-40 bg-slate-900/95 text-white border-2 border-sky-400 rounded-2xl px-6 py-4 shadow-[0_20px_50px_rgba(2,132,199,0.5)] flex items-center gap-4"
+              className="dice-result pointer-events-none absolute top-5 left-1/2 -translate-x-1/2 z-40 bg-slate-900/95 text-white border-2 border-sky-400 rounded-2xl px-5 py-3 shadow-[0_16px_40px_rgba(2,132,199,0.45)] flex items-center gap-3.5 max-w-[92vw]"
             >
-              <div className="coc-dice-3d relative w-14 h-14 flex items-center justify-center shrink-0">
+              <div className="coc-dice-3d relative w-12 h-12 flex items-center justify-center shrink-0">
                 <svg
                   viewBox="0 0 64 64"
-                  className="w-full h-full text-sky-400 drop-shadow-[0_0_10px_rgba(56,189,248,0.85)]"
+                  className="w-full h-full text-sky-400 drop-shadow-[0_0_8px_rgba(56,189,248,0.85)]"
                 >
                   <polygon
                     points="32,3 59,18 59,46 32,61 5,46 5,18"
-                    fill="rgba(2,132,199,0.2)"
+                    fill="rgba(2,132,199,0.22)"
                     stroke="currentColor"
                     strokeWidth="2.5"
                   />
@@ -4713,22 +4689,22 @@ export default function App() {
                     strokeWidth="1.2"
                   />
                 </svg>
-                <span className="absolute font-mono font-black text-base text-white">
+                <span className="absolute font-mono font-black text-sm text-white">
                   {diceRollBanner.total}
                 </span>
               </div>
-              <div>
-                <div className="text-[11px] font-extrabold text-sky-300">
+              <div className="min-w-0">
+                <div className="text-[11px] font-extrabold text-sky-300 truncate">
                   {diceRollBanner.senderName} · {diceRollBanner.formula}
                 </div>
-                <div className="flex items-center gap-2.5 mt-1">
-                  <span className="text-2xl font-black font-mono text-white">
+                <div className="flex items-center gap-2 mt-0.5">
+                  <span className="text-xl font-black font-mono text-white">
                     {diceRollBanner.total}
                   </span>
                   {diceRollBanner.tier && (
                     <span
                       style={{ backgroundColor: diceRollBanner.badgeColor }}
-                      className="px-2.5 py-0.5 rounded-full text-xs font-black text-white"
+                      className="px-2.5 py-0.5 rounded-full text-[11px] font-black text-white shrink-0"
                     >
                       {diceRollBanner.tier}
                     </span>
@@ -4976,13 +4952,7 @@ export default function App() {
               ================================================================== */}
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className={`no-board-zoom pointer-events-none absolute inset-x-4 z-20 flex flex-col items-center transition-all ${
-              topHudOpen && partyBarOpen
-                ? bottomDockOpen
-                  ? 'bottom-[132px]'
-                  : 'bottom-[86px]'
-                : 'bottom-14'
-            }`}
+            className="no-board-zoom pointer-events-none absolute inset-x-4 bottom-14 z-20 flex flex-col items-center transition-all"
           >
             <div className="w-full max-w-3xl relative flex items-end">
               {speakerCutin.showStanding &&
@@ -5075,29 +5045,6 @@ export default function App() {
               </div>
             </div>
           </div>
-
-          {/* ==================================================================
-              BOTTOM GAME PARTY BAR (HP/SAN + 1~4 QUICK SKILL ORBS)
-              ================================================================== */}
-          {topHudOpen && partyBarOpen && (
-            <PartyBar
-              characters={characters}
-              activeCharId={activeChar?.id}
-              bottomOffset={bottomDockOpen ? 56 : 12}
-              onPick={(charId) => {
-                const target = characters[charId];
-                if (!target) return;
-                if (isGm || target.ownerSeat === userRole) {
-                  setActiveCharId(charId);
-                } else {
-                  showToast(
-                    `${target.name} (${target.ownerSeat.toUpperCase()} 소유) 캐릭터입니다.`
-                  );
-                }
-              }}
-              onSkill={(skillName) => executeChatOrCommand(`@${skillName}`)}
-            />
-          )}
 
           {/* ==================================================================
               BOTTOM STAGE TOOLBAR
@@ -5207,18 +5154,6 @@ export default function App() {
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>컷인 목록</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setPartyBarOpen((v) => !v)}
-                className={`px-2 py-1 rounded flex items-center gap-1 shrink-0 ${
-                  partyBarOpen
-                    ? 'bg-sky-600 text-white'
-                    : 'bg-slate-100 hover:bg-sky-50 text-slate-700'
-                }`}
-              >
-                <span>파티바</span>
               </button>
 
               <button
@@ -8097,22 +8032,35 @@ export default function App() {
               </button>
             </div>
             <div className="p-4 space-y-3 max-h-[70vh] overflow-y-auto select-text">
-              {activeHandout.imageUrl && (
+              {activeHandout.imageUrl && !activeHandout.contentHtml && (
                 <img
                   src={activeHandout.imageUrl}
                   alt={activeHandout.title}
                   className="w-full max-h-64 object-contain rounded-lg border border-slate-200"
                 />
               )}
-              <p
-                onMouseUp={() => {
-                  const sel = window.getSelection()?.toString().trim() || '';
-                  if (sel) setHandoutSelectionText(sel);
-                }}
-                className="text-sm leading-relaxed text-slate-800 whitespace-pre-wrap"
-              >
-                {activeHandout.summary}
-              </p>
+              {activeHandout.contentHtml ? (
+                <div
+                  onMouseUp={() => {
+                    const sel = window.getSelection()?.toString().trim() || '';
+                    if (sel) setHandoutSelectionText(sel);
+                  }}
+                  dangerouslySetInnerHTML={{
+                    __html: activeHandout.contentHtml,
+                  }}
+                  className="text-sm leading-relaxed text-slate-800 space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_img]:my-2 [&_img]:border [&_img]:border-slate-200 [&_blockquote]:border-l-4 [&_blockquote]:border-sky-500 [&_blockquote]:pl-3 [&_blockquote]:py-1 [&_blockquote]:bg-sky-50/60"
+                />
+              ) : (
+                <p
+                  onMouseUp={() => {
+                    const sel = window.getSelection()?.toString().trim() || '';
+                    if (sel) setHandoutSelectionText(sel);
+                  }}
+                  className="text-sm leading-relaxed text-slate-800 whitespace-pre-wrap"
+                >
+                  {activeHandout.summary}
+                </p>
+              )}
 
               {/* Saved Highlighter Excerpts */}
               {(activeHandout.highlights || []).length > 0 && (
@@ -8210,6 +8158,17 @@ export default function App() {
                       setEditingHandout(activeHandout);
                       setHoTitleDraft(activeHandout.title);
                       setHoSummaryDraft(activeHandout.summary);
+                      const initialHtml =
+                        activeHandout.contentHtml ||
+                        `${
+                          activeHandout.imageUrl
+                            ? `<p><img src="${activeHandout.imageUrl}" alt="" /></p>`
+                            : ''
+                        }<p>${String(activeHandout.summary || '').replace(
+                          /\n/g,
+                          '<br/>'
+                        )}</p>`;
+                      setHoContentHtmlDraft(initialHtml);
                       setHoVisDraft(activeHandout.visibility);
                       setHoImgDraft(activeHandout.imageUrl || '');
                       setActiveHandoutId(null);
@@ -8254,7 +8213,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Handout Create / Edit Modal (GM) */}
+      {/* Handout Create / Edit Modal — Naver SmartEditor Style Rich Text + Inline Image Editor */}
       {handoutEditorOpen && isGm && (
         <div
           onClick={() => setHandoutEditorOpen(false)}
@@ -8262,104 +8221,316 @@ export default function App() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-white border border-slate-300 rounded-2xl shadow-2xl p-4 space-y-3 text-xs"
+            className="w-full max-w-2xl bg-white border border-slate-300 rounded-xl shadow-2xl overflow-hidden text-xs flex flex-col"
           >
-            <div className="font-black text-sm text-slate-900">
-              {editingHandout ? '단서 · 핸드아웃 수정' : '새 단서 · 핸드아웃 작성'}
+            {/* SmartEditor Top Header */}
+            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-300 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="font-black text-sm text-emerald-600 tracking-tight">
+                  SmartEditor
+                </span>
+                <span className="text-[11px] font-bold text-slate-500">
+                  {editingHandout
+                    ? '단서 · 핸드아웃 수정'
+                    : '단서 · 핸드아웃 글쓰기'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHandoutEditorOpen(false)}
+                className="p-1 rounded hover:bg-slate-200 text-slate-500"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <input
-              type="text"
-              value={hoTitleDraft}
-              onChange={(e) => setHoTitleDraft(e.target.value)}
-              placeholder="단서 제목..."
-              className="w-full bg-slate-50 border border-slate-300 rounded px-3 py-1.5 font-bold"
-            />
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-bold text-slate-600">공개 대상:</span>
-              {[
-                { id: 'all', label: '전체 공개' },
-                { id: 'ho1', label: 'HO1' },
-                { id: 'ho2', label: 'HO2' },
-                { id: 'ho3', label: 'HO3' },
-                { id: 'ho4', label: 'HO4' },
-                { id: 'gm', label: 'GM 비공개' },
-              ].map((opt) => {
-                const active = hoVisDraft.includes(opt.id);
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => {
-                      if (opt.id === 'all' || opt.id === 'gm') {
-                        setHoVisDraft([opt.id]);
-                      } else {
-                        const base = hoVisDraft.filter(
-                          (v) => v !== 'all' && v !== 'gm'
-                        );
-                        setHoVisDraft(
-                          base.includes(opt.id)
-                            ? base.filter((v) => v !== opt.id)
-                            : [...base, opt.id]
-                        );
-                      }
-                    }}
-                    className={`px-2 py-0.5 rounded border font-bold ${
-                      active
-                        ? 'bg-sky-600 text-white border-sky-700'
-                        : 'bg-slate-100 text-slate-700 border-slate-300'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-            <textarea
-              rows={5}
-              value={hoSummaryDraft}
-              onChange={(e) => setHoSummaryDraft(e.target.value)}
-              placeholder="단서 본문 내용..."
-              className="w-full bg-slate-50 border border-slate-300 rounded p-2"
-            />
-            <div className="flex items-center justify-between">
-              <label className="px-2.5 py-1 rounded bg-slate-100 border border-slate-300 font-bold cursor-pointer">
-                {hoImgDraft ? '이미지 첨부됨 ✓' : '이미지 첨부'}
-                <input
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const f = e.target.files?.[0];
-                    if (!f) return;
-                    const dataUrl = await compressImageFileToDataUrl(
-                      f,
-                      900,
-                      900,
-                      0.8,
-                      true
+
+            {/* Category (Visibility) & Title Rows */}
+            <div className="px-4 py-2.5 border-b border-slate-200 space-y-2 bg-white">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="w-16 font-extrabold text-slate-700 shrink-0">
+                  공개 대상
+                </span>
+                <div className="flex flex-wrap items-center gap-1">
+                  {[
+                    { id: 'all', label: '전체 공개' },
+                    { id: 'ho1', label: 'HO1' },
+                    { id: 'ho2', label: 'HO2' },
+                    { id: 'ho3', label: 'HO3' },
+                    { id: 'ho4', label: 'HO4' },
+                    { id: 'gm', label: 'GM 비공개' },
+                  ].map((opt) => {
+                    const active = hoVisDraft.includes(opt.id);
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          if (opt.id === 'all' || opt.id === 'gm') {
+                            setHoVisDraft([opt.id]);
+                          } else {
+                            const base = hoVisDraft.filter(
+                              (v) => v !== 'all' && v !== 'gm'
+                            );
+                            setHoVisDraft(
+                              base.includes(opt.id)
+                                ? base.filter((v) => v !== opt.id)
+                                : [...base, opt.id]
+                            );
+                          }
+                        }}
+                        className={`px-2 py-0.5 rounded border font-bold text-[11px] ${
+                          active
+                            ? 'bg-emerald-600 text-white border-emerald-700'
+                            : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
                     );
-                    setHoImgDraft(dataUrl);
-                  }}
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="w-16 font-extrabold text-slate-700 shrink-0">
+                  제목
+                </span>
+                <input
+                  type="text"
+                  value={hoTitleDraft}
+                  onChange={(e) => setHoTitleDraft(e.target.value)}
+                  placeholder="단서 또는 핸드아웃 제목을 입력하세요"
+                  className="flex-1 bg-white border border-slate-300 rounded px-2.5 py-1.5 font-bold text-slate-900 focus:outline-none focus:border-emerald-600"
                 />
-              </label>
+              </div>
+
+              {/* Attachment Bar (Insert Image Inline, Blockquote, Divider) */}
+              <div className="flex items-center gap-2 pt-0.5">
+                <span className="w-16 font-extrabold text-slate-700 shrink-0">
+                  파일첨부
+                </span>
+                <label className="px-2.5 py-1 rounded bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 font-extrabold flex items-center gap-1 cursor-pointer transition">
+                  <ImageIcon className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>사진 삽입 (본문 내 자유 배치)</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="hidden"
+                    onChange={async (e) => {
+                      const files = Array.from(e.target.files || []);
+                      if (!files.length) return;
+                      for (const f of files) {
+                        const dataUrl = await compressImageFileToDataUrl(
+                          f,
+                          860,
+                          860,
+                          0.78,
+                          true
+                        );
+                        if (!dataUrl) continue;
+                        if (smartEditorRef.current) {
+                          smartEditorRef.current.focus();
+                          const imgTag = `<p><img src="${dataUrl}" alt="${f.name}" style="max-width:100%;border-radius:8px;margin:8px 0;" /></p><p><br/></p>`;
+                          document.execCommand('insertHTML', false, imgTag);
+                        }
+                      }
+                      e.target.value = '';
+                      showToast('본문에 이미지를 삽입했습니다. 위아래로 자유롭게 글을 작성하세요.');
+                    }}
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!smartEditorRef.current) return;
+                    smartEditorRef.current.focus();
+                    document.execCommand(
+                      'insertHTML',
+                      false,
+                      '<blockquote style="border-left:4px solid #0284c7;padding:6px 12px;margin:8px 0;background:#f0f9ff;color:#0f172a;">인용 문구를 입력하세요...</blockquote><p><br/></p>'
+                    );
+                  }}
+                  className="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-700 font-bold flex items-center gap-1"
+                >
+                  <Quote className="w-3 h-3" />
+                  <span>인용구</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!smartEditorRef.current) return;
+                    smartEditorRef.current.focus();
+                    document.execCommand(
+                      'insertHTML',
+                      false,
+                      '<hr style="border:0;border-top:1px solid #cbd5e1;margin:12px 0;"/><p><br/></p>'
+                    );
+                  }}
+                  className="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-700 font-bold flex items-center gap-1"
+                >
+                  <Minus className="w-3 h-3" />
+                  <span>구분선</span>
+                </button>
+              </div>
+            </div>
+
+            {/* SmartEditor Rich Text Formatting Toolbar */}
+            <div className="px-3 py-1.5 bg-slate-100 border-b border-slate-300 flex flex-wrap items-center gap-1 text-[11px]">
+              <select
+                onChange={(e) => {
+                  smartEditorRef.current?.focus();
+                  document.execCommand('fontName', false, e.target.value);
+                }}
+                defaultValue="sans-serif"
+                className="bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-bold text-slate-700"
+              >
+                <option value="sans-serif">기본고딕</option>
+                <option value="serif">바탕명조</option>
+                <option value="monospace">타자기체</option>
+              </select>
+
+              <select
+                onChange={(e) => {
+                  smartEditorRef.current?.focus();
+                  document.execCommand('fontSize', false, e.target.value);
+                }}
+                defaultValue="3"
+                className="bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-bold text-slate-700"
+              >
+                <option value="2">작게</option>
+                <option value="3">보통</option>
+                <option value="4">크게</option>
+                <option value="5">제목크기</option>
+              </select>
+
+              <div className="h-4 w-px bg-slate-300 mx-0.5" />
+
+              {[
+                { cmd: 'bold', icon: <Bold className="w-3.5 h-3.5" />, title: '굵게' },
+                { cmd: 'italic', icon: <Italic className="w-3.5 h-3.5" />, title: '기울임' },
+                { cmd: 'underline', icon: <Underline className="w-3.5 h-3.5" />, title: '밑줄' },
+                { cmd: 'strikeThrough', icon: <Strikethrough className="w-3.5 h-3.5" />, title: '취소선' },
+              ].map((b) => (
+                <button
+                  key={b.cmd}
+                  type="button"
+                  title={b.title}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    smartEditorRef.current?.focus();
+                    document.execCommand(b.cmd, false);
+                  }}
+                  className="p-1 rounded bg-white hover:bg-emerald-50 border border-slate-300 text-slate-800"
+                >
+                  {b.icon}
+                </button>
+              ))}
+
+              <div className="h-4 w-px bg-slate-300 mx-0.5" />
+
+              {/* Text Color Swatches */}
+              {[
+                { color: '#0f172a', label: '검정' },
+                { color: '#dc2626', label: '붉은잉크' },
+                { color: '#0284c7', label: '푸른잉크' },
+                { color: '#059669', label: '녹색' },
+              ].map((c) => (
+                <button
+                  key={c.color}
+                  type="button"
+                  title={`글자색: ${c.label}`}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    smartEditorRef.current?.focus();
+                    document.execCommand('foreColor', false, c.color);
+                  }}
+                  style={{ color: c.color }}
+                  className="px-1.5 py-0.5 rounded bg-white hover:bg-slate-50 border border-slate-300 font-black text-[11px]"
+                >
+                  가
+                </button>
+              ))}
+
+              {/* Background Highlight Swatch */}
+              <button
+                type="button"
+                title="노란 형광펜 배경"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  smartEditorRef.current?.focus();
+                  document.execCommand('hiliteColor', false, '#fef08a');
+                }}
+                className="px-1.5 py-0.5 rounded bg-amber-200 hover:bg-amber-300 border border-amber-400 font-black text-slate-900 text-[11px]"
+              >
+                가
+              </button>
+
+              <div className="h-4 w-px bg-slate-300 mx-0.5" />
+
+              {[
+                { cmd: 'justifyLeft', icon: <AlignLeft className="w-3.5 h-3.5" />, title: '왼쪽 정렬' },
+                { cmd: 'justifyCenter', icon: <AlignCenter className="w-3.5 h-3.5" />, title: '가운데 정렬' },
+                { cmd: 'justifyRight', icon: <AlignRight className="w-3.5 h-3.5" />, title: '오른쪽 정렬' },
+              ].map((a) => (
+                <button
+                  key={a.cmd}
+                  type="button"
+                  title={a.title}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    smartEditorRef.current?.focus();
+                    document.execCommand(a.cmd, false);
+                  }}
+                  className="p-1 rounded bg-white hover:bg-emerald-50 border border-slate-300 text-slate-800"
+                >
+                  {a.icon}
+                </button>
+              ))}
+            </div>
+
+            {/* ContentEditable Free Writing + Inline Images Canvas */}
+            <div
+              ref={smartEditorRef}
+              contentEditable
+              suppressContentEditableWarning
+              data-placeholder="이곳에 단서 내용을 자유롭게 작성하고 상단 [사진 삽입]으로 이미지를 본문 중간에 추가하세요..."
+              className="w-full min-h-[260px] max-h-[46vh] overflow-y-auto p-4 bg-white text-sm text-slate-900 leading-relaxed focus:outline-none select-text [&_img]:max-w-full [&_img]:rounded-lg [&_img]:my-2"
+            />
+
+            {/* Footer Save / Cancel */}
+            <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
+              <span className="text-[11px] text-slate-500">
+                💡 본문을 드래그해 서식을 바꾸거나 사진을 여러 장 삽입할 수 있습니다.
+              </span>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => setHandoutEditorOpen(false)}
-                  className="px-3 py-1.5 rounded bg-slate-200 font-bold"
+                  className="px-3 py-1.5 rounded bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold"
                 >
                   취소
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    if (!hoTitleDraft.trim()) return;
+                    if (!hoTitleDraft.trim()) {
+                      showToast('단서 제목을 입력해 주세요.');
+                      return;
+                    }
+                    const htmlVal = smartEditorRef.current?.innerHTML || '';
+                    const plainTextVal =
+                      smartEditorRef.current?.innerText?.trim() ||
+                      hoSummaryDraft.trim();
                     const obj = {
                       id: editingHandout?.id || `ho-${Date.now()}`,
                       title: hoTitleDraft.trim(),
                       visibility: hoVisDraft.length ? hoVisDraft : ['all'],
-                      summary: hoSummaryDraft.trim(),
-                      imageUrl: hoImgDraft,
+                      summary: plainTextVal,
+                      contentHtml: htmlVal,
+                      imageUrl: '',
                       highlights: editingHandout?.highlights || [],
                       acknowledgedBy: editingHandout?.acknowledgedBy || [],
                     };
@@ -8370,10 +8541,11 @@ export default function App() {
                     );
                     syncHandoutDoc(obj);
                     setHandoutEditorOpen(false);
+                    showToast('단서 · 핸드아웃이 등록되었습니다.');
                   }}
-                  className="px-3 py-1.5 rounded bg-sky-600 text-white font-bold"
+                  className="px-4 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold shadow-xs"
                 >
-                  저장하기
+                  등록하기
                 </button>
               </div>
             </div>
