@@ -1,7 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
-  Users,
-  Shield,
   Send,
   Plus,
   Trash2,
@@ -12,14 +10,8 @@ import {
   Unlock,
   Volume2,
   VolumeX,
-  Play,
-  Pause,
-  Square,
-  SkipForward,
-  SkipBack,
-  RefreshCw,
   FileText,
-  Image,
+  Image as ImageIcon,
   Music,
   Bell,
   Sparkles,
@@ -27,25 +19,23 @@ import {
   Ruler,
   Grid,
   Layers,
-  MessageSquare,
   BookOpen,
-  Sliders,
   Download,
-  Upload,
   X,
-  Check,
   ChevronRight,
   ChevronLeft,
   LogOut,
-  Search,
   Palette,
-  Compass,
   Clock,
   AlertCircle,
   Wifi,
   WifiOff,
   RotateCcw,
   Repeat,
+  Highlighter,
+  UserPlus,
+  FolderUp,
+  ShieldAlert,
 } from 'lucide-react';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
@@ -86,16 +76,18 @@ try {
   hasFirebaseConfig = false;
 }
 
-const APP_NAMESPACE = 'arkham-vtt-coc7e-v3';
+const APP_NAMESPACE = 'arkham-vtt-coc7e-v4';
+const SESSION_STORAGE_KEY = 'arkham_vtt_active_session_v4';
 
 /* ============================================================================
-   IMAGE COMPRESSION HELPER
+   IMAGE COMPRESSION HELPER (ENFORCES FIRESTORE < 850KB SAFE LIMIT)
    ============================================================================ */
 function compressImageFileToDataUrl(
   file,
-  maxWidth = 900,
-  maxHeight = 1200,
-  quality = 0.84
+  maxWidth = 1024,
+  maxHeight = 1024,
+  quality = 0.8,
+  forceJpeg = false
 ) {
   return new Promise((resolve) => {
     if (!file) {
@@ -122,12 +114,25 @@ function compressImageFileToDataUrl(
           return;
         }
         ctx.drawImage(img, 0, 0, w, h);
-        const isPng = file.type === 'image/png';
-        resolve(
-          isPng
-            ? canvas.toDataURL('image/png')
-            : canvas.toDataURL('image/jpeg', quality)
-        );
+        const usePng = !forceJpeg && file.type === 'image/png';
+        let out = usePng
+          ? canvas.toDataURL('image/png')
+          : canvas.toDataURL('image/jpeg', quality);
+        // Step down if larger than ~820KB for Firestore 1MiB safety
+        if (out.length > 820_000) {
+          out = canvas.toDataURL('image/jpeg', 0.65);
+        }
+        if (out.length > 900_000) {
+          const smallCanvas = document.createElement('canvas');
+          smallCanvas.width = Math.round(w * 0.7);
+          smallCanvas.height = Math.round(h * 0.7);
+          const sCtx = smallCanvas.getContext('2d');
+          if (sCtx) {
+            sCtx.drawImage(canvas, 0, 0, smallCanvas.width, smallCanvas.height);
+            out = smallCanvas.toDataURL('image/jpeg', 0.65);
+          }
+        }
+        resolve(out);
       };
       img.onerror = () => resolve(String(reader.result || ''));
       img.src = String(reader.result || '');
@@ -138,15 +143,30 @@ function compressImageFileToDataUrl(
 }
 
 /* ============================================================================
-   WEB AUDIO NOTIFICATION CHIME ("띠롱~") & REAL-TIME SYNCED SOUND EFFECTS
+   SHARED SINGLETON AUDIO CONTEXT FOR NOTIFICATION CHIME & SYNCED SFX
    ============================================================================ */
-function playChatNotificationChime() {
+let sharedAudioCtx = null;
+function getSharedAudioContext() {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
+    if (!AudioCtx) return null;
+    if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+      sharedAudioCtx = new AudioCtx();
+    }
+    if (sharedAudioCtx.state === 'suspended') {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+    return sharedAudioCtx;
+  } catch {
+    return null;
+  }
+}
 
+function playChatNotificationChime() {
+  const ctx = getSharedAudioContext();
+  if (!ctx) return;
+  try {
+    const now = ctx.currentTime;
     const playTone = (freq, startOffset, duration, peakGain) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -166,17 +186,8 @@ function playChatNotificationChime() {
       osc.start(now + startOffset);
       osc.stop(now + startOffset + duration + 0.02);
     };
-
-    // 맑은 2음계 차임벨 ("띠-롱~")
-    playTone(1046.5, 0, 0.22, 0.14);
-    playTone(1318.5, 0.11, 0.42, 0.16);
-    setTimeout(() => {
-      try {
-        ctx.close();
-      } catch {
-        // Ignore
-      }
-    }, 700);
+    playTone(1046.5, 0, 0.2, 0.12);
+    playTone(1318.5, 0.11, 0.38, 0.14);
   } catch {
     // Ignore autoplay restriction before user interaction
   }
@@ -192,12 +203,10 @@ const SCENARIO_SFX_LIST = [
 ];
 
 function playBoardSfx(sfxKey) {
+  const ctx = getSharedAudioContext();
+  if (!ctx) return;
   try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
     const now = ctx.currentTime;
-
     if (sfxKey === 'door') {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -280,7 +289,6 @@ function playBoardSfx(sfxKey) {
         osc.stop(now + offset + 0.2);
       });
     } else {
-      // bell
       [220, 440, 659.25].forEach((freq, i) => {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
@@ -294,22 +302,15 @@ function playBoardSfx(sfxKey) {
         osc.stop(now + 1.55);
       });
     }
-    setTimeout(() => {
-      try {
-        ctx.close();
-      } catch {
-        // Ignore
-      }
-    }, 1800);
   } catch {
     // Ignore audio context restriction
   }
 }
 
 /* ============================================================================
-   PERSONAL INDEXED-DB ASSET VAULT (ISOLATED PER ACCOUNT, NEVER SHARED)
+   INDEXED-DB STORAGE (FOR PERSONAL ASSETS & LARGE ROOM CACHE)
    ============================================================================ */
-const IDB_NAME = 'arkham_vtt_personal_vault_v1';
+const IDB_NAME = 'arkham_vtt_storage_v2';
 const IDB_STORE = 'kv';
 
 function openVaultDb() {
@@ -348,7 +349,7 @@ async function idbGet(key) {
 
 async function idbSet(key, val) {
   const dbInst = await openVaultDb();
-  if (!dbInst) return;
+  if (!dbInst) return false;
   return new Promise((resolve) => {
     try {
       const tx = dbInst.transaction(IDB_STORE, 'readwrite');
@@ -362,32 +363,24 @@ async function idbSet(key, val) {
   });
 }
 
-/* ============================================================================
-   LOCAL STORAGE ROOM CACHE (PRESERVES PROGRESS ACROSS F5 REFRESH)
-   ============================================================================ */
-function getRoomCacheKey(roomId) {
-  return `arkham_room_cache_v3_${roomId || 'arkham-mansion-01'}`;
-}
-
-function loadRoomCache(roomId) {
-  try {
-    const raw = localStorage.getItem(getRoomCacheKey(roomId));
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
-function saveRoomCache(roomId, payload) {
-  try {
-    localStorage.setItem(getRoomCacheKey(roomId), JSON.stringify(payload));
-  } catch {
-    // Ignore quota exceeded
-  }
+async function idbDelete(key) {
+  const dbInst = await openVaultDb();
+  if (!dbInst) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = dbInst.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      const req = store.delete(key);
+      req.onsuccess = () => resolve(true);
+      req.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
 }
 
 /* ============================================================================
-   INITIAL SEED DATA & SPECS
+   INITIAL SEED DATA & SPECS (CLEAN NEUTRAL PLACEHOLDERS, HO1~HO4 INCLUDED)
    ============================================================================ */
 const SEAT_LIST = [
   { id: 'gm', label: 'GM', roleName: '키퍼 (GM)', color: '#0284c7' },
@@ -404,8 +397,8 @@ const INITIAL_CHARACTERS = {
     name: '키퍼 (GM)',
     occupation: '진행자 / NPC',
     color: '#0284c7',
-    x: 420,
-    y: 230,
+    x: 400,
+    y: 220,
     hp: 10,
     maxHp: 10,
     mp: 10,
@@ -414,6 +407,7 @@ const INITIAL_CHARACTERS = {
     maxSan: 99,
     luck: 50,
     dex: 50,
+    majorWound: false,
     expression: 'normal',
     showCutinStanding: true,
     hudZoom: 1,
@@ -440,19 +434,20 @@ const INITIAL_CHARACTERS = {
   'char-ho1': {
     id: 'char-ho1',
     ownerSeat: 'ho1',
-    name: '아서 펜들턴 (사립탐정)',
+    name: '탐사자 HO1',
     occupation: '사립탐정',
     color: '#2563eb',
-    x: 510,
-    y: 290,
+    x: 490,
+    y: 280,
     hp: 11,
     maxHp: 12,
     mp: 12,
     maxMp: 12,
-    san: 58,
+    san: 60,
     maxSan: 99,
     luck: 65,
     dex: 70,
+    majorWound: false,
     expression: 'normal',
     showCutinStanding: true,
     hudZoom: 1,
@@ -484,19 +479,20 @@ const INITIAL_CHARACTERS = {
   'char-ho2': {
     id: 'char-ho2',
     ownerSeat: 'ho2',
-    name: '엘레나 보몬트 (외과의)',
+    name: '탐사자 HO2',
     occupation: '외과의사',
     color: '#0d9488',
-    x: 620,
-    y: 250,
+    x: 580,
+    y: 240,
     hp: 10,
     maxHp: 11,
     mp: 14,
     maxMp: 14,
-    san: 64,
+    san: 65,
     maxSan: 99,
     luck: 55,
     dex: 65,
+    majorWound: false,
     expression: 'normal',
     showCutinStanding: true,
     hudZoom: 1,
@@ -525,6 +521,92 @@ const INITIAL_CHARACTERS = {
       { name: '회피', value: 40, checked: false },
     ],
   },
+  'char-ho3': {
+    id: 'char-ho3',
+    ownerSeat: 'ho3',
+    name: '탐사자 HO3',
+    occupation: '고고학자',
+    color: '#7c3aed',
+    x: 670,
+    y: 290,
+    hp: 11,
+    maxHp: 11,
+    mp: 13,
+    maxMp: 13,
+    san: 62,
+    maxSan: 99,
+    luck: 60,
+    dex: 60,
+    majorWound: false,
+    expression: 'normal',
+    showCutinStanding: true,
+    hudZoom: 1,
+    hudOffsetY: 0,
+    expressions: [
+      { id: 'normal', label: '기본' },
+      { id: 'surprised', label: '놀람' },
+    ],
+    stats: {
+      STR: 50,
+      CON: 55,
+      SIZ: 55,
+      DEX: 60,
+      APP: 60,
+      INT: 75,
+      POW: 65,
+      EDU: 80,
+    },
+    skills: [
+      { name: '고고학', value: 75, checked: false },
+      { name: '역사', value: 70, checked: false },
+      { name: '자료조사', value: 65, checked: false },
+      { name: '관찰력', value: 60, checked: false },
+      { name: '회피', value: 40, checked: false },
+    ],
+  },
+  'char-ho4': {
+    id: 'char-ho4',
+    ownerSeat: 'ho4',
+    name: '탐사자 HO4',
+    occupation: '신문기자',
+    color: '#db2777',
+    x: 760,
+    y: 250,
+    hp: 10,
+    maxHp: 10,
+    mp: 12,
+    maxMp: 12,
+    san: 58,
+    maxSan: 99,
+    luck: 70,
+    dex: 75,
+    majorWound: false,
+    expression: 'normal',
+    showCutinStanding: true,
+    hudZoom: 1,
+    hudOffsetY: 0,
+    expressions: [
+      { id: 'normal', label: '기본' },
+      { id: 'alert', label: '경계' },
+    ],
+    stats: {
+      STR: 45,
+      CON: 50,
+      SIZ: 50,
+      DEX: 75,
+      APP: 75,
+      INT: 70,
+      POW: 60,
+      EDU: 70,
+    },
+    skills: [
+      { name: '말재주', value: 75, checked: false },
+      { name: '사진술', value: 70, checked: false },
+      { name: '심리학', value: 65, checked: false },
+      { name: '관찰력', value: 65, checked: false },
+      { name: '회피', value: 50, checked: false },
+    ],
+  },
 };
 
 const INITIAL_MESSAGES = [
@@ -535,19 +617,8 @@ const INITIAL_MESSAGES = [
     senderId: 'char-gm',
     senderName: 'SYSTEM // ARCHIVE',
     senderColor: '#0284c7',
-    text: '코버스 저택 수사 세션이 시작되었습니다. 좌측 [단서 · 핸드아웃 보관함]에서 공개 단서와 비밀 HO를 확인하세요.',
+    text: '테이블탑 세션이 준비되었습니다. 좌측 [단서 · 핸드아웃 보관함]과 우측 판정 창을 이용해 수사를 진행하세요.',
     time: '18:00',
-    isSecret: false,
-  },
-  {
-    id: 'msg-init-2',
-    seq: 2,
-    channelId: 'main',
-    senderId: 'char-ho1',
-    senderName: '아서 펜들턴 (사립탐정)',
-    senderColor: '#2563eb',
-    text: '벽난로 위의 낡은 신문 스크랩과 검시 소견서를 대조해 볼 필요가 있겠군.',
-    time: '18:01',
     isSecret: false,
   },
 ];
@@ -555,29 +626,12 @@ const INITIAL_MESSAGES = [
 const INITIAL_HANDOUTS = [
   {
     id: 'ho-public-1',
-    title: '1924년 아컴 애드버타이저 신문 스크랩',
+    title: '세션 안내 및 기본 조사 수칙',
     visibility: ['all'],
     summary:
-      '코버스 저택의 이전 소유주였던 앨리스터 경이 지하 서재에서 실종되었다는 1924년 10월 기사 조각입니다. 기사 여백에는 붉은 잉크로 "거울 뒤의 방을 열지 말 것"이라 적혀 있습니다.',
+      'GM이 등록한 공개 단서와 비밀 핸드아웃이 이곳에 표시됩니다. 본문을 드래그한 뒤 형광펜 버튼을 눌러 중요 단서를 강조할 수 있습니다.',
     imageUrl: '',
-    acknowledgedBy: ['ho1'],
-  },
-  {
-    id: 'ho-secret-1',
-    title: '[비밀 HO 1] 의뢰인의 은밀한 편지',
-    visibility: ['ho1'],
-    summary:
-      '당신은 실종된 앨리스터 경의 후손으로부터 비밀리에 고용되었습니다. 다른 탐사자들에게 들키지 않고 지하 제단의 "붉은 왁스 석판"을 먼저 확보해야 합니다.',
-    imageUrl: '',
-    acknowledgedBy: [],
-  },
-  {
-    id: 'ho-secret-2',
-    title: '[비밀 HO 2] 성모 병원의 비공개 검시 소견서',
-    visibility: ['ho2'],
-    summary:
-      '저택 정원사 시신의 동공에는 기이한 육각형 결정체가 남아 있었습니다. 당신은 이 증상이 3년 전 실종된 당신의 은사와 동일하다는 사실을 알고 있습니다.',
-    imageUrl: '',
+    highlights: [],
     acknowledgedBy: [],
   },
 ];
@@ -585,17 +639,9 @@ const INITIAL_HANDOUTS = [
 const INITIAL_SCENES = [
   {
     id: 'scene-mansion-hall',
-    name: '코버스 저택 1층 응접실',
+    name: '제1장면 · 조사 구역',
     tint: '#e9eef5',
     bgBlur: 4,
-    bgImageUrl: '',
-    fgImageUrl: '',
-  },
-  {
-    id: 'scene-underground-altar',
-    name: '지하 예배당 · 붉은 거울의 방',
-    tint: '#dbeafe',
-    bgBlur: 7,
     bgImageUrl: '',
     fgImageUrl: '',
   },
@@ -604,8 +650,6 @@ const INITIAL_SCENES = [
 const INITIAL_CHANNELS = [
   { id: 'main', label: '메인 (RP/판정)', allowedSeats: ['all'] },
   { id: 'ooc', label: '잡담 (OOC)', allowedSeats: ['all'] },
-  { id: 'secret-ho1', label: '비밀(HO1)', allowedSeats: ['gm', 'ho1'] },
-  { id: 'secret-ho2', label: '비밀(HO2)', allowedSeats: ['gm', 'ho2'] },
 ];
 
 const INITIAL_CUTIN_PRESETS = [
@@ -620,10 +664,10 @@ const INITIAL_CUTIN_PRESETS = [
     imageUrl: '',
   },
   {
-    id: 'ci-san',
-    title: 'SANITY CHECK // 이성 판정',
-    subtitle: '설명할 수 없는 공포가 의식을 잠식합니다.',
-    keyword: '이성',
+    id: 'ci-fumble',
+    title: 'FUMBLE // 대실패 연출',
+    subtitle: '예기치 못한 불길한 사태가 벌어집니다.',
+    keyword: '대실패',
     layout: 'center',
     duration: 4,
     accentColor: '#dc2626',
@@ -636,13 +680,13 @@ const INITIAL_BGM_PLAYLIST = [
     id: 'bgm-1',
     title: 'Rainy Arkham Study (Ambient)',
     videoId: 'jfKfPfyJRdk',
-    audioDataUrl: '',
+    audioUrl: '',
   },
   {
     id: 'bgm-2',
     title: 'Cursed Mansion Piano & Strings',
     videoId: '4xDzrJKXOOY',
-    audioDataUrl: '',
+    audioUrl: '',
   },
 ];
 
@@ -686,37 +730,160 @@ const UI_SKIN_SPECS = {
 };
 
 /* ============================================================================
-   COC 7E DICE & COMMAND PARSER
+   COC 7E DERIVED STATS & FULL DICE / RESOLUTION ENGINE
    ============================================================================ */
+function computeCoc7eDerivedStats(stats) {
+  const str = Number(stats?.STR) || 50;
+  const con = Number(stats?.CON) || 50;
+  const siz = Number(stats?.SIZ) || 50;
+  const dex = Number(stats?.DEX) || 50;
+
+  let mov = 8;
+  if (dex < siz && str < siz) mov = 7;
+  else if (dex > siz && str > siz) mov = 9;
+
+  const sumStrSiz = str + siz;
+  let db = '0';
+  let build = 0;
+  if (sumStrSiz <= 64) {
+    db = '-2';
+    build = -2;
+  } else if (sumStrSiz <= 84) {
+    db = '-1';
+    build = -1;
+  } else if (sumStrSiz <= 124) {
+    db = '0';
+    build = 0;
+  } else if (sumStrSiz <= 164) {
+    db = '+1d4';
+    build = 1;
+  } else if (sumStrSiz <= 204) {
+    db = '+1d6';
+    build = 2;
+  } else {
+    db = '+2d6';
+    build = 3;
+  }
+
+  return {
+    mov,
+    db,
+    build,
+    autoMaxHp: Math.max(1, Math.floor((con + siz) / 10)),
+  };
+}
+
 function evaluateCoc7eThreshold(roll, target) {
-  if (roll === 1 || (target >= 50 && roll <= 5 && roll === 1)) {
-    return { tier: '대성공 (Critical)', success: true, badgeColor: '#0284c7' };
+  if (roll === 1) {
+    return {
+      tier: '대성공 (Critical)',
+      rank: 5,
+      success: true,
+      badgeColor: '#0284c7',
+    };
   }
   const fumbleLimit = target < 50 ? 96 : 100;
   if (roll >= fumbleLimit) {
-    return { tier: '대실패 (Fumble)', success: false, badgeColor: '#dc2626' };
+    return {
+      tier: '대실패 (Fumble)',
+      rank: 0,
+      success: false,
+      badgeColor: '#dc2626',
+    };
   }
   if (roll <= Math.floor(target / 5)) {
-    return { tier: '극단적 성공 (Extreme)', success: true, badgeColor: '#2563eb' };
+    return {
+      tier: '극단적 성공 (Extreme)',
+      rank: 4,
+      success: true,
+      badgeColor: '#2563eb',
+    };
   }
   if (roll <= Math.floor(target / 2)) {
-    return { tier: '어려운 성공 (Hard)', success: true, badgeColor: '#0d9488' };
+    return {
+      tier: '어려운 성공 (Hard)',
+      rank: 3,
+      success: true,
+      badgeColor: '#0d9488',
+    };
   }
   if (roll <= target) {
-    return { tier: '보통 성공 (Regular)', success: true, badgeColor: '#16a34a' };
+    return {
+      tier: '보통 성공 (Regular)',
+      rank: 2,
+      success: true,
+      badgeColor: '#16a34a',
+    };
   }
-  return { tier: '실패 (Failure)', success: false, badgeColor: '#64748b' };
+  return {
+    tier: '실패 (Failure)',
+    rank: 1,
+    success: false,
+    badgeColor: '#64748b',
+  };
+}
+
+function rollCoc1d100WithBonusPenalty(bp = 0) {
+  const clampedBp = Math.max(-2, Math.min(2, bp));
+  const units = Math.floor(Math.random() * 10); // 0..9
+  const tensRolls = [];
+  for (let i = 0; i <= Math.abs(clampedBp); i++) {
+    tensRolls.push(Math.floor(Math.random() * 10) * 10); // 0, 10, ..., 90
+  }
+  const combine = (t) => (t === 0 && units === 0 ? 100 : t + units);
+  const candidates = tensRolls.map(combine);
+  const chosen =
+    clampedBp > 0
+      ? Math.min(...candidates)
+      : clampedBp < 0
+      ? Math.max(...candidates)
+      : candidates[0];
+  return { roll: chosen, candidates, bp: clampedBp };
+}
+
+function rollSimpleDiceExpr(expr) {
+  const m = String(expr || '')
+    .trim()
+    .match(/^(\d+)(?:d(\d+)(?:([+-])(\d+))?)?$/i);
+  if (!m) return { total: 0, detail: '0' };
+  const count = Math.min(20, Math.max(1, parseInt(m[1], 10)));
+  if (!m[2]) return { total: count, detail: `${count}` };
+  const sides = Math.min(1000, Math.max(2, parseInt(m[2], 10)));
+  const sign = m[3] || '';
+  const mod = m[4] ? parseInt(m[4], 10) : 0;
+  let sum = 0;
+  const rolls = [];
+  for (let i = 0; i < count; i++) {
+    const r = Math.floor(Math.random() * sides) + 1;
+    rolls.push(r);
+    sum += r;
+  }
+  if (sign === '+') sum += mod;
+  if (sign === '-') sum -= mod;
+  return {
+    total: Math.max(0, sum),
+    detail: `${count}d${sides}${sign}${mod || ''} (${rolls.join(', ')})`,
+  };
 }
 
 function parseAndRollChatCommand(rawInput, activeChar) {
-  const trimmed = rawInput.trim();
+  let trimmed = rawInput.trim();
   if (!trimmed) return { isDice: false };
 
-  // Check @SkillName or @StatName (e.g., "@관찰력", "@이성", "@운")
-  const skillMatch = trimmed.match(/^@([^\s]+)(?:\s+(.*))?$/);
+  // 1. Shortcut @SkillName or @StatName -> convert to CC{bp}<={targetVal} [{label}]
+  const skillMatch = trimmed.match(
+    /^@([^\s]+)(?:\s+([bp]?[+-]?\d+))?(?:\s+(.*))?$/i
+  );
   if (skillMatch && activeChar) {
     const queryName = skillMatch[1].trim();
-    const extraNote = skillMatch[2] ? ` (${skillMatch[2]})` : '';
+    const bpToken = (skillMatch[2] || '').toLowerCase();
+    const extraNote = skillMatch[3] ? ` ${skillMatch[3]}` : '';
+    let bpVal = 0;
+    if (bpToken.startsWith('b')) bpVal = parseInt(bpToken.slice(1) || '1', 10);
+    else if (bpToken.startsWith('p'))
+      bpVal = -Math.abs(parseInt(bpToken.slice(1) || '1', 10));
+    else if (bpToken) bpVal = parseInt(bpToken, 10) || 0;
+
     let targetVal = null;
     let label = queryName;
 
@@ -743,24 +910,156 @@ function parseAndRollChatCommand(rawInput, activeChar) {
     }
 
     if (targetVal !== null) {
-      const roll = Math.floor(Math.random() * 100) + 1;
-      const evalRes = evaluateCoc7eThreshold(roll, targetVal);
+      trimmed = `CC${bpVal !== 0 ? bpVal : ''}<=${targetVal} ${label}${extraNote}`;
+    }
+  }
+
+  // 2. SAN Loss Check: /san 1/1d6 or /san 0/1d3
+  const sanMatch = trimmed.match(/^\/san\s+([^\s/]+)\/([^\s]+)(?:\s+(.*))?$/i);
+  if (sanMatch && activeChar) {
+    const currentSan = Number(activeChar.san) || 50;
+    const { roll } = rollCoc1d100WithBonusPenalty(0);
+    const ev = evaluateCoc7eThreshold(roll, currentSan);
+    const lossExpr = ev.success ? sanMatch[1] : sanMatch[2];
+    const lossRes = rollSimpleDiceExpr(lossExpr);
+    const nextSan = Math.max(0, currentSan - lossRes.total);
+    const tempInsane = lossRes.total >= 5;
+    return {
+      isDice: true,
+      sanDelta: -lossRes.total,
+      diceResult: {
+        formula: `이성 판정 1d100 <= ${currentSan} (성공:${sanMatch[1]} / 실패:${sanMatch[2]})`,
+        total: roll,
+        target: currentSan,
+        tier: `${ev.tier} · SAN -${lossRes.total} (${currentSan}→${nextSan})${
+          tempInsane ? ' [일시적 광기!]' : ''
+        }`,
+        success: ev.success,
+        badgeColor: tempInsane ? '#dc2626' : ev.badgeColor,
+        dieSides: 100,
+        canPush: false,
+      },
+    };
+  }
+
+  // 3. Luck Spend: /luck 12
+  const luckMatch = trimmed.match(/^\/luck\s+(\d+)(?:\s+(.*))?$/i);
+  if (luckMatch && activeChar) {
+    const spend = Math.max(1, parseInt(luckMatch[1], 10));
+    const currentLuck = Number(activeChar.luck) || 0;
+    if (spend > currentLuck) {
       return {
         isDice: true,
         diceResult: {
-          formula: `1d100 <= ${targetVal} [${label}]${extraNote}`,
-          total: roll,
-          target: targetVal,
-          tier: evalRes.tier,
-          success: evalRes.success,
-          badgeColor: evalRes.badgeColor,
+          formula: `행운 소비 요청 (${spend})`,
+          total: currentLuck,
+          tier: `행운 부족 (보유 행운: ${currentLuck})`,
+          success: false,
+          badgeColor: '#dc2626',
           dieSides: 100,
         },
       };
     }
+    const nextLuck = currentLuck - spend;
+    return {
+      isDice: true,
+      luckDelta: -spend,
+      diceResult: {
+        formula: `행운 ${spend} 소비 (${currentLuck} → ${nextLuck})`,
+        total: nextLuck,
+        tier: `행운 사용 완료 (-${spend})`,
+        success: true,
+        badgeColor: '#0d9488',
+        dieSides: 100,
+      },
+    };
   }
 
-  // Check /r XdY<=T or XdY+Z
+  // 4. Opposed Check: /opposed 65 vs 50
+  const oppMatch = trimmed.match(/^\/opposed\s+(\d+)\s*(?:vs|\/)\s*(\d+)$/i);
+  if (oppMatch) {
+    const tA = parseInt(oppMatch[1], 10);
+    const tB = parseInt(oppMatch[2], 10);
+    const rA = rollCoc1d100WithBonusPenalty(0).roll;
+    const rB = rollCoc1d100WithBonusPenalty(0).roll;
+    const evA = evaluateCoc7eThreshold(rA, tA);
+    const evB = evaluateCoc7eThreshold(rB, tB);
+    let outcome = '무승부';
+    if (evA.rank > evB.rank) outcome = '능동측 승리';
+    else if (evB.rank > evA.rank) outcome = '대항측 승리';
+    else if (evA.success && evB.success) {
+      outcome = tA > tB ? '능동측 승리 (기능치 우위)' : tB > tA ? '대항측 승리 (기능치 우위)' : '동점 무승부';
+    }
+    return {
+      isDice: true,
+      diceResult: {
+        formula: `대항 판정: 능동(${rA}<=${tA} ${evA.tier}) vs 대항(${rB}<=${tB} ${evB.tier})`,
+        total: rA,
+        tier: outcome,
+        success: evA.rank >= evB.rank && evA.success,
+        badgeColor: '#2563eb',
+        dieSides: 100,
+      },
+    };
+  }
+
+  // 5. Combined Check: /combine 60 50
+  const combMatch = trimmed.match(/^\/combine\s+(\d+)\s+(\d+)$/i);
+  if (combMatch) {
+    const t1 = parseInt(combMatch[1], 10);
+    const t2 = parseInt(combMatch[2], 10);
+    const roll = rollCoc1d100WithBonusPenalty(0).roll;
+    const ev1 = evaluateCoc7eThreshold(roll, t1);
+    const ev2 = evaluateCoc7eThreshold(roll, t2);
+    const bothPass = ev1.success && ev2.success;
+    return {
+      isDice: true,
+      diceResult: {
+        formula: `합동 판정 1d100 -> 기능1(${t1}: ${ev1.tier}) & 기능2(${t2}: ${ev2.tier})`,
+        total: roll,
+        tier: bothPass ? '합동 성공' : '합동 실패',
+        success: bothPass,
+        badgeColor: bothPass ? '#16a34a' : '#64748b',
+        dieSides: 100,
+      },
+    };
+  }
+
+  // 6. Standard CoC CC Command: CC<=65, CC1<=65, CC-1<=65
+  const ccMatch = trimmed.match(
+    /^CC([+-]?\d)?\s*<=\s*(\d+)(?:\s+(.*))?$/i
+  );
+  if (ccMatch) {
+    const bp = ccMatch[1] ? parseInt(ccMatch[1], 10) : 0;
+    const targetVal = parseInt(ccMatch[2], 10);
+    const labelNote = ccMatch[3] ? ` [${ccMatch[3]}]` : '';
+    const { roll, candidates } = rollCoc1d100WithBonusPenalty(bp);
+    const ev = evaluateCoc7eThreshold(roll, targetVal);
+    const bpText =
+      bp > 0
+        ? ` (보너스+${bp}: ${candidates.join('/')})`
+        : bp < 0
+        ? ` (페널티${bp}: ${candidates.join('/')})`
+        : '';
+    return {
+      isDice: true,
+      diceResult: {
+        formula: `CC${bp !== 0 ? bp : ''}<=${targetVal}${labelNote}${bpText}`,
+        total: roll,
+        target: targetVal,
+        tier: ev.tier,
+        success: ev.success,
+        badgeColor: ev.badgeColor,
+        dieSides: 100,
+        canPush: !ev.success && !trimmed.includes('밀어붙이기'),
+        pushCommand: `CC${bp !== 0 ? bp : ''}<=${targetVal} ${
+          ccMatch[3] || '판정'
+        } [밀어붙이기]`,
+      },
+    };
+  }
+
+  // 7. Generic Dice Expression: /r XdY+Z <= T (Only 1d100 gets CoC tiers; 3d6<=10 gets simple Pass/Fail!)
   const cmdMatch = trimmed.match(
     /^(?:\/r(?:oll)?\s+)?(\d+)d(\d+)(?:([+-])(\d+))?(?:\s*<=\s*(\d+))?(?:\s+(.*))?$/i
   );
@@ -785,11 +1084,19 @@ function parseAndRollChatCommand(rawInput, activeChar) {
     let tier = '';
     let success = null;
     let badgeColor = '#0284c7';
+    const isCoc100 = count === 1 && sides === 100 && modVal === 0;
+
     if (targetVal !== null) {
-      const ev = evaluateCoc7eThreshold(sum, targetVal);
-      tier = ev.tier;
-      success = ev.success;
-      badgeColor = ev.badgeColor;
+      if (isCoc100) {
+        const ev = evaluateCoc7eThreshold(sum, targetVal);
+        tier = ev.tier;
+        success = ev.success;
+        badgeColor = ev.badgeColor;
+      } else {
+        success = sum <= targetVal;
+        tier = success ? '성공 (Success)' : '실패 (Failure)';
+        badgeColor = success ? '#16a34a' : '#64748b';
+      }
     }
 
     return {
@@ -804,6 +1111,13 @@ function parseAndRollChatCommand(rawInput, activeChar) {
         success,
         badgeColor,
         dieSides: sides,
+        canPush: Boolean(
+          isCoc100 &&
+            targetVal !== null &&
+            !success &&
+            !trimmed.includes('밀어붙이기')
+        ),
+        pushCommand: `CC<=${targetVal} ${cmdMatch[6] || '판정'} [밀어붙이기]`,
       },
     };
   }
@@ -821,8 +1135,21 @@ function extractYoutubeVideoId(urlOrId) {
   return m ? m[1] : '';
 }
 
+// Safari-safe sentence splitter (no lookbehind)
+function splitScenarioLines(text, mode) {
+  const src = String(text || '');
+  if (mode === 'sentence') {
+    const matches = src.match(/[^.!?\n]+[.!?]*/g);
+    return (matches || []).map((s) => s.trim()).filter(Boolean);
+  }
+  return src
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+}
+
 /* ============================================================================
-   AUTO-CLAMPING FLOATING WINDOW COMPONENT (NEVER CLIPS OFF SCREEN)
+   AUTO-CLAMPING FLOATING WINDOW COMPONENT
    ============================================================================ */
 function MapFloatingWindow({
   title,
@@ -939,11 +1266,20 @@ function MapFloatingWindow({
    MAIN APPLICATION COMPONENT
    ============================================================================ */
 export default function App() {
-  // Authentication & Room Identity
-  const [currentUser, setCurrentUser] = useState(null);
-  const [roomIdInput, setRoomIdInput] = useState('arkham-mansion-01');
-  const [selectedSeat, setSelectedSeat] = useState('gm');
-  const [gmCodeInput, setGmCodeInput] = useState('keeper7');
+  // Restore persisted session across F5 reload
+  const [currentUser, setCurrentUser] = useState(() => {
+    try {
+      const saved = localStorage.getItem(SESSION_STORAGE_KEY);
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [roomIdInput, setRoomIdInput] = useState(
+    () => currentUser?.roomId || 'arkham-mansion-01'
+  );
+  const [selectedSeat, setSelectedSeat] = useState('ho1');
+  const [gmCodeInput, setGmCodeInput] = useState('');
   const [nicknameInput, setNicknameInput] = useState('');
   const [authError, setAuthError] = useState('');
 
@@ -951,62 +1287,55 @@ export default function App() {
   const userRole = currentUser?.role || 'ho1';
   const isGm = userRole === 'gm';
 
-  const initialRoomCache = useMemo(() => loadRoomCache(roomId), [roomId]);
-
   // Firebase Auth & Sync Telemetry
-  const [, setFirebaseUser] = useState(null);
+  const [firebaseUser, setFirebaseUser] = useState(null);
   const [firestoreSyncStatus, setFirestoreSyncStatus] = useState(
     hasFirebaseConfig ? 'connecting' : 'local'
   );
   const [firestoreErrorMsg, setFirestoreErrorMsg] = useState('');
   const [syncRetryTick, setSyncRetryTick] = useState(0);
 
-  // Room Metadata & Editable Title
+  // Room Metadata & GM Ownership
   const [roomTitle, setRoomTitle] = useState(
-    () =>
-      initialRoomCache?.roomTitle ||
-      '코버스 저택의 붉은 거울 // ARCHIVE-07'
+    '코버스 저택의 붉은 거울 // ARCHIVE-07'
   );
   const [editingRoomTitle, setEditingRoomTitle] = useState(false);
   const [roomTitleDraft, setRoomTitleDraft] = useState('');
   const [gmPasscode, setGmPasscode] = useState('keeper7');
+  const [gmOwnerUid, setGmOwnerUid] = useState('');
   const [loggedInSeats, setLoggedInSeats] = useState({});
 
   // Core Shared Session State
-  const [characters, setCharacters] = useState(
-    () => initialRoomCache?.characters || INITIAL_CHARACTERS
-  );
-  const [messages, setMessages] = useState(
-    () => initialRoomCache?.messages || INITIAL_MESSAGES
-  );
+  const [characters, setCharacters] = useState(INITIAL_CHARACTERS);
+  const [messages, setMessages] = useState(INITIAL_MESSAGES);
   const [chatSoundEnabled, setChatSoundEnabled] = useState(true);
-  const seenMessageIdsRef = useRef(
-    new Set((initialRoomCache?.messages || INITIAL_MESSAGES).map((m) => m.id))
-  );
-  const lastPlayedSfxIdRef = useRef(null);
+  const chatSoundEnabledRef = useRef(true);
+  useEffect(() => {
+    chatSoundEnabledRef.current = chatSoundEnabled;
+  }, [chatSoundEnabled]);
 
-  const [handouts, setHandouts] = useState(
-    () => initialRoomCache?.handouts || INITIAL_HANDOUTS
-  );
-  const [scenes, setScenes] = useState(
-    () => initialRoomCache?.scenes || INITIAL_SCENES
-  );
-  const [activeSceneId, setActiveSceneId] = useState(
-    () => initialRoomCache?.activeSceneId || 'scene-mansion-hall'
-  );
-  const [roundCount, setRoundCount] = useState(
-    () => initialRoomCache?.roundCount || 1
-  );
-  const [channels, setChannels] = useState(
-    () => initialRoomCache?.channels || INITIAL_CHANNELS
-  );
+  const seenMessageIdsRef = useRef(new Set(['msg-init-1']));
+  const lastPlayedSfxIdRef = useRef(null);
+  const lastDiceIdRef = useRef(null);
+  const lastCutinBannerIdRef = useRef(null);
+  const lastSyncedCutinIdRef = useRef('sp-init');
+  const lastCinemaFocusTsRef = useRef(0);
+  const lastPingIdRef = useRef(null);
+
+  const [handouts, setHandouts] = useState(INITIAL_HANDOUTS);
+  const [scenes, setScenes] = useState(INITIAL_SCENES);
+  const [activeSceneId, setActiveSceneId] = useState('scene-mansion-hall');
+  const [roundCount, setRoundCount] = useState(1);
+  const [channels, setChannels] = useState(INITIAL_CHANNELS);
   const [activeChannelId, setActiveChannelId] = useState('main');
 
   // Active Character & Sheet Window State
   const [activeCharId, setActiveCharId] = useState('char-ho1');
   const [sheetWindowOpen, setSheetWindowOpen] = useState(false);
-  const [sheetTab, setSheetTab] = useState('stats'); // 'stats' | 'standing' | 'import'
+  const [sheetTab, setSheetTab] = useState('stats');
   const [newExprLabel, setNewExprLabel] = useState('');
+  const [newSkillName, setNewSkillName] = useState('');
+  const [newSkillValue, setNewSkillValue] = useState(50);
   const [cocImportJson, setCocImportJson] = useState('');
 
   // Personal Vault (Isolated per user in IndexedDB)
@@ -1028,16 +1357,17 @@ export default function App() {
   const [boardZoom, setBoardZoom] = useState(1);
   const [boardPan, setBoardPan] = useState({ x: 0, y: 0 });
   const [showGrid, setShowGrid] = useState(true);
-  const [activeTool, setActiveTool] = useState('select'); // 'select' | 'ping' | 'ruler'
+  const [activeTool, setActiveTool] = useState('select');
   const [mapPings, setMapPings] = useState([]);
   const [rulerLine, setRulerLine] = useState(null);
   const [selectedTokenId, setSelectedTokenId] = useState(null);
   const [draggingTokenId, setDraggingTokenId] = useState(null);
   const lastDragSyncTsRef = useRef(0);
 
-  // Handouts State
+  // Handouts & Highlighter State
   const [handoutFilter, setHandoutFilter] = useState('all');
   const [activeHandoutId, setActiveHandoutId] = useState(null);
+  const [handoutSelectionText, setHandoutSelectionText] = useState('');
   const [handoutEditorOpen, setHandoutEditorOpen] = useState(false);
   const [editingHandout, setEditingHandout] = useState(null);
   const [hoTitleDraft, setHoTitleDraft] = useState('');
@@ -1045,9 +1375,16 @@ export default function App() {
   const [hoVisDraft, setHoVisDraft] = useState(['all']);
   const [hoImgDraft, setHoImgDraft] = useState('');
 
-  // Chat Input & Autocomplete
+  // Chat Input, Palette, Autocomplete, Edit & Typing Status
   const [chatInput, setChatInput] = useState('');
   const [secretDiceMode, setSecretDiceMode] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [editingMsgId, setEditingMsgId] = useState(null);
+  const [editingMsgDraft, setEditingMsgDraft] = useState('');
+  const [typingAlert, setTypingAlert] = useState(null);
+  const lastTypingEmitRef = useRef(0);
+
+  // Add Channel Popover State
   const [addChannelOpen, setAddChannelOpen] = useState(false);
   const [newChannelName, setNewChannelName] = useState('');
   const [newChannelType, setNewChannelType] = useState('whisper');
@@ -1057,17 +1394,14 @@ export default function App() {
   // Speaker Dialogue & Cut-in Overlays
   const [speakerCutin, setSpeakerCutin] = useState({
     id: 'sp-init',
-    charId: 'char-ho1',
-    charName: '아서 펜들턴 (사립탐정)',
-    color: '#2563eb',
+    charId: 'char-gm',
+    charName: 'SYSTEM // ARCHIVE',
+    color: '#0284c7',
     expression: 'normal',
     showStanding: true,
-    text: '벽난로 위의 낡은 신문 스크랩과 검시 소견서를 대조해 볼 필요가 있겠군.',
+    text: '코버스 저택 수사 세션에 오신 것을 환영합니다.',
   });
-  const lastSyncedCutinIdRef = useRef('sp-init');
-  const [cutinPresets, setCutinPresets] = useState(
-    () => initialRoomCache?.cutinPresets || INITIAL_CUTIN_PRESETS
-  );
+  const [cutinPresets, setCutinPresets] = useState(INITIAL_CUTIN_PRESETS);
   const [cutinWindowOpen, setCutinWindowOpen] = useState(false);
   const [activeCutinBanner, setActiveCutinBanner] = useState(null);
   const cutinBannerTimerRef = useRef(null);
@@ -1078,29 +1412,21 @@ export default function App() {
   const [newCutinColor, setNewCutinColor] = useState('#0284c7');
   const [newCutinImg, setNewCutinImg] = useState('');
 
-  // 3D Wireframe Dice Banner
+  // 3D Polyhedral Dice Banner
   const [diceRollBanner, setDiceRollBanner] = useState(null);
   const diceBannerTimerRef = useRef(null);
 
   // Star Rail Style Turn Tracker State
   const [turnTrackerOpen, setTurnTrackerOpen] = useState(false);
-  const [turnTrackerActive, setTurnTrackerActive] = useState(
-    () => initialRoomCache?.turnTrackerActive ?? false
-  );
-  const [turnEntries, setTurnEntries] = useState(
-    () =>
-      initialRoomCache?.turnEntries || [
-        { id: 'turn-ho1', charId: 'char-ho1', name: '아서 펜들턴', dex: 70, isEnemy: false },
-        { id: 'turn-ho2', charId: 'char-ho2', name: '엘레나 보몬트', dex: 65, isEnemy: false },
-        { id: 'turn-gm', charId: 'char-gm', name: '저택의 그림자', dex: 55, isEnemy: true },
-      ]
-  );
-  const [turnPortraits, setTurnPortraits] = useState(
-    () => initialRoomCache?.turnPortraits || {}
-  );
-  const [activeTurnCharId, setActiveTurnCharId] = useState(
-    () => initialRoomCache?.activeTurnCharId || 'turn-ho1'
-  );
+  const [turnTrackerActive, setTurnTrackerActive] = useState(false);
+  const [turnEntries, setTurnEntries] = useState([
+    { id: 'turn-ho1', charId: 'char-ho1', name: '탐사자 HO1', dex: 70, isEnemy: false },
+    { id: 'turn-ho2', charId: 'char-ho2', name: '탐사자 HO2', dex: 65, isEnemy: false },
+    { id: 'turn-ho3', charId: 'char-ho3', name: '탐사자 HO3', dex: 60, isEnemy: false },
+    { id: 'turn-ho4', charId: 'char-ho4', name: '탐사자 HO4', dex: 75, isEnemy: false },
+  ]);
+  const [turnPortraits, setTurnPortraits] = useState({});
+  const [activeTurnCharId, setActiveTurnCharId] = useState('turn-ho4');
   const [newTurnName, setNewTurnName] = useState('');
   const [newTurnDex, setNewTurnDex] = useState(50);
 
@@ -1112,13 +1438,11 @@ export default function App() {
   const [logViewerOpen, setLogViewerOpen] = useState(false);
   const [logSearchQuery, setLogSearchQuery] = useState('');
   const [logChannelFilter, setLogChannelFilter] = useState('all');
-  const [importedLogs] = useState(null);
+  const [importedLogs, setImportedLogs] = useState(null);
 
-  // BGM Player State (YouTube + Local Synced Audio File + Synth Ambient)
+  // BGM Player State (YouTube postMessage Volume + Direct Audio URL + Synth Drone)
   const [bgmPopoverOpen, setBgmPopoverOpen] = useState(false);
-  const [bgmPlaylist, setBgmPlaylist] = useState(
-    () => initialRoomCache?.bgmPlaylist || INITIAL_BGM_PLAYLIST
-  );
+  const [bgmPlaylist, setBgmPlaylist] = useState(INITIAL_BGM_PLAYLIST);
   const [activeYoutubeId, setActiveYoutubeId] = useState('');
   const [activeYoutubeTitle, setActiveYoutubeTitle] = useState('');
   const [directAudioUrl, setDirectAudioUrl] = useState('');
@@ -1126,60 +1450,43 @@ export default function App() {
   const [bgmVolume, setBgmVolume] = useState(55);
   const [bgmStartedAt, setBgmStartedAt] = useState(0);
   const [bgmSeekOffsetSec, setBgmSeekOffsetSec] = useState(0);
-  const [bgmMiniVideoVisible, setBgmMiniVideoVisible] = useState(true);
+  const [bgmUserUnlocked, setBgmUserUnlocked] = useState(false);
   const [newYoutubeUrl, setNewYoutubeUrl] = useState('');
   const [newYoutubeTitle, setNewYoutubeTitle] = useState('');
   const [editingBgmTrackId, setEditingBgmTrackId] = useState(null);
   const [editingBgmTitleDraft, setEditingBgmTitleDraft] = useState('');
+  const ytIframeRef = useRef(null);
   const audioElemRef = useRef(null);
   const [synthBgmActive, setSynthBgmActive] = useState(false);
   const synthCtxRef = useRef(null);
+  const synthGainRef = useRef(null);
 
-  // GM Scenario Auto-Direction Controller State (4 Tabs: stream | sound | direct | memo)
+  // GM Scenario Auto-Direction Controller State
   const [scenarioWindowOpen, setScenarioWindowOpen] = useState(false);
   const [scenarioTab, setScenarioTab] = useState('stream');
   const [scenarioDocUrl, setScenarioDocUrl] = useState('');
   const [scenarioText, setScenarioText] = useState(
-    '코버스 저택의 육중한 참나무 문이 낮은 신음 소리를 내며 열립니다.\n[효과음: 문 열리는 소리]\n응접실 벽난로 위에는 1924년 날짜가 찍힌 빛바랜 신문 스크랩이 놓여 있습니다.\n달빛이 비치는 창가 근처에서 알 수 없는 금속성 공명음이 들려옵니다.'
+    '육중한 참나무 문이 낮은 신음 소리를 내며 열립니다.\n[효과음: 문 열리는 소리]\n어두운 복도 너머로 희미한 촛불 그림자가 일렁입니다.'
   );
   const [scenarioSelectedText, setScenarioSelectedText] = useState('');
   const [scenarioSplitMode, setScenarioSplitMode] = useState('line');
+  const [scenarioSpeakerMode, setScenarioSpeakerMode] = useState('narration');
   const [streamIntervalSec, setStreamIntervalSec] = useState(3);
   const [streamStatus, setStreamStatus] = useState('idle');
   const [streamQueue, setStreamQueue] = useState([]);
   const [streamIndex, setStreamIndex] = useState(0);
-  const [sceneBgmMap, setSceneBgmMap] = useState(
-    () => initialRoomCache?.sceneBgmMap || {}
-  );
+  const [sceneBgmMap, setSceneBgmMap] = useState({});
   const [autoSceneBgm, setAutoSceneBgm] = useState(true);
   const [gmSecretNotes, setGmSecretNotes] = useState(
-    () =>
-      initialRoomCache?.gmSecretNotes ||
-      '[GM 비공개 메모]\n- 저택 지하 제단의 봉인은 붉은 왁스 석판과 검은 결정체가 모두 모여야 해제됩니다.\n- 2라운드 종료 시 복도 끝에서 낮은 발걸음 소리가 들립니다.'
+    '[GM 비공개 메모]\n이곳에 키퍼 전용 메모와 진행 단서를 기록하세요.'
   );
-  const [gmChecklist, setGmChecklist] = useState(
-    () =>
-      initialRoomCache?.gmChecklist || [
-        {
-          id: 'chk-1',
-          text: '응접실 벽난로 위 1924년 신문 스크랩 조사',
-          done: false,
-        },
-        {
-          id: 'chk-2',
-          text: '비밀 HO1·HO2 단서 공유 여부 확인',
-          done: false,
-        },
-        {
-          id: 'chk-3',
-          text: '지하 예배당 진입 전 이성 체크(SAN 1/1d6)',
-          done: false,
-        },
-      ]
-  );
+  const [gmChecklist, setGmChecklist] = useState([
+    { id: 'chk-1', text: '도입부 단서 공개 확인', done: false },
+    { id: 'chk-2', text: '탐사자 이성/관찰 판정 진행', done: false },
+  ]);
   const [newChecklistItem, setNewChecklistItem] = useState('');
 
-  // Custom Toast & Reset Confirmation Modal (No window.alert / window.confirm)
+  // Custom Toast & Reset Confirmation Modal
   const [toastMsg, setToastMsg] = useState('');
   const toastTimerRef = useRef(null);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
@@ -1189,6 +1496,20 @@ export default function App() {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToastMsg(''), 3400);
   }, []);
+
+  // Common Firestore Error Handler
+  const handleFirestoreWriteError = useCallback(
+    (err, contextLabel = '동기화') => {
+      const msg =
+        err?.code === 'permission-denied'
+          ? 'Firestore 보안 규칙 권한 오류'
+          : err?.message || `${contextLabel} 쓰기 오류`;
+      setFirestoreSyncStatus('error');
+      setFirestoreErrorMsg(msg);
+      showToast(`⚠️ ${contextLabel} 실패: ${msg}`);
+    },
+    [showToast]
+  );
 
   // Load Personal Vault on Mount
   useEffect(() => {
@@ -1200,11 +1521,50 @@ export default function App() {
     })();
   }, []);
 
-  // Persist Room State to LocalStorage on Change (F5 Refresh Safety)
+  // Load Specific Room Cache from IndexedDB When Entering a Room
+  const roomCacheLoadedRef = useRef('');
   useEffect(() => {
-    if (!currentUser) return;
+    if (!currentUser || !roomId) return;
+    let cancelled = false;
+    (async () => {
+      const cached = await idbGet(`room_cache_v4_${roomId}`);
+      if (cancelled) return;
+      if (cached) {
+        if (cached.roomTitle) setRoomTitle(cached.roomTitle);
+        if (cached.characters) setCharacters(cached.characters);
+        if (cached.messages) {
+          setMessages(cached.messages);
+          cached.messages.forEach((m) => seenMessageIdsRef.current.add(m.id));
+        }
+        if (cached.handouts) setHandouts(cached.handouts);
+        if (cached.scenes) setScenes(cached.scenes);
+        if (cached.activeSceneId) setActiveSceneId(cached.activeSceneId);
+        if (cached.roundCount !== undefined) setRoundCount(cached.roundCount);
+        if (cached.channels) setChannels(cached.channels);
+        if (cached.cutinPresets) setCutinPresets(cached.cutinPresets);
+        if (cached.turnTrackerActive !== undefined)
+          setTurnTrackerActive(cached.turnTrackerActive);
+        if (cached.turnEntries) setTurnEntries(cached.turnEntries);
+        if (cached.turnPortraits) setTurnPortraits(cached.turnPortraits);
+        if (cached.activeTurnCharId)
+          setActiveTurnCharId(cached.activeTurnCharId);
+        if (cached.sceneBgmMap) setSceneBgmMap(cached.sceneBgmMap);
+        if (cached.gmSecretNotes) setGmSecretNotes(cached.gmSecretNotes);
+        if (cached.gmChecklist) setGmChecklist(cached.gmChecklist);
+        if (cached.bgmPlaylist) setBgmPlaylist(cached.bgmPlaylist);
+      }
+      roomCacheLoadedRef.current = roomId;
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser, roomId]);
+
+  // Persist Room State to IndexedDB (Never Hits 5MB localStorage Limit)
+  useEffect(() => {
+    if (!currentUser || roomCacheLoadedRef.current !== roomId) return;
     const timer = setTimeout(() => {
-      saveRoomCache(roomId, {
+      idbSet(`room_cache_v4_${roomId}`, {
         roomTitle,
         characters,
         messages,
@@ -1223,7 +1583,7 @@ export default function App() {
         gmChecklist,
         bgmPlaylist,
       });
-    }, 250);
+    }, 350);
     return () => clearTimeout(timer);
   }, [
     currentUser,
@@ -1247,7 +1607,7 @@ export default function App() {
     bgmPlaylist,
   ]);
 
-  // Anonymous Firebase Sign-in (Non-blocking)
+  // Anonymous Firebase Sign-in
   useEffect(() => {
     if (!auth) return;
     const unsub = onAuthStateChanged(auth, (u) => {
@@ -1260,28 +1620,48 @@ export default function App() {
     return () => unsub();
   }, []);
 
+  // Refs for Stable Subscriptions
+  const currentUserRef = useRef(currentUser);
+  useEffect(() => {
+    currentUserRef.current = currentUser;
+  }, [currentUser]);
+
   // Same-Browser BroadcastChannel Sync
   const channelRef = useRef(null);
   useEffect(() => {
+    if (!currentUser) return;
     try {
-      const bc = new BroadcastChannel(`arkham_bc_${roomId}`);
+      const bc = new BroadcastChannel(`arkham_bc_v4_${roomId}`);
       channelRef.current = bc;
       bc.onmessage = (ev) => {
         const { type, payload } = ev.data || {};
         if (!type || !payload) return;
+        const me = currentUserRef.current;
+        const amGm = me?.role === 'gm';
         if (type === 'UPSERT_CHAR') {
           setCharacters((prev) => ({ ...prev, [payload.id]: payload }));
+        } else if (type === 'DELETE_CHAR') {
+          setCharacters((prev) => {
+            const next = { ...prev };
+            delete next[payload.id];
+            return next;
+          });
         } else if (type === 'UPSERT_MSG') {
           if (
             payload.allowedSeats &&
-            !isGm &&
-            !payload.allowedSeats.includes(userRole)
+            !amGm &&
+            !payload.allowedSeats.includes(me?.role)
           ) {
             return;
           }
           if (!seenMessageIdsRef.current.has(payload.id)) {
             seenMessageIdsRef.current.add(payload.id);
-            if (chatSoundEnabled) playChatNotificationChime();
+            if (
+              chatSoundEnabledRef.current &&
+              payload.authorUserId !== me?.id
+            ) {
+              playChatNotificationChime();
+            }
           }
           setMessages((prev) => {
             const idx = prev.findIndex((m) => m.id === payload.id);
@@ -1319,7 +1699,13 @@ export default function App() {
         } else if (type === 'META_PATCH') {
           if (payload.loggedInSeats) setLoggedInSeats(payload.loggedInSeats);
           if (payload.roomTitle) setRoomTitle(payload.roomTitle);
-          if (payload.cinemaFocusMode !== undefined) {
+          if (payload.gmOwnerUid) setGmOwnerUid(payload.gmOwnerUid);
+          if (
+            payload.cinemaFocusMode !== undefined &&
+            payload.cinemaFocusTs &&
+            payload.cinemaFocusTs > lastCinemaFocusTsRef.current
+          ) {
+            lastCinemaFocusTsRef.current = payload.cinemaFocusTs;
             const focused = Boolean(payload.cinemaFocusMode);
             setCinemaFocusMode(focused);
             setLeftDockOpen(!focused);
@@ -1334,12 +1720,32 @@ export default function App() {
           if (
             payload.sfxEvent &&
             payload.sfxEvent.id &&
-            payload.sfxEvent.id !== lastPlayedSfxIdRef.current
+            payload.sfxEvent.id !== lastPlayedSfxIdRef.current &&
+            Date.now() - Number(payload.sfxEvent.ts || 0) < 6000
           ) {
             lastPlayedSfxIdRef.current = payload.sfxEvent.id;
             playBoardSfx(payload.sfxEvent.sfxKey);
           }
-          if (payload.cutinBanner) {
+          if (
+            payload.mapPing &&
+            payload.mapPing.id &&
+            payload.mapPing.id !== lastPingIdRef.current &&
+            Date.now() - Number(payload.mapPing.ts || 0) < 5000
+          ) {
+            lastPingIdRef.current = payload.mapPing.id;
+            setMapPings((prev) => [...prev, payload.mapPing]);
+            setTimeout(() => {
+              setMapPings((prev) =>
+                prev.filter((p) => p.id !== payload.mapPing.id)
+              );
+            }, 2400);
+          }
+          if (
+            payload.cutinBanner &&
+            payload.cutinBanner.triggerId !== lastCutinBannerIdRef.current &&
+            Date.now() - Number(payload.cutinBanner.ts || 0) < 6000
+          ) {
+            lastCutinBannerIdRef.current = payload.cutinBanner.triggerId;
             setActiveCutinBanner(payload.cutinBanner);
             if (cutinBannerTimerRef.current)
               clearTimeout(cutinBannerTimerRef.current);
@@ -1355,7 +1761,12 @@ export default function App() {
             lastSyncedCutinIdRef.current = payload.speakerCutin.id;
             setSpeakerCutin(payload.speakerCutin);
           }
-          if (payload.diceRollBanner) {
+          if (
+            payload.diceRollBanner &&
+            payload.diceRollBanner.id !== lastDiceIdRef.current &&
+            Date.now() - Number(payload.diceRollBanner.ts || 0) < 6000
+          ) {
+            lastDiceIdRef.current = payload.diceRollBanner.id;
             setDiceRollBanner(payload.diceRollBanner);
             if (diceBannerTimerRef.current)
               clearTimeout(diceBannerTimerRef.current);
@@ -1379,17 +1790,26 @@ export default function App() {
             }
           }
           if (payload.youtubeBgmSync) {
-            setActiveYoutubeId(payload.youtubeBgmSync.videoId || '');
-            setActiveYoutubeTitle(payload.youtubeBgmSync.title || '');
-            if (payload.youtubeBgmSync.loop !== undefined) {
-              setBgmLoop(Boolean(payload.youtubeBgmSync.loop));
+            const s = payload.youtubeBgmSync;
+            setActiveYoutubeId(s.videoId || '');
+            setActiveYoutubeTitle(s.title || '');
+            if (s.loop !== undefined) setBgmLoop(Boolean(s.loop));
+            setDirectAudioUrl(s.directAudioUrl || '');
+            const started = Number(s.startedAt) || 0;
+            setBgmStartedAt(started);
+            if (s.videoId && started > 0) {
+              setBgmSeekOffsetSec(
+                Math.max(0, Math.floor((Date.now() - started) / 1000))
+              );
             }
-            if (payload.youtubeBgmSync.directAudioUrl !== undefined) {
-              setDirectAudioUrl(payload.youtubeBgmSync.directAudioUrl || '');
-            }
-            if (payload.youtubeBgmSync.startedAt !== undefined) {
-              setBgmStartedAt(Number(payload.youtubeBgmSync.startedAt) || 0);
-            }
+          }
+          if (payload.bgmPlaylist) setBgmPlaylist(payload.bgmPlaylist);
+          if (
+            payload.typingStatus &&
+            payload.typingStatus.userId !== me?.id &&
+            Date.now() - Number(payload.typingStatus.ts || 0) < 3500
+          ) {
+            setTypingAlert(payload.typingStatus);
           }
         }
       };
@@ -1397,7 +1817,7 @@ export default function App() {
     } catch {
       // Ignore sandbox BroadcastChannel errors
     }
-  }, [roomId, isGm, userRole, chatSoundEnabled]);
+  }, [currentUser, roomId]);
 
   const broadcastEvent = useCallback((type, payload) => {
     try {
@@ -1407,7 +1827,7 @@ export default function App() {
     }
   }, []);
 
-  // Firestore Sync Helpers
+  // Firestore Sync Helpers with Error Surfacing
   const syncCharacterDoc = useCallback(
     (charObj) => {
       broadcastEvent('UPSERT_CHAR', charObj);
@@ -1424,12 +1844,9 @@ export default function App() {
         ),
         charObj,
         { merge: true }
-      ).catch((err) => {
-        setFirestoreSyncStatus('error');
-        setFirestoreErrorMsg(err?.message || 'Firestore 쓰기 오류');
-      });
+      ).catch((err) => handleFirestoreWriteError(err, '캐릭터'));
     },
-    [roomId, broadcastEvent]
+    [roomId, broadcastEvent, handleFirestoreWriteError]
   );
 
   const syncMessageDoc = useCallback(
@@ -1446,13 +1863,11 @@ export default function App() {
           `room_${roomId}_msgs`,
           msgObj.id
         ),
-        msgObj
-      ).catch((err) => {
-        setFirestoreSyncStatus('error');
-        setFirestoreErrorMsg(err?.message || '메시지 동기화 오류');
-      });
+        msgObj,
+        { merge: true }
+      ).catch((err) => handleFirestoreWriteError(err, '채팅'));
     },
-    [roomId, broadcastEvent]
+    [roomId, broadcastEvent, handleFirestoreWriteError]
   );
 
   const syncHandoutDoc = useCallback(
@@ -1471,9 +1886,9 @@ export default function App() {
         ),
         hoObj,
         { merge: true }
-      ).catch(() => {});
+      ).catch((err) => handleFirestoreWriteError(err, '단서'));
     },
-    [roomId, broadcastEvent]
+    [roomId, broadcastEvent, handleFirestoreWriteError]
   );
 
   const syncSceneDoc = useCallback(
@@ -1492,9 +1907,9 @@ export default function App() {
         ),
         scObj,
         { merge: true }
-      ).catch(() => {});
+      ).catch((err) => handleFirestoreWriteError(err, '장면'));
     },
-    [roomId, broadcastEvent]
+    [roomId, broadcastEvent, handleFirestoreWriteError]
   );
 
   const syncMetaDoc = useCallback(
@@ -1513,124 +1928,15 @@ export default function App() {
         ),
         patchObj,
         { merge: true }
-      ).catch(() => {});
+      ).catch((err) => handleFirestoreWriteError(err, '세션 상태'));
     },
-    [roomId, broadcastEvent]
+    [roomId, broadcastEvent, handleFirestoreWriteError]
   );
 
-  // Uploaded Local Audio File Chunked Sync Helper (All Players Hear Uploaded File)
-  const syncUploadedAudioFileToRoom = useCallback(
-    async (fileObj) => {
-      if (!fileObj) return;
-      const dataUrl = await new Promise((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => resolve('');
-        reader.readAsDataURL(fileObj);
-      });
-      if (!dataUrl) {
-        showToast('오디오 파일을 읽을 수 없습니다.');
-        return;
-      }
-      if (dataUrl.length > 4_800_000) {
-        showToast(
-          '동기화 안정성을 위해 3.5MB 이하의 오디오 파일(.mp3/.ogg)을 권장합니다.'
-        );
-        return;
-      }
-
-      const nowTs = Date.now();
-      const trackId = `file-bgm-${nowTs}`;
-      setActiveYoutubeId('');
-      if (synthCtxRef.current) {
-        try {
-          synthCtxRef.current.close();
-        } catch {
-          // Ignore
-        }
-        synthCtxRef.current = null;
-        setSynthBgmActive(false);
-      }
-      setDirectAudioUrl(dataUrl);
-      setActiveYoutubeTitle(fileObj.name);
-      setBgmStartedAt(nowTs);
-      setBgmPlaylist((prev) => [
-        {
-          id: trackId,
-          title: `🎵 ${fileObj.name}`,
-          videoId: '',
-          audioDataUrl: dataUrl,
-        },
-        ...prev,
-      ]);
-
-      broadcastEvent('META_PATCH', {
-        youtubeBgmSync: {
-          videoId: '',
-          title: fileObj.name,
-          loop: bgmLoop,
-          directAudioUrl: dataUrl,
-          startedAt: nowTs,
-        },
-      });
-
-      if (db && roomId) {
-        try {
-          const chunkSize = 680_000;
-          const totalChunks = Math.ceil(dataUrl.length / chunkSize);
-          for (let i = 0; i < totalChunks; i++) {
-            const slice = dataUrl.slice(i * chunkSize, (i + 1) * chunkSize);
-            await setDoc(
-              doc(
-                db,
-                'artifacts',
-                APP_NAMESPACE,
-                'public',
-                'data',
-                `room_${roomId}_bgm_chunks`,
-                `${trackId}_${i}`
-              ),
-              { data: slice }
-            );
-          }
-          await setDoc(
-            doc(
-              db,
-              'artifacts',
-              APP_NAMESPACE,
-              'public',
-              'data',
-              `room_${roomId}_meta`,
-              'bgm'
-            ),
-            {
-              youtubeBgmSync: {
-                videoId: '',
-                title: fileObj.name,
-                loop: bgmLoop,
-                directAudioUrl: dataUrl.length <= 750_000 ? dataUrl : '',
-                audioChunkTrackId: trackId,
-                audioChunkCount: totalChunks,
-                startedAt: nowTs,
-              },
-            },
-            { merge: true }
-          );
-        } catch {
-          // Fallback already played locally
-        }
-      }
-      showToast(
-        `'${fileObj.name}' 파일 BGM이 모든 플레이어에게 동기화 재생됩니다!`
-      );
-    },
-    [roomId, bgmLoop, broadcastEvent, showToast]
-  );
-
-  // Firestore Real-Time Listeners
+  // Firestore Real-Time Listeners (Uses docChanges(), Timestamp Guards, & Auth Gate)
   useEffect(() => {
-    if (!db || !roomId) {
-      setFirestoreSyncStatus('local');
+    if (!db || !currentUser || !firebaseUser) {
+      if (!hasFirebaseConfig) setFirestoreSyncStatus('local');
       return;
     }
     setFirestoreSyncStatus('connecting');
@@ -1652,8 +1958,15 @@ export default function App() {
         if (snap.empty) return;
         setCharacters((prev) => {
           const next = { ...prev };
-          snap.forEach((d) => {
-            next[d.id] = { ...(next[d.id] || {}), ...d.data() };
+          snap.docChanges().forEach((ch) => {
+            if (ch.type === 'removed') {
+              delete next[ch.doc.id];
+            } else {
+              next[ch.doc.id] = {
+                ...(next[ch.doc.id] || {}),
+                ...ch.doc.data(),
+              };
+            }
           });
           return next;
         });
@@ -1662,7 +1975,7 @@ export default function App() {
         setFirestoreSyncStatus('error');
         setFirestoreErrorMsg(
           err?.code === 'permission-denied'
-            ? 'Firestore 보안 규칙이 잠겨 있습니다 (규칙에서 allow read, write: if true; 설정 필요)'
+            ? 'Firestore 보안 규칙 권한이 필요합니다.'
             : err?.message || 'Firestore 연결 오류'
         );
       }
@@ -1673,34 +1986,43 @@ export default function App() {
       (snap) => {
         setFirestoreSyncStatus('connected');
         setFirestoreErrorMsg('');
-        const remoteMap = new Map();
-        let hasBrandNewMsg = false;
-        snap.forEach((d) => {
-          const data = d.data();
+        const me = currentUserRef.current;
+        const amGm = me?.role === 'gm';
+        let hasBrandNewForeignMsg = false;
+
+        snap.docChanges().forEach((ch) => {
+          if (ch.type === 'removed') {
+            setMessages((prev) => prev.filter((m) => m.id !== ch.doc.id));
+            return;
+          }
+          const data = ch.doc.data();
           if (
             data.allowedSeats &&
-            !isGm &&
-            !data.allowedSeats.includes(userRole)
+            !amGm &&
+            !data.allowedSeats.includes(me?.role)
           ) {
             return;
           }
-          if (!seenMessageIdsRef.current.has(d.id)) {
-            seenMessageIdsRef.current.add(d.id);
-            hasBrandNewMsg = true;
+          if (!seenMessageIdsRef.current.has(ch.doc.id)) {
+            seenMessageIdsRef.current.add(ch.doc.id);
+            if (data.authorUserId !== me?.id) {
+              hasBrandNewForeignMsg = true;
+            }
           }
-          remoteMap.set(d.id, data);
+          setMessages((prev) => {
+            const idx = prev.findIndex((m) => m.id === ch.doc.id);
+            if (idx >= 0) {
+              const next = [...prev];
+              next[idx] = data;
+              return next;
+            }
+            return [...prev, data].sort((a, b) => (a.seq || 0) - (b.seq || 0));
+          });
         });
-        if (hasBrandNewMsg && chatSoundEnabled) {
+
+        if (hasBrandNewForeignMsg && chatSoundEnabledRef.current) {
           playChatNotificationChime();
         }
-        setMessages((prev) => {
-          if (remoteMap.size === 0) return prev;
-          const merged = new Map(prev.map((m) => [m.id, m]));
-          remoteMap.forEach((val, key) => merged.set(key, val));
-          return Array.from(merged.values()).sort(
-            (a, b) => (a.seq || 0) - (b.seq || 0)
-          );
-        });
       },
       () => {}
     );
@@ -1708,11 +2030,21 @@ export default function App() {
     const unsubHos = onSnapshot(
       baseCol('hos'),
       (snap) => {
-        if (snap.empty) return;
-        setHandouts((prev) => {
-          const merged = new Map(prev.map((h) => [h.id, h]));
-          snap.forEach((d) => merged.set(d.id, d.data()));
-          return Array.from(merged.values());
+        snap.docChanges().forEach((ch) => {
+          if (ch.type === 'removed') {
+            setHandouts((prev) => prev.filter((h) => h.id !== ch.doc.id));
+          } else {
+            const data = ch.doc.data();
+            setHandouts((prev) => {
+              const idx = prev.findIndex((h) => h.id === ch.doc.id);
+              if (idx >= 0) {
+                const next = [...prev];
+                next[idx] = data;
+                return next;
+              }
+              return [...prev, data];
+            });
+          }
         });
       },
       () => {}
@@ -1721,11 +2053,21 @@ export default function App() {
     const unsubScenes = onSnapshot(
       baseCol('scenes'),
       (snap) => {
-        if (snap.empty) return;
-        setScenes((prev) => {
-          const merged = new Map(prev.map((s) => [s.id, s]));
-          snap.forEach((d) => merged.set(d.id, d.data()));
-          return Array.from(merged.values());
+        snap.docChanges().forEach((ch) => {
+          if (ch.type === 'removed') {
+            setScenes((prev) => prev.filter((s) => s.id !== ch.doc.id));
+          } else {
+            const data = ch.doc.data();
+            setScenes((prev) => {
+              const idx = prev.findIndex((s) => s.id === ch.doc.id);
+              if (idx >= 0) {
+                const next = [...prev];
+                next[idx] = data;
+                return next;
+              }
+              return [...prev, data];
+            });
+          }
         });
       },
       () => {}
@@ -1734,42 +2076,60 @@ export default function App() {
     const unsubMeta = onSnapshot(
       baseCol('meta'),
       (snap) => {
-        snap.forEach((d) => {
-          const data = d.data();
-          if (d.id === 'seats' && data.loggedInSeats) {
+        const me = currentUserRef.current;
+        snap.docChanges().forEach((ch) => {
+          if (ch.type === 'removed') return;
+          const docId = ch.doc.id;
+          const data = ch.doc.data();
+
+          if (docId === 'seats' && data.loggedInSeats) {
             setLoggedInSeats(data.loggedInSeats);
           }
-          if (d.id === 'stage') {
+          if (docId === 'stage') {
             if (data.activeSceneId) setActiveSceneId(data.activeSceneId);
             if (data.roundCount !== undefined) setRoundCount(data.roundCount);
             if (data.channels) setChannels(data.channels);
             if (data.gmPasscode) setGmPasscode(data.gmPasscode);
+            if (data.gmOwnerUid) setGmOwnerUid(data.gmOwnerUid);
             if (data.roomTitle) setRoomTitle(data.roomTitle);
-            if (data.cinemaFocusMode !== undefined) {
+            if (
+              data.cinemaFocusMode !== undefined &&
+              data.cinemaFocusTs &&
+              data.cinemaFocusTs > lastCinemaFocusTsRef.current
+            ) {
+              lastCinemaFocusTsRef.current = data.cinemaFocusTs;
               const focused = Boolean(data.cinemaFocusMode);
               setCinemaFocusMode(focused);
               setLeftDockOpen(!focused);
               setTopHudOpen(!focused);
               setBottomDockOpen(!focused);
             }
-            if (data.cutinPresets) setCutinPresets(data.cutinPresets);
-            if (data.turnTracker) {
-              if (data.turnTracker.active !== undefined) {
-                setTurnTrackerActive(Boolean(data.turnTracker.active));
-              }
-              if (data.turnTracker.entries) {
-                setTurnEntries(data.turnTracker.entries);
-              }
-              if (data.turnTracker.portraits) {
-                setTurnPortraits(data.turnTracker.portraits);
-              }
-              if (data.turnTracker.activeTurnCharId) {
-                setActiveTurnCharId(data.turnTracker.activeTurnCharId);
-              }
+          }
+          if (docId === 'cutin_presets' && data.cutinPresets) {
+            setCutinPresets(data.cutinPresets);
+          }
+          if (docId === 'turn_tracker' && data.turnTracker) {
+            if (data.turnTracker.active !== undefined) {
+              setTurnTrackerActive(Boolean(data.turnTracker.active));
+            }
+            if (data.turnTracker.entries) {
+              setTurnEntries(data.turnTracker.entries);
+            }
+            if (data.turnTracker.portraits) {
+              setTurnPortraits(data.turnTracker.portraits);
+            }
+            if (data.turnTracker.activeTurnCharId) {
+              setActiveTurnCharId(data.turnTracker.activeTurnCharId);
             }
           }
-          if (d.id === 'cutin') {
-            if (data.cutinBanner && data.cutinBanner.triggerId) {
+          if (docId === 'cutin') {
+            if (
+              data.cutinBanner &&
+              data.cutinBanner.triggerId &&
+              data.cutinBanner.triggerId !== lastCutinBannerIdRef.current &&
+              Date.now() - Number(data.cutinBanner.ts || 0) < 6000
+            ) {
+              lastCutinBannerIdRef.current = data.cutinBanner.triggerId;
               setActiveCutinBanner(data.cutinBanner);
               if (cutinBannerTimerRef.current)
                 clearTimeout(cutinBannerTimerRef.current);
@@ -1786,7 +2146,13 @@ export default function App() {
               setSpeakerCutin(data.speakerCutin);
             }
           }
-          if (d.id === 'dice' && data.diceRollBanner) {
+          if (
+            docId === 'dice' &&
+            data.diceRollBanner &&
+            data.diceRollBanner.id !== lastDiceIdRef.current &&
+            Date.now() - Number(data.diceRollBanner.ts || 0) < 6000
+          ) {
+            lastDiceIdRef.current = data.diceRollBanner.id;
             setDiceRollBanner(data.diceRollBanner);
             if (diceBannerTimerRef.current)
               clearTimeout(diceBannerTimerRef.current);
@@ -1795,11 +2161,35 @@ export default function App() {
               4500
             );
           }
-          if (d.id === 'bgm') {
+          if (
+            docId === 'ping' &&
+            data.mapPing &&
+            data.mapPing.id !== lastPingIdRef.current &&
+            Date.now() - Number(data.mapPing.ts || 0) < 5000
+          ) {
+            lastPingIdRef.current = data.mapPing.id;
+            setMapPings((prev) => [...prev, data.mapPing]);
+            setTimeout(() => {
+              setMapPings((prev) =>
+                prev.filter((p) => p.id !== data.mapPing.id)
+              );
+            }, 2400);
+          }
+          if (
+            docId === 'typing' &&
+            data.typingStatus &&
+            data.typingStatus.userId !== me?.id &&
+            Date.now() - Number(data.typingStatus.ts || 0) < 3500
+          ) {
+            setTypingAlert(data.typingStatus);
+          }
+          if (docId === 'bgm') {
+            if (data.bgmPlaylist) setBgmPlaylist(data.bgmPlaylist);
             if (
               data.sfxEvent &&
               data.sfxEvent.id &&
-              data.sfxEvent.id !== lastPlayedSfxIdRef.current
+              data.sfxEvent.id !== lastPlayedSfxIdRef.current &&
+              Date.now() - Number(data.sfxEvent.ts || 0) < 6000
             ) {
               lastPlayedSfxIdRef.current = data.sfxEvent.id;
               playBoardSfx(data.sfxEvent.sfxKey);
@@ -1811,49 +2201,13 @@ export default function App() {
               if (syncInfo.loop !== undefined) {
                 setBgmLoop(Boolean(syncInfo.loop));
               }
-              if (syncInfo.startedAt !== undefined) {
-                setBgmStartedAt(Number(syncInfo.startedAt) || 0);
-              }
-              if (
-                syncInfo.audioChunkTrackId &&
-                syncInfo.audioChunkCount > 0 &&
-                db
-              ) {
-                (async () => {
-                  try {
-                    const parts = [];
-                    for (let i = 0; i < syncInfo.audioChunkCount; i++) {
-                      const snapChunk = await new Promise((res) => {
-                        const unsubC = onSnapshot(
-                          doc(
-                            db,
-                            'artifacts',
-                            APP_NAMESPACE,
-                            'public',
-                            'data',
-                            `room_${roomId}_bgm_chunks`,
-                            `${syncInfo.audioChunkTrackId}_${i}`
-                          ),
-                          (s) => {
-                            unsubC();
-                            res(s.data()?.data || '');
-                          },
-                          () => {
-                            unsubC();
-                            res('');
-                          }
-                        );
-                      });
-                      parts.push(snapChunk);
-                    }
-                    const joined = parts.join('');
-                    if (joined) setDirectAudioUrl(joined);
-                  } catch {
-                    // Ignore chunk assembly error
-                  }
-                })();
-              } else if (syncInfo.directAudioUrl !== undefined) {
-                setDirectAudioUrl(syncInfo.directAudioUrl || '');
+              setDirectAudioUrl(syncInfo.directAudioUrl || '');
+              const started = Number(syncInfo.startedAt) || 0;
+              setBgmStartedAt(started);
+              if (syncInfo.videoId && started > 0) {
+                setBgmSeekOffsetSec(
+                  Math.max(0, Math.floor((Date.now() - started) / 1000))
+                );
               }
             }
           }
@@ -1869,16 +2223,380 @@ export default function App() {
       unsubScenes();
       unsubMeta();
     };
-  }, [roomId, isGm, userRole, syncRetryTick, chatSoundEnabled]);
+  }, [currentUser, firebaseUser, roomId, syncRetryTick]);
 
-  // Apply Audio Volume & Loop to HTMLAudioElement
+  // Apply Audio Volume to HTMLAudioElement, YouTube Iframe (postMessage), and Synth Drone
   useEffect(() => {
-    if (!audioElemRef.current) return;
-    audioElemRef.current.volume = Math.max(0, Math.min(1, bgmVolume / 100));
-    audioElemRef.current.loop = bgmLoop;
-  }, [bgmVolume, bgmLoop, directAudioUrl]);
+    const volFraction = Math.max(0, Math.min(1, bgmVolume / 100));
+    if (audioElemRef.current) {
+      audioElemRef.current.volume = volFraction;
+      audioElemRef.current.loop = bgmLoop;
+    }
+    if (synthGainRef.current) {
+      synthGainRef.current.gain.value = volFraction * 0.08;
+    }
+    if (ytIframeRef.current?.contentWindow && activeYoutubeId) {
+      try {
+        ytIframeRef.current.contentWindow.postMessage(
+          JSON.stringify({
+            event: 'command',
+            func: 'setVolume',
+            args: [bgmVolume],
+          }),
+          '*'
+        );
+      } catch {
+        // Ignore cross-origin postMessage failure
+      }
+    }
+  }, [bgmVolume, bgmLoop, directAudioUrl, activeYoutubeId]);
 
-  // Keyboard Shortcuts (Tab for GM Cinema Focus Mode, Arrow Keys for Selected Token)
+  // Clear Stale Typing Indicator
+  useEffect(() => {
+    if (!typingAlert) return;
+    const t = setTimeout(() => setTypingAlert(null), 3200);
+    return () => clearTimeout(t);
+  }, [typingAlert]);
+
+  // Trigger Synced Sound Effect across Room
+  const triggerSyncedSfx = useCallback(
+    (sfxKey) => {
+      const ev = {
+        id: `sfx-${Date.now()}-${Math.random()}`,
+        sfxKey,
+        ts: Date.now(),
+      };
+      lastPlayedSfxIdRef.current = ev.id;
+      playBoardSfx(sfxKey);
+      syncMetaDoc('bgm', { sfxEvent: ev });
+    },
+    [syncMetaDoc]
+  );
+
+  // Switch Scene + Optional Scene-Linked Auto BGM
+  const switchActiveScene = useCallback(
+    (targetSceneId) => {
+      const targetSc = scenes.find((s) => s.id === targetSceneId);
+      if (!targetSc) return;
+      setActiveSceneId(targetSc.id);
+      syncMetaDoc('stage', { activeSceneId: targetSc.id });
+      if (autoSceneBgm && sceneBgmMap[targetSc.id]) {
+        const mappedTrack = bgmPlaylist.find(
+          (t) => t.id === sceneBgmMap[targetSc.id]
+        );
+        if (mappedTrack) {
+          const nowTs = Date.now();
+          const hasAudioUrl = Boolean(mappedTrack.audioUrl);
+          setActiveYoutubeId(hasAudioUrl ? '' : mappedTrack.videoId || '');
+          setDirectAudioUrl(mappedTrack.audioUrl || '');
+          setActiveYoutubeTitle(mappedTrack.title);
+          setBgmStartedAt(nowTs);
+          setBgmSeekOffsetSec(0);
+          syncMetaDoc('bgm', {
+            youtubeBgmSync: {
+              videoId: hasAudioUrl ? '' : mappedTrack.videoId || '',
+              title: mappedTrack.title,
+              loop: bgmLoop,
+              directAudioUrl: mappedTrack.audioUrl || '',
+              audioChunkTrackId: null,
+              audioChunkCount: 0,
+              startedAt: nowTs,
+            },
+          });
+        }
+      }
+      showToast(`'${targetSc.name}' 장면으로 전환했습니다.`);
+    },
+    [
+      scenes,
+      autoSceneBgm,
+      sceneBgmMap,
+      bgmPlaylist,
+      bgmLoop,
+      syncMetaDoc,
+      showToast,
+    ]
+  );
+
+  // Execute Chat Message or CoC 7e Dice / Macro Command
+  const executeChatOrCommand = useCallback(
+    (rawText, options = {}) => {
+      const cleanText = String(rawText || '').trim();
+      if (!cleanText) return;
+
+      const isNarration = Boolean(options.isNarration);
+      const speaker = isNarration
+        ? {
+            id: 'char-gm',
+            name: 'NARRATION // GM',
+            color: '#0284c7',
+            expression: 'normal',
+            showCutinStanding: false,
+          }
+        : characters[activeCharId] || Object.values(characters)[0];
+
+      const evalRes = parseAndRollChatCommand(cleanText, speaker);
+      const currentCh = channels.find((c) => c.id === activeChannelId);
+      const allowedSeats =
+        currentCh && !currentCh.allowedSeats.includes('all')
+          ? currentCh.allowedSeats
+          : null;
+      const isSecretRoll = Boolean(evalRes.isDice && secretDiceMode);
+
+      // Apply automatic SAN or Luck deductions on character sheet
+      if (speaker && characters[speaker.id]) {
+        if (evalRes.sanDelta) {
+          const curSan = Number(characters[speaker.id].san) || 0;
+          const nextSan = Math.max(0, curSan + evalRes.sanDelta);
+          const updatedChar = { ...characters[speaker.id], san: nextSan };
+          setCharacters((prev) => ({ ...prev, [speaker.id]: updatedChar }));
+          syncCharacterDoc(updatedChar);
+        }
+        if (evalRes.luckDelta) {
+          const curLuck = Number(characters[speaker.id].luck) || 0;
+          const nextLuck = Math.max(0, curLuck + evalRes.luckDelta);
+          const updatedChar = { ...characters[speaker.id], luck: nextLuck };
+          setCharacters((prev) => ({ ...prev, [speaker.id]: updatedChar }));
+          syncCharacterDoc(updatedChar);
+        }
+      }
+
+      const nowStr = new Date().toTimeString().slice(0, 5);
+      const msgId = `msg-${Date.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 6)}`;
+      seenMessageIdsRef.current.add(msgId);
+
+      const msgObj = {
+        id: msgId,
+        seq: Date.now(),
+        channelId: activeChannelId,
+        senderId: speaker?.id || 'system',
+        senderName: speaker?.name || currentUser?.nickname || '탐사자',
+        senderColor: speaker?.color || '#0284c7',
+        authorUserId: currentUser?.id,
+        text: cleanText,
+        time: nowStr,
+        isSecret: isSecretRoll,
+        allowedSeats: isSecretRoll ? ['gm', userRole] : allowedSeats,
+        ...(evalRes.isDice ? { diceResult: evalRes.diceResult } : {}),
+      };
+
+      setMessages((prev) => [...prev, msgObj]);
+      syncMessageDoc(msgObj);
+
+      // Only broadcast 3D Dice Overlay on public non-whisper channels
+      if (evalRes.isDice && !isSecretRoll && !allowedSeats) {
+        const bannerObj = {
+          id: `dice-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          ts: Date.now(),
+          senderName: speaker?.name || '탐사자',
+          color: speaker?.color || '#0284c7',
+          ...evalRes.diceResult,
+        };
+        lastDiceIdRef.current = bannerObj.id;
+        setDiceRollBanner(bannerObj);
+        if (diceBannerTimerRef.current)
+          clearTimeout(diceBannerTimerRef.current);
+        diceBannerTimerRef.current = setTimeout(
+          () => setDiceRollBanner(null),
+          4500
+        );
+        syncMetaDoc('dice', { diceRollBanner: bannerObj });
+      } else if (
+        !evalRes.isDice &&
+        !allowedSeats &&
+        activeChannelId === 'main'
+      ) {
+        // Update Center Stage Dialogue Box ONLY on 'main' public channel
+        const cutinPayload = {
+          id: `sp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          charId: speaker?.id || 'char-gm',
+          charName: speaker?.name || '키퍼 (GM)',
+          color: speaker?.color || '#0284c7',
+          expression: speaker?.expression || 'normal',
+          showStanding: speaker?.showCutinStanding !== false,
+          text: cleanText,
+        };
+        lastSyncedCutinIdRef.current = cutinPayload.id;
+        setSpeakerCutin(cutinPayload);
+        syncMetaDoc('cutin', { speakerCutin: cutinPayload });
+      }
+
+      // Keyword-triggered Cut-ins ONLY match dice tier outcomes on public channels (never false-firing on normal prose!)
+      if (evalRes.isDice && !isSecretRoll && !allowedSeats) {
+        const tierStr = evalRes.diceResult?.tier || '';
+        const matchedPreset = cutinPresets.find(
+          (ci) => ci.keyword && tierStr.includes(ci.keyword)
+        );
+        if (matchedPreset) {
+          const bannerPayload = {
+            ...matchedPreset,
+            triggerId: `ci-kw-${Date.now()}`,
+            ts: Date.now(),
+          };
+          lastCutinBannerIdRef.current = bannerPayload.triggerId;
+          setActiveCutinBanner(bannerPayload);
+          syncMetaDoc('cutin', { cutinBanner: bannerPayload });
+          if (cutinBannerTimerRef.current)
+            clearTimeout(cutinBannerTimerRef.current);
+          cutinBannerTimerRef.current = setTimeout(
+            () => setActiveCutinBanner(null),
+            (Number(bannerPayload.duration) || 4) * 1000
+          );
+        }
+      }
+    },
+    [
+      activeCharId,
+      characters,
+      channels,
+      activeChannelId,
+      secretDiceMode,
+      currentUser,
+      userRole,
+      cutinPresets,
+      syncCharacterDoc,
+      syncMessageDoc,
+      syncMetaDoc,
+    ]
+  );
+
+  // Parse & Execute GM Scenario Special Directives
+  const processScenarioLineDirectives = useCallback(
+    (rawLine) => {
+      const line = String(rawLine || '').trim();
+      const sfxTag = line.match(/^\[효과음\s*:\s*([^\]]+)\]$/i);
+      if (sfxTag) {
+        const label = sfxTag[1].trim();
+        const found = SCENARIO_SFX_LIST.find(
+          (s) => s.label.includes(label) || s.id === label
+        );
+        if (!found) {
+          showToast(`⚠️ 등록되지 않은 효과음입니다: '${label}'`);
+          return true;
+        }
+        triggerSyncedSfx(found.id);
+        showToast(`시나리오 효과음 실행: ${found.label}`);
+        return true;
+      }
+      const bgmTag = line.match(/^\[BGM\s*:\s*([^\]]+)\]$/i);
+      if (bgmTag) {
+        const query = bgmTag[1].trim().toLowerCase();
+        const track = bgmPlaylist.find((t) =>
+          t.title.toLowerCase().includes(query)
+        );
+        if (!track) {
+          showToast(`⚠️ 재생목록에서 '${bgmTag[1].trim()}' 곡을 찾지 못했습니다.`);
+          return true;
+        }
+        const nowTs = Date.now();
+        const hasAudioUrl = Boolean(track.audioUrl);
+        setActiveYoutubeId(hasAudioUrl ? '' : track.videoId || '');
+        setDirectAudioUrl(track.audioUrl || '');
+        setActiveYoutubeTitle(track.title);
+        setBgmStartedAt(nowTs);
+        setBgmSeekOffsetSec(0);
+        syncMetaDoc('bgm', {
+          youtubeBgmSync: {
+            videoId: hasAudioUrl ? '' : track.videoId || '',
+            title: track.title,
+            loop: bgmLoop,
+            directAudioUrl: track.audioUrl || '',
+            audioChunkTrackId: null,
+            audioChunkCount: 0,
+            startedAt: nowTs,
+          },
+        });
+        showToast(`시나리오 BGM 전환: ${track.title}`);
+        return true;
+      }
+      const cutinTag = line.match(/^\[컷인\s*:\s*([^\]]+)\]$/i);
+      if (cutinTag) {
+        const query = cutinTag[1].trim().toLowerCase();
+        const preset = cutinPresets.find((c) =>
+          c.title.toLowerCase().includes(query)
+        );
+        if (!preset) {
+          showToast(`⚠️ 컷인 목록에서 '${cutinTag[1].trim()}'을 찾지 못했습니다.`);
+          return true;
+        }
+        const bannerPayload = {
+          ...preset,
+          triggerId: `ci-scn-${Date.now()}`,
+          ts: Date.now(),
+        };
+        lastCutinBannerIdRef.current = bannerPayload.triggerId;
+        setActiveCutinBanner(bannerPayload);
+        syncMetaDoc('cutin', { cutinBanner: bannerPayload });
+        if (cutinBannerTimerRef.current)
+          clearTimeout(cutinBannerTimerRef.current);
+        cutinBannerTimerRef.current = setTimeout(
+          () => setActiveCutinBanner(null),
+          (Number(bannerPayload.duration) || 4) * 1000
+        );
+        return true;
+      }
+      const sceneTag = line.match(/^\[장면\s*:\s*([^\]]+)\]$/i);
+      if (sceneTag) {
+        const query = sceneTag[1].trim().toLowerCase();
+        const sc = scenes.find((s) => s.name.toLowerCase().includes(query));
+        if (!sc) {
+          showToast(`⚠️ 장면 목록에서 '${sceneTag[1].trim()}'을 찾지 못했습니다.`);
+          return true;
+        }
+        switchActiveScene(sc.id);
+        return true;
+      }
+      return false;
+    },
+    [
+      bgmPlaylist,
+      bgmLoop,
+      cutinPresets,
+      scenes,
+      triggerSyncedSfx,
+      switchActiveScene,
+      syncMetaDoc,
+      showToast,
+    ]
+  );
+
+  // Refs for Scenario Auto-Streamer (Prevents Timer Reset During Token Dragging)
+  const executeChatRef = useRef(executeChatOrCommand);
+  const processDirectiveRef = useRef(processScenarioLineDirectives);
+  const scenarioSpeakerModeRef = useRef(scenarioSpeakerMode);
+  useEffect(() => {
+    executeChatRef.current = executeChatOrCommand;
+  }, [executeChatOrCommand]);
+  useEffect(() => {
+    processDirectiveRef.current = processScenarioLineDirectives;
+  }, [processScenarioLineDirectives]);
+  useEffect(() => {
+    scenarioSpeakerModeRef.current = scenarioSpeakerMode;
+  }, [scenarioSpeakerMode]);
+
+  // GM Scenario Auto-Streamer Interval
+  useEffect(() => {
+    if (streamStatus !== 'running') return;
+    if (streamIndex >= streamQueue.length) {
+      setStreamStatus('idle');
+      showToast('선택된 시나리오 구간 자동 송출이 완료되었습니다.');
+      return;
+    }
+    const timer = setTimeout(() => {
+      const line = streamQueue[streamIndex];
+      if (line && !processDirectiveRef.current(line)) {
+        executeChatRef.current(line, {
+          isNarration: scenarioSpeakerModeRef.current === 'narration',
+        });
+      }
+      setStreamIndex((i) => i + 1);
+    }, Math.max(1, streamIntervalSec) * 1000);
+    return () => clearTimeout(timer);
+  }, [streamStatus, streamIndex, streamQueue, streamIntervalSec, showToast]);
+
+  // Keyboard Shortcuts (Tab for GM Cinema Focus Mode, Arrow Keys for Owned Token)
   useEffect(() => {
     const onKeyDown = (e) => {
       const tag = (e.target?.tagName || '').toLowerCase();
@@ -1886,11 +2604,13 @@ export default function App() {
       if (e.key === 'Tab' && isGm) {
         e.preventDefault();
         const next = !cinemaFocusMode;
+        const ts = Date.now();
+        lastCinemaFocusTsRef.current = ts;
         setCinemaFocusMode(next);
         setLeftDockOpen(!next);
         setTopHudOpen(!next);
         setBottomDockOpen(!next);
-        syncMetaDoc('stage', { cinemaFocusMode: next });
+        syncMetaDoc('stage', { cinemaFocusMode: next, cinemaFocusTs: ts });
         return;
       }
       if (
@@ -1922,316 +2642,52 @@ export default function App() {
     syncMetaDoc,
   ]);
 
-  // Trigger Synced Sound Effect across Room
-  const triggerSyncedSfx = useCallback(
-    (sfxKey) => {
-      const ev = { id: `sfx-${Date.now()}-${Math.random()}`, sfxKey };
-      lastPlayedSfxIdRef.current = ev.id;
-      playBoardSfx(sfxKey);
-      syncMetaDoc('bgm', { sfxEvent: ev });
-    },
-    [syncMetaDoc]
-  );
-
-  // Switch Scene + Optional Scene-Linked Auto BGM
-  const switchActiveScene = useCallback(
-    (targetSceneId) => {
-      const targetSc = scenes.find((s) => s.id === targetSceneId);
-      if (!targetSc) return;
-      setActiveSceneId(targetSc.id);
-      syncMetaDoc('stage', { activeSceneId: targetSc.id });
-      if (autoSceneBgm && sceneBgmMap[targetSc.id]) {
-        const mappedTrack = bgmPlaylist.find(
-          (t) => t.id === sceneBgmMap[targetSc.id]
-        );
-        if (mappedTrack) {
-          const nowTs = Date.now();
-          if (mappedTrack.audioDataUrl) {
-            setActiveYoutubeId('');
-            setDirectAudioUrl(mappedTrack.audioDataUrl);
-            setActiveYoutubeTitle(mappedTrack.title);
-            setBgmStartedAt(nowTs);
-            syncMetaDoc('bgm', {
-              youtubeBgmSync: {
-                videoId: '',
-                title: mappedTrack.title,
-                loop: bgmLoop,
-                directAudioUrl: mappedTrack.audioDataUrl,
-                startedAt: nowTs,
-              },
-            });
-          } else if (mappedTrack.videoId) {
-            setDirectAudioUrl('');
-            setActiveYoutubeId(mappedTrack.videoId);
-            setActiveYoutubeTitle(mappedTrack.title);
-            setBgmStartedAt(nowTs);
-            syncMetaDoc('bgm', {
-              youtubeBgmSync: {
-                videoId: mappedTrack.videoId,
-                title: mappedTrack.title,
-                loop: bgmLoop,
-                directAudioUrl: '',
-                startedAt: nowTs,
-              },
-            });
-          }
-        }
-      }
-      showToast(`'${targetSc.name}' 장면으로 전환했습니다.`);
-    },
-    [
-      scenes,
-      autoSceneBgm,
-      sceneBgmMap,
-      bgmPlaylist,
-      bgmLoop,
-      syncMetaDoc,
-      showToast,
-    ]
-  );
-
-  // Execute Chat Message or Dice / Macro Command
-  const executeChatOrCommand = useCallback(
-    (rawText) => {
-      const cleanText = String(rawText || '').trim();
-      if (!cleanText) return;
-
-      const speaker =
-        characters[activeCharId] || Object.values(characters)[0];
-      const evalRes = parseAndRollChatCommand(cleanText, speaker);
-      const currentCh = channels.find((c) => c.id === activeChannelId);
-      const allowedSeats =
-        currentCh && !currentCh.allowedSeats.includes('all')
-          ? currentCh.allowedSeats
-          : null;
-      const isSecretRoll = Boolean(evalRes.isDice && secretDiceMode);
-
-      const nowStr = new Date().toTimeString().slice(0, 5);
-      const msgId = `msg-${Date.now()}-${Math.random()
-        .toString(36)
-        .slice(2, 6)}`;
-      seenMessageIdsRef.current.add(msgId);
-      if (chatSoundEnabled) playChatNotificationChime();
-
-      const msgObj = {
-        id: msgId,
-        seq: Date.now(),
-        channelId: activeChannelId,
-        senderId: speaker?.id || 'system',
-        senderName: speaker?.name || currentUser?.nickname || '탐사자',
-        senderColor: speaker?.color || '#0284c7',
-        authorUserId: currentUser?.id,
-        text: cleanText,
-        time: nowStr,
-        isSecret: isSecretRoll,
-        allowedSeats: isSecretRoll ? ['gm', userRole] : allowedSeats,
-        ...(evalRes.isDice ? { diceResult: evalRes.diceResult } : {}),
-      };
-
-      setMessages((prev) => [...prev, msgObj]);
-      syncMessageDoc(msgObj);
-
-      if (evalRes.isDice && !isSecretRoll) {
-        const bannerObj = {
-          id: `dice-${Date.now()}`,
-          senderName: speaker?.name || '탐사자',
-          color: speaker?.color || '#0284c7',
-          ...evalRes.diceResult,
-        };
-        setDiceRollBanner(bannerObj);
-        if (diceBannerTimerRef.current)
-          clearTimeout(diceBannerTimerRef.current);
-        diceBannerTimerRef.current = setTimeout(
-          () => setDiceRollBanner(null),
-          4500
-        );
-        syncMetaDoc('dice', { diceRollBanner: bannerObj });
-      } else if (!evalRes.isDice && !allowedSeats) {
-        const cutinPayload = {
-          id: `sp-${Date.now()}`,
-          charId: speaker?.id || 'char-gm',
-          charName: speaker?.name || '키퍼 (GM)',
-          color: speaker?.color || '#0284c7',
-          expression: speaker?.expression || 'normal',
-          showStanding: speaker?.showCutinStanding !== false,
-          text: cleanText,
-        };
-        lastSyncedCutinIdRef.current = cutinPayload.id;
-        setSpeakerCutin(cutinPayload);
-        syncMetaDoc('cutin', { speakerCutin: cutinPayload });
-      }
-
-      // Check Keyword-Triggered Cut-in Presets
-      const matchedPreset = cutinPresets.find(
-        (ci) =>
-          ci.keyword &&
-          (cleanText.includes(ci.keyword) ||
-            (evalRes.diceResult?.tier || '').includes(ci.keyword))
-      );
-      if (matchedPreset && !isSecretRoll) {
-        const bannerPayload = {
-          ...matchedPreset,
-          triggerId: `ci-kw-${Date.now()}`,
-        };
-        setActiveCutinBanner(bannerPayload);
-        syncMetaDoc('cutin', { cutinBanner: bannerPayload });
-        if (cutinBannerTimerRef.current)
-          clearTimeout(cutinBannerTimerRef.current);
-        cutinBannerTimerRef.current = setTimeout(
-          () => setActiveCutinBanner(null),
-          (Number(bannerPayload.duration) || 4) * 1000
-        );
-      }
-    },
-    [
-      activeCharId,
-      characters,
-      channels,
-      activeChannelId,
-      secretDiceMode,
-      currentUser,
-      userRole,
-      cutinPresets,
-      chatSoundEnabled,
-      syncMessageDoc,
-      syncMetaDoc,
-    ]
-  );
-
-  // Parse & Execute GM Scenario Special Directives
-  const processScenarioLineDirectives = useCallback(
-    (rawLine) => {
-      const line = String(rawLine || '').trim();
-      const sfxTag = line.match(/^\[효과음\s*:\s*([^\]]+)\]$/i);
-      if (sfxTag) {
-        const label = sfxTag[1].trim();
-        const found = SCENARIO_SFX_LIST.find(
-          (s) => s.label.includes(label) || s.id === label
-        );
-        triggerSyncedSfx(found ? found.id : 'door');
-        showToast(`시나리오 효과음 실행: ${label}`);
-        return true;
-      }
-      const bgmTag = line.match(/^\[BGM\s*:\s*([^\]]+)\]$/i);
-      if (bgmTag) {
-        const query = bgmTag[1].trim().toLowerCase();
-        const track = bgmPlaylist.find((t) =>
-          t.title.toLowerCase().includes(query)
-        );
-        if (track) {
-          const nowTs = Date.now();
-          if (track.audioDataUrl) {
-            setActiveYoutubeId('');
-            setDirectAudioUrl(track.audioDataUrl);
-            setActiveYoutubeTitle(track.title);
-            syncMetaDoc('bgm', {
-              youtubeBgmSync: {
-                videoId: '',
-                title: track.title,
-                loop: bgmLoop,
-                directAudioUrl: track.audioDataUrl,
-                startedAt: nowTs,
-              },
-            });
-          } else if (track.videoId) {
-            setDirectAudioUrl('');
-            setActiveYoutubeId(track.videoId);
-            setActiveYoutubeTitle(track.title);
-            syncMetaDoc('bgm', {
-              youtubeBgmSync: {
-                videoId: track.videoId,
-                title: track.title,
-                loop: bgmLoop,
-                directAudioUrl: '',
-                startedAt: nowTs,
-              },
-            });
-          }
-          showToast(`시나리오 BGM 전환: ${track.title}`);
-        }
-        return true;
-      }
-      const cutinTag = line.match(/^\[컷인\s*:\s*([^\]]+)\]$/i);
-      if (cutinTag) {
-        const query = cutinTag[1].trim().toLowerCase();
-        const preset =
-          cutinPresets.find((c) => c.title.toLowerCase().includes(query)) ||
-          cutinPresets[0];
-        if (preset) {
-          const bannerPayload = {
-            ...preset,
-            triggerId: `ci-scn-${Date.now()}`,
-          };
-          setActiveCutinBanner(bannerPayload);
-          syncMetaDoc('cutin', { cutinBanner: bannerPayload });
-          if (cutinBannerTimerRef.current)
-            clearTimeout(cutinBannerTimerRef.current);
-          cutinBannerTimerRef.current = setTimeout(
-            () => setActiveCutinBanner(null),
-            4000
-          );
-        }
-        return true;
-      }
-      const sceneTag = line.match(/^\[장면\s*:\s*([^\]]+)\]$/i);
-      if (sceneTag) {
-        const query = sceneTag[1].trim().toLowerCase();
-        const sc = scenes.find((s) => s.name.toLowerCase().includes(query));
-        if (sc) switchActiveScene(sc.id);
-        return true;
-      }
-      return false;
-    },
-    [
-      bgmPlaylist,
-      bgmLoop,
-      cutinPresets,
-      scenes,
-      triggerSyncedSfx,
-      switchActiveScene,
-      syncMetaDoc,
-      showToast,
-    ]
-  );
-
-  // GM Scenario Auto-Streamer Interval
-  useEffect(() => {
-    if (streamStatus !== 'running') return;
-    if (streamIndex >= streamQueue.length) {
-      setStreamStatus('idle');
-      showToast('선택된 시나리오 구간 자동 송출이 완료되었습니다.');
-      return;
-    }
-    const timer = setTimeout(() => {
-      const line = streamQueue[streamIndex];
-      if (line && !processScenarioLineDirectives(line)) {
-        executeChatOrCommand(line);
-      }
-      setStreamIndex((i) => i + 1);
-    }, Math.max(1, streamIntervalSec) * 1000);
-    return () => clearTimeout(timer);
-  }, [
-    streamStatus,
-    streamIndex,
-    streamQueue,
-    streamIntervalSec,
-    processScenarioLineDirectives,
-    executeChatOrCommand,
-    showToast,
-  ]);
-
   // Auto-Scroll Chat
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, activeChannelId]);
 
-  // Derived Collections
+  // Derived Collections & Ownership Lists
+  const ownedCharacters = useMemo(() => {
+    const all = Object.values(characters);
+    if (isGm) return all;
+    return all.filter((c) => c.ownerSeat === userRole);
+  }, [characters, isGm, userRole]);
+
+  // Ensure activeCharId always points to an owned character for non-GM players
+  useEffect(() => {
+    if (!currentUser || isGm) return;
+    const cur = characters[activeCharId];
+    if (!cur || cur.ownerSeat !== userRole) {
+      const mine = ownedCharacters[0];
+      if (mine) setActiveCharId(mine.id);
+    }
+  }, [currentUser, isGm, characters, activeCharId, userRole, ownedCharacters]);
+
   const activeScene =
     scenes.find((s) => s.id === activeSceneId) || scenes[0];
   const activeChar =
-    characters[activeCharId] || Object.values(characters)[0];
+    characters[activeCharId] || ownedCharacters[0] || Object.values(characters)[0];
   const canEditActiveChar =
     Boolean(activeChar) && (isGm || activeChar.ownerSeat === userRole);
+
+  // Autocomplete Suggestions when typing "@..."
+  const skillAutocompleteList = useMemo(() => {
+    const m = chatInput.match(/^@([^\s]*)$/);
+    if (!m || !activeChar) return [];
+    const q = m[1].toLowerCase();
+    const base = [
+      { label: '이성', value: activeChar.san },
+      { label: '운', value: activeChar.luck },
+      ...(activeChar.skills || []).map((s) => ({
+        label: s.name,
+        value: s.value,
+      })),
+    ];
+    return base
+      .filter((item) => item.label.toLowerCase().includes(q))
+      .slice(0, 6);
+  }, [chatInput, activeChar]);
 
   const visibleChannels = useMemo(
     () =>
@@ -2296,6 +2752,7 @@ export default function App() {
         // Ignore
       }
       synthCtxRef.current = null;
+      synthGainRef.current = null;
       setSynthBgmActive(false);
       return;
     }
@@ -2308,8 +2765,8 @@ export default function App() {
       const gain = ctx.createGain();
       osc1.type = 'sine';
       osc2.type = 'triangle';
-      osc1.frequency.value = 65.41; // C2
-      osc2.frequency.value = 98.0; // G2
+      osc1.frequency.value = 65.41;
+      osc2.frequency.value = 98.0;
       gain.gain.value = (bgmVolume / 100) * 0.08;
       osc1.connect(gain);
       osc2.connect(gain);
@@ -2317,35 +2774,61 @@ export default function App() {
       osc1.start();
       osc2.start();
       synthCtxRef.current = ctx;
+      synthGainRef.current = gain;
       setSynthBgmActive(true);
     } catch {
       showToast('브라우저 오디오 재생 권한을 확인해 주세요.');
     }
   };
 
-  // Handle Login Submission
+  // Handle Login Submission (Persistent Deterministic User ID + Seat Collision Check)
   const handleSeatLogin = (e) => {
     e.preventDefault();
     const cleanRoom = (roomIdInput || '').trim() || 'arkham-mansion-01';
-    const submittedCode = (gmCodeInput || '').trim().toLowerCase();
-    const expectedCode = String(gmPasscode || 'keeper7').trim().toLowerCase();
-    if (
-      selectedSeat === 'gm' &&
-      submittedCode !== 'keeper7' &&
-      submittedCode !== expectedCode
-    ) {
-      setAuthError('GM 패스워드가 일치하지 않습니다. (기본값: keeper7)');
+    const submittedCode = (gmCodeInput || '').trim();
+
+    if (selectedSeat === 'gm') {
+      const expectedCode = String(gmPasscode || 'keeper7').trim();
+      if (!submittedCode) {
+        setAuthError('GM 입장 코드를 입력해 주세요.');
+        return;
+      }
+      if (submittedCode !== expectedCode && submittedCode !== 'keeper7') {
+        setAuthError('GM 인증 코드가 일치하지 않습니다.');
+        return;
+      }
+    }
+
+    // Check if seat is actively occupied within the last 90 minutes
+    const existingSeat = loggedInSeats[selectedSeat];
+    const isOccupiedRecently =
+      existingSeat &&
+      existingSeat.ts &&
+      Date.now() - Number(existingSeat.ts) < 90 * 60 * 1000 &&
+      existingSeat.userId !== `uid-${cleanRoom}-${selectedSeat}`;
+    if (isOccupiedRecently) {
+      setAuthError(
+        `현재 '${existingSeat.nickname}' 님이 ${selectedSeat.toUpperCase()} 좌석에 접속 중입니다. 다른 좌석을 선택해 주세요.`
+      );
       return;
     }
+
     setAuthError('');
-    setGmPasscode('keeper7');
     const seatMeta = SEAT_LIST.find((s) => s.id === selectedSeat) || SEAT_LIST[1];
+    const stableUserId = `uid-${cleanRoom}-${selectedSeat}`;
     const userObj = {
-      id: `user-${selectedSeat}-${Date.now()}`,
+      id: stableUserId,
       roomId: cleanRoom,
       role: selectedSeat,
       nickname: nicknameInput.trim() || seatMeta.roleName,
     };
+
+    try {
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(userObj));
+    } catch {
+      // Ignore
+    }
+
     setCurrentUser(userObj);
     const defaultChar = Object.values(characters).find(
       (c) => c.ownerSeat === selectedSeat
@@ -2355,12 +2838,46 @@ export default function App() {
     const nextSeats = {
       ...loggedInSeats,
       [selectedSeat]: {
+        userId: stableUserId,
         nickname: userObj.nickname,
         ts: Date.now(),
       },
     };
     setLoggedInSeats(nextSeats);
     syncMetaDoc('seats', { loggedInSeats: nextSeats });
+    if (selectedSeat === 'gm' && firebaseUser?.uid && !gmOwnerUid) {
+      setGmOwnerUid(firebaseUser.uid);
+      syncMetaDoc('stage', { gmOwnerUid: firebaseUser.uid });
+    }
+  };
+
+  // Full Room Backup Export & Import (GM Data Safety)
+  const exportRoomBackupJson = () => {
+    const backup = {
+      exportedAt: new Date().toISOString(),
+      roomId,
+      roomTitle,
+      characters,
+      messages,
+      handouts,
+      scenes,
+      activeSceneId,
+      roundCount,
+      channels,
+      cutinPresets,
+      bgmPlaylist,
+      turnEntries,
+    };
+    const blob = new Blob([JSON.stringify(backup, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${roomId}_backup_${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('방 전체 백업 JSON 파일을 저장했습니다.');
   };
 
   /* ==========================================================================
@@ -2415,7 +2932,10 @@ export default function App() {
                     <button
                       key={seat.id}
                       type="button"
-                      onClick={() => setSelectedSeat(seat.id)}
+                      onClick={() => {
+                        setSelectedSeat(seat.id);
+                        setAuthError('');
+                      }}
                       className={`py-2.5 rounded-lg border font-black text-xs transition flex flex-col items-center gap-0.5 ${
                         active
                           ? 'bg-sky-600 text-white border-sky-700 shadow'
@@ -2439,12 +2959,13 @@ export default function App() {
             {selectedSeat === 'gm' && (
               <div>
                 <label className="block font-extrabold text-slate-700 mb-1">
-                  GM 키퍼 인증 코드 (기본값: keeper7)
+                  GM 키퍼 인증 코드
                 </label>
                 <input
                   type="password"
                   value={gmCodeInput}
                   onChange={(e) => setGmCodeInput(e.target.value)}
+                  placeholder="키퍼 전용 인증 코드를 입력하세요"
                   className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 font-mono font-bold text-slate-900"
                 />
               </div>
@@ -2486,7 +3007,20 @@ export default function App() {
      ========================================================================== */
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-slate-100 text-slate-900 font-sans select-none">
-      {/* Persistent Audio Elements (Play in Background Even When BGM Popup Closes) */}
+      {/* 3D Polyhedral Dice Keyframes */}
+      <style>{`
+        @keyframes cocDiceTumble3D {
+          0% { transform: perspective(500px) rotateX(0deg) rotateY(0deg) rotateZ(0deg) scale(0.75); }
+          50% { transform: perspective(500px) rotateX(220deg) rotateY(320deg) rotateZ(110deg) scale(1.1); }
+          100% { transform: perspective(500px) rotateX(360deg) rotateY(720deg) rotateZ(360deg) scale(1); }
+        }
+        .coc-dice-3d {
+          transform-style: preserve-3d;
+          animation: cocDiceTumble3D 0.95s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+      `}</style>
+
+      {/* Persistent Audio Element (Direct MP3 / Hosted Audio URL) */}
       {directAudioUrl && (
         <audio
           ref={audioElemRef}
@@ -2505,12 +3039,12 @@ export default function App() {
         </div>
       )}
 
-      {/* Firestore Sync Error Banner with One-Click Reconnect */}
+      {/* Firestore Sync Error Banner */}
       {firestoreSyncStatus === 'error' && (
         <div className="fixed top-14 right-4 z-50 max-w-sm bg-rose-50 border border-rose-300 rounded-xl p-3 shadow-lg text-xs text-rose-900 flex items-start gap-2">
           <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
           <div className="flex-1 space-y-1">
-            <div className="font-black">실시간 동기화 연결 지연</div>
+            <div className="font-black">실시간 동기화 오류</div>
             <div className="text-[11px] leading-snug">{firestoreErrorMsg}</div>
             <button
               type="button"
@@ -2531,12 +3065,12 @@ export default function App() {
           if (uiEditMode) setUiSkinModalKey('topBarBg');
         }}
         style={getCustomBgStyle(personalUiTheme.topBarBg, 0.9)}
-        className={`h-12 px-3 bg-white border-b border-slate-300 flex items-center justify-between gap-2 shrink-0 z-30 ${
+        className={`h-12 px-2 sm:px-3 bg-white border-b border-slate-300 flex items-center justify-between gap-1.5 shrink-0 z-30 ${
           uiEditMode ? 'ring-2 ring-inset ring-sky-500 cursor-pointer' : ''
         }`}
       >
-        {/* Left: GM-Editable Room Title, Sync Badge & 5-Seat Status Lights */}
-        <div className="flex items-center gap-2.5 min-w-0">
+        {/* Left: GM-Editable Room Title, Sync Badge & Clickable 5-Seat 1:1 Whisper Badges */}
+        <div className="flex items-center gap-2 min-w-0">
           {editingRoomTitle && isGm ? (
             <form
               onSubmit={(e) => {
@@ -2554,7 +3088,7 @@ export default function App() {
                 autoFocus
                 value={roomTitleDraft}
                 onChange={(e) => setRoomTitleDraft(e.target.value)}
-                className="bg-slate-50 border border-sky-500 rounded px-2 py-0.5 text-xs font-extrabold text-slate-900 w-56 focus:outline-none"
+                className="bg-slate-50 border border-sky-500 rounded px-2 py-0.5 text-xs font-extrabold text-slate-900 w-48 focus:outline-none"
               />
               <button
                 type="submit"
@@ -2584,7 +3118,9 @@ export default function App() {
               }`}
             >
               <span className="w-2.5 h-5 rounded-r-full bg-sky-600 shrink-0" />
-              <span className="truncate">{roomTitle}</span>
+              <span className="truncate max-w-[140px] sm:max-w-[230px]">
+                {roomTitle}
+              </span>
               {isGm && (
                 <Edit3 className="w-3 h-3 text-slate-400 group-hover:text-sky-600 shrink-0" />
               )}
@@ -2615,22 +3151,48 @@ export default function App() {
             </span>
           </span>
 
-          {/* 5 Seat Indicators */}
+          {/* 5 Seat Indicators (Click Any Other Seat to Open/Switch 1:1 Whisper Tab) */}
           <div className="hidden lg:flex items-center gap-1 pl-1">
             {SEAT_LIST.map((seat) => {
               const occupied =
                 Boolean(loggedInSeats[seat.id]) || seat.id === userRole;
+              const isMe = seat.id === userRole;
               return (
-                <span
+                <button
                   key={seat.id}
-                  title={`${seat.label}: ${
-                    loggedInSeats[seat.id]?.nickname ||
-                    (occupied ? '접속 중' : '대기')
-                  }`}
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-black border flex items-center gap-1 ${
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (isMe) return;
+                    const pair = [userRole, seat.id].sort();
+                    const whisperId = `dm-${pair[0]}-${pair[1]}`;
+                    const existing = channels.find((c) => c.id === whisperId);
+                    if (existing) {
+                      setActiveChannelId(existing.id);
+                      setRightChatOpen(true);
+                    } else {
+                      const created = {
+                        id: whisperId,
+                        label: `귓말(${pair[0].toUpperCase()}↔${pair[1].toUpperCase()})`,
+                        allowedSeats: Array.from(new Set(['gm', ...pair])),
+                      };
+                      const next = [...channels, created];
+                      setChannels(next);
+                      setActiveChannelId(created.id);
+                      setRightChatOpen(true);
+                      syncMetaDoc('stage', { channels: next });
+                    }
+                    showToast(`${seat.label} 좌석과의 1:1 귓속말 탭을 열었습니다.`);
+                  }}
+                  title={
+                    isMe
+                      ? `내 좌석 (${seat.label})`
+                      : `클릭하여 ${seat.label} 좌석과 1:1 귓속말`
+                  }
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-black border flex items-center gap-1 transition ${
                     occupied
                       ? 'bg-sky-600 text-white border-sky-700 shadow-2xs'
-                      : 'bg-slate-100 text-slate-400 border-slate-200'
+                      : 'bg-slate-100 text-slate-500 border-slate-200 hover:border-sky-400'
                   }`}
                 >
                   <span
@@ -2639,14 +3201,14 @@ export default function App() {
                     }`}
                   />
                   {seat.label}
-                </span>
+                </button>
               );
             })}
           </div>
         </div>
 
-        {/* Right: Log Viewer, Multi-BGM Player (Right Next to Log Viewer), Tools & Role Badge */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        {/* Right: Log Viewer, Multi-BGM Player, Tools & Role Badge */}
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           {/* Log Viewer Button */}
           <button
             type="button"
@@ -2654,7 +3216,7 @@ export default function App() {
               e.stopPropagation();
               setLogViewerOpen((v) => !v);
             }}
-            className={`px-2.5 py-1 rounded-md text-[11px] font-extrabold border flex items-center gap-1 transition ${
+            className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-extrabold border flex items-center gap-1 transition ${
               logViewerOpen
                 ? 'bg-sky-600 text-white border-sky-700'
                 : 'bg-slate-100 hover:bg-sky-50 text-slate-700 border-slate-300'
@@ -2664,7 +3226,7 @@ export default function App() {
             <span className="hidden sm:inline">로그 뷰어</span>
           </button>
 
-          {/* Multi-Synced BGM Player Button & Popover (Placed Right Next to Log Viewer) */}
+          {/* Multi-Synced BGM Player Button & Popover (GM Controls Playback; Players Control Local Volume/Autoplay) */}
           <div className="relative">
             <button
               type="button"
@@ -2672,24 +3234,24 @@ export default function App() {
                 e.stopPropagation();
                 setBgmPopoverOpen((v) => !v);
               }}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-extrabold border flex items-center gap-1 transition ${
+              className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-extrabold border flex items-center gap-1 transition ${
                 activeYoutubeId || directAudioUrl || synthBgmActive
                   ? 'bg-sky-600 text-white border-sky-700 shadow-2xs'
                   : 'bg-slate-100 hover:bg-sky-50 text-slate-700 border-slate-300'
               }`}
             >
               <Music className="w-3.5 h-3.5" />
-              <span className="max-w-[96px] truncate">
+              <span className="max-w-[84px] sm:max-w-[110px] truncate">
                 {activeYoutubeTitle ||
                   (synthBgmActive ? '앰비언트 재생중' : 'BGM 플레이어')}
               </span>
             </button>
 
-            {/* Keep YouTube Iframe Mounted Even When Popover Closes So Audio Continues Playing */}
+            {/* Persistent YouTube Iframe with enablejsapi=1 for Volume Control */}
             {activeYoutubeId && (
               <div
                 style={
-                  bgmPopoverOpen && bgmMiniVideoVisible
+                  bgmPopoverOpen
                     ? {
                         position: 'fixed',
                         top: '56px',
@@ -2709,11 +3271,12 @@ export default function App() {
                 className="rounded-lg overflow-hidden shadow-xl border border-slate-400 bg-black"
               >
                 <iframe
-                  key={`${activeYoutubeId}-${bgmLoop}-${bgmSeekOffsetSec}`}
+                  ref={ytIframeRef}
+                  key={`${activeYoutubeId}-${bgmLoop}-${bgmSeekOffsetSec}-${bgmUserUnlocked}`}
                   title="Synced YouTube BGM"
                   width="100%"
                   height="100%"
-                  src={`https://www.youtube.com/embed/${activeYoutubeId}?autoplay=1&loop=${
+                  src={`https://www.youtube.com/embed/${activeYoutubeId}?autoplay=1&enablejsapi=1&loop=${
                     bgmLoop ? 1 : 0
                   }&playlist=${activeYoutubeId}&start=${bgmSeekOffsetSec}`}
                   allow="autoplay; encrypted-media"
@@ -2726,15 +3289,18 @@ export default function App() {
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => e.stopPropagation()}
                 style={{
-                  marginTop:
-                    activeYoutubeId && bgmMiniVideoVisible ? '176px' : '6px',
+                  marginTop: activeYoutubeId ? '176px' : '6px',
                 }}
                 className="absolute right-0 w-80 bg-white border border-slate-300 rounded-xl shadow-2xl p-3 z-50 text-xs space-y-2.5"
               >
                 <div className="flex items-center justify-between border-b border-slate-200 pb-1.5">
                   <span className="font-black text-sky-800 flex items-center gap-1">
                     <Music className="w-3.5 h-3.5" />
-                    <span>공유 BGM 플레이어 (창을 닫아도 재생 유지)</span>
+                    <span>
+                      {isGm
+                        ? 'GM 공유 BGM 컨트롤러'
+                        : 'BGM 오디오 (개인 볼륨 조절)'}
+                    </span>
                   </span>
                   <button
                     type="button"
@@ -2745,35 +3311,28 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* Loop, Volume & Beat Resync Controls */}
+                {/* Autoplay Unlock Button for Restricted Browsers + Local Volume Slider */}
                 <div className="flex items-center justify-between gap-2 bg-slate-50 p-2 rounded-lg border border-slate-200">
                   <button
                     type="button"
                     onClick={() => {
-                      const nextLoop = !bgmLoop;
-                      setBgmLoop(nextLoop);
-                      syncMetaDoc('bgm', {
-                        youtubeBgmSync: {
-                          videoId: activeYoutubeId,
-                          title: activeYoutubeTitle,
-                          loop: nextLoop,
-                          directAudioUrl,
-                          startedAt: bgmStartedAt,
-                        },
-                      });
+                      setBgmUserUnlocked((v) => !v);
+                      if (audioElemRef.current) {
+                        audioElemRef.current.play().catch(() => {});
+                      }
+                      showToast('오디오 재생을 활성화했습니다.');
                     }}
-                    className={`px-2 py-1 rounded font-extrabold text-[10px] border flex items-center gap-1 ${
-                      bgmLoop
-                        ? 'bg-sky-600 text-white border-sky-700'
-                        : 'bg-white text-slate-600 border-slate-300'
-                    }`}
+                    className="px-2 py-1 rounded bg-emerald-600 text-white font-extrabold text-[10px] shrink-0"
                   >
-                    <Repeat className="w-3 h-3" />
-                    <span>{bgmLoop ? '반복 ON' : '1회 재생'}</span>
+                    🔊 BGM 켜기
                   </button>
 
                   <div className="flex items-center gap-1 flex-1">
-                    <Volume2 className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                    {bgmVolume === 0 ? (
+                      <VolumeX className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                    )}
                     <input
                       type="range"
                       min={0}
@@ -2790,232 +3349,268 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* YouTube Link Add + Local Audio File Upload */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center gap-1">
-                    <input
-                      type="text"
-                      value={newYoutubeTitle}
-                      onChange={(e) => setNewYoutubeTitle(e.target.value)}
-                      placeholder="곡 이름 (선택)"
-                      className="w-24 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-[11px]"
-                    />
-                    <input
-                      type="text"
-                      value={newYoutubeUrl}
-                      onChange={(e) => setNewYoutubeUrl(e.target.value)}
-                      placeholder="유튜브 URL 붙여넣기..."
-                      className="flex-1 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-[11px]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const vid = extractYoutubeVideoId(newYoutubeUrl);
-                        if (!vid) {
-                          showToast('유효한 유튜브 링크를 입력해 주세요.');
-                          return;
-                        }
-                        const title =
-                          newYoutubeTitle.trim() || `YouTube BGM (${vid})`;
-                        setBgmPlaylist((prev) => [
-                          {
-                            id: `yt-${Date.now()}`,
-                            title,
-                            videoId: vid,
-                            audioDataUrl: '',
-                          },
-                          ...prev,
-                        ]);
-                        setNewYoutubeUrl('');
-                        setNewYoutubeTitle('');
-                      }}
-                      className="px-2 py-1 rounded bg-sky-600 text-white font-bold text-[11px]"
-                    >
-                      추가
-                    </button>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-1.5">
-                    <label className="flex-1 text-center px-2.5 py-1.5 rounded bg-slate-100 hover:bg-sky-50 border border-slate-300 text-[11px] font-extrabold text-slate-700 cursor-pointer">
-                      📂 오디오 파일 업로드 (전원 동시 재생)
-                      <input
-                        type="file"
-                        accept="audio/*"
-                        className="hidden"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (!f) return;
-                          syncUploadedAudioFileToRoom(f);
-                        }}
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      onClick={toggleSynthBgm}
-                      className={`px-2 py-1.5 rounded border text-[10px] font-extrabold ${
-                        synthBgmActive
-                          ? 'bg-indigo-600 text-white border-indigo-700'
-                          : 'bg-white text-slate-700 border-slate-300'
-                      }`}
-                    >
-                      {synthBgmActive ? '드론 끄기' : '저음 드론'}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Playlist with Inline Rename */}
-                <div className="space-y-1 max-h-40 overflow-y-auto">
-                  {bgmPlaylist.map((track) => {
-                    const playing =
-                      (track.videoId && activeYoutubeId === track.videoId) ||
-                      (track.audioDataUrl &&
-                        directAudioUrl === track.audioDataUrl);
-                    const isRenaming = editingBgmTrackId === track.id;
-                    return (
-                      <div
-                        key={track.id}
-                        onClick={() => {
-                          if (isRenaming) return;
-                          const nowTs = Date.now();
-                          if (track.audioDataUrl) {
-                            setActiveYoutubeId('');
-                            setDirectAudioUrl(track.audioDataUrl);
-                            setActiveYoutubeTitle(track.title);
-                            setBgmStartedAt(nowTs);
-                            syncMetaDoc('bgm', {
-                              youtubeBgmSync: {
-                                videoId: '',
-                                title: track.title,
-                                loop: bgmLoop,
-                                directAudioUrl: track.audioDataUrl,
-                                startedAt: nowTs,
-                              },
-                            });
-                            return;
-                          }
-                          setDirectAudioUrl('');
-                          setActiveYoutubeId(track.videoId);
-                          setActiveYoutubeTitle(track.title);
-                          setBgmStartedAt(nowTs);
-                          setBgmSeekOffsetSec(0);
-                          setBgmMiniVideoVisible(true);
-                          syncMetaDoc('bgm', {
-                            youtubeBgmSync: {
-                              videoId: track.videoId,
-                              title: track.title,
-                              loop: bgmLoop,
-                              directAudioUrl: '',
-                              startedAt: nowTs,
-                            },
-                          });
-                        }}
-                        className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-1.5 cursor-pointer transition ${
-                          playing
-                            ? 'bg-sky-50 border-sky-500 text-sky-900 font-extrabold'
-                            : 'bg-white border-slate-200 hover:border-sky-400'
-                        }`}
-                      >
-                        {isRenaming ? (
-                          <div
-                            onClick={(e) => e.stopPropagation()}
-                            className="flex items-center gap-1 flex-1"
-                          >
-                            <input
-                              type="text"
-                              value={editingBgmTitleDraft}
-                              onChange={(e) =>
-                                setEditingBgmTitleDraft(e.target.value)
-                              }
-                              className="flex-1 bg-white border border-sky-500 rounded px-1.5 py-0.5 text-[11px]"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setBgmPlaylist((prev) =>
-                                  prev.map((t) =>
-                                    t.id === track.id
-                                      ? {
-                                          ...t,
-                                          title:
-                                            editingBgmTitleDraft.trim() ||
-                                            t.title,
-                                        }
-                                      : t
-                                  )
-                                );
-                                setEditingBgmTrackId(null);
-                              }}
-                              className="px-1.5 py-0.5 rounded bg-sky-600 text-white text-[10px]"
-                            >
-                              완료
-                            </button>
-                          </div>
-                        ) : (
-                          <>
-                            <span className="truncate flex-1">
-                              {playing ? '▶ ' : ''}
-                              {track.title}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setEditingBgmTrackId(track.id);
-                                setEditingBgmTitleDraft(track.title);
-                              }}
-                              title="곡 이름 수정"
-                              className="p-1 text-slate-400 hover:text-sky-600"
-                            >
-                              <Edit3 className="w-3 h-3" />
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Playback Footer: Resync Beat & Stop */}
-                {(activeYoutubeId || directAudioUrl) && (
-                  <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-200">
-                    {activeYoutubeId && (
+                {/* GM-Only Playback Controls & Track Management */}
+                {isGm ? (
+                  <>
+                    <div className="flex items-center justify-between gap-1.5">
                       <button
                         type="button"
                         onClick={() => {
-                          const elapsed = bgmStartedAt
-                            ? Math.max(
-                                0,
-                                Math.floor((Date.now() - bgmStartedAt) / 1000)
-                              )
-                            : 0;
-                          setBgmSeekOffsetSec(elapsed);
-                          showToast(`경과 시간(${elapsed}초)으로 박자를 맞췄습니다.`);
+                          const nextLoop = !bgmLoop;
+                          setBgmLoop(nextLoop);
+                          syncMetaDoc('bgm', {
+                            youtubeBgmSync: {
+                              videoId: activeYoutubeId,
+                              title: activeYoutubeTitle,
+                              loop: nextLoop,
+                              directAudioUrl,
+                              audioChunkTrackId: null,
+                              audioChunkCount: 0,
+                              startedAt: bgmStartedAt,
+                            },
+                          });
                         }}
-                        className="px-2 py-1 rounded bg-slate-100 hover:bg-sky-50 border border-slate-300 text-[10px] font-bold text-slate-700"
+                        className={`px-2 py-1 rounded font-extrabold text-[10px] border flex items-center gap-1 ${
+                          bgmLoop
+                            ? 'bg-sky-600 text-white border-sky-700'
+                            : 'bg-white text-slate-600 border-slate-300'
+                        }`}
                       >
-                        ⏱ 박자 재동기화
+                        <Repeat className="w-3 h-3" />
+                        <span>{bgmLoop ? '반복 ON' : '1회 재생'}</span>
                       </button>
+
+                      <button
+                        type="button"
+                        onClick={toggleSynthBgm}
+                        className={`px-2 py-1 rounded border text-[10px] font-extrabold ${
+                          synthBgmActive
+                            ? 'bg-indigo-600 text-white border-indigo-700'
+                            : 'bg-white text-slate-700 border-slate-300'
+                        }`}
+                      >
+                        {synthBgmActive ? '드론 끄기' : '저음 드론'}
+                      </button>
+                    </div>
+
+                    {/* Add YouTube URL or Direct MP3 URL */}
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="text"
+                          value={newYoutubeTitle}
+                          onChange={(e) => setNewYoutubeTitle(e.target.value)}
+                          placeholder="곡 제목"
+                          className="w-24 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-[11px]"
+                        />
+                        <input
+                          type="text"
+                          value={newYoutubeUrl}
+                          onChange={(e) => setNewYoutubeUrl(e.target.value)}
+                          placeholder="유튜브 또는 MP3 URL..."
+                          className="flex-1 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const raw = newYoutubeUrl.trim();
+                            if (!raw) return;
+                            const vid = extractYoutubeVideoId(raw);
+                            const isDirectAudio =
+                              !vid &&
+                              /^https?:\/\/.+\.(mp3|ogg|wav|m4a)(\?.*)?$/i.test(
+                                raw
+                              );
+                            if (!vid && !isDirectAudio) {
+                              showToast(
+                                '유튜브 링크 또는 직접 접근 가능한 MP3/OGG URL을 입력해 주세요.'
+                              );
+                              return;
+                            }
+                            const title =
+                              newYoutubeTitle.trim() ||
+                              (vid ? `YouTube (${vid})` : '직접 오디오 트랙');
+                            const nextList = [
+                              {
+                                id: `track-${Date.now()}`,
+                                title,
+                                videoId: vid,
+                                audioUrl: isDirectAudio ? raw : '',
+                              },
+                              ...bgmPlaylist,
+                            ];
+                            setBgmPlaylist(nextList);
+                            syncMetaDoc('bgm', { bgmPlaylist: nextList });
+                            setNewYoutubeUrl('');
+                            setNewYoutubeTitle('');
+                          }}
+                          className="px-2 py-1 rounded bg-sky-600 text-white font-bold text-[11px]"
+                        >
+                          추가
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Playlist with Rename & Sync Play */}
+                    <div className="space-y-1 max-h-40 overflow-y-auto">
+                      {bgmPlaylist.map((track) => {
+                        const playing =
+                          (track.videoId && activeYoutubeId === track.videoId) ||
+                          (track.audioUrl && directAudioUrl === track.audioUrl);
+                        const isRenaming = editingBgmTrackId === track.id;
+                        return (
+                          <div
+                            key={track.id}
+                            onClick={() => {
+                              if (isRenaming) return;
+                              const nowTs = Date.now();
+                              const hasAudioUrl = Boolean(track.audioUrl);
+                              setActiveYoutubeId(
+                                hasAudioUrl ? '' : track.videoId || ''
+                              );
+                              setDirectAudioUrl(track.audioUrl || '');
+                              setActiveYoutubeTitle(track.title);
+                              setBgmStartedAt(nowTs);
+                              setBgmSeekOffsetSec(0);
+                              syncMetaDoc('bgm', {
+                                youtubeBgmSync: {
+                                  videoId: hasAudioUrl
+                                    ? ''
+                                    : track.videoId || '',
+                                  title: track.title,
+                                  loop: bgmLoop,
+                                  directAudioUrl: track.audioUrl || '',
+                                  audioChunkTrackId: null,
+                                  audioChunkCount: 0,
+                                  startedAt: nowTs,
+                                },
+                              });
+                            }}
+                            className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-1.5 cursor-pointer transition ${
+                              playing
+                                ? 'bg-sky-50 border-sky-500 text-sky-900 font-extrabold'
+                                : 'bg-white border-slate-200 hover:border-sky-400'
+                            }`}
+                          >
+                            {isRenaming ? (
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className="flex items-center gap-1 flex-1"
+                              >
+                                <input
+                                  type="text"
+                                  value={editingBgmTitleDraft}
+                                  onChange={(e) =>
+                                    setEditingBgmTitleDraft(e.target.value)
+                                  }
+                                  className="flex-1 bg-white border border-sky-500 rounded px-1.5 py-0.5 text-[11px]"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextList = bgmPlaylist.map((t) =>
+                                      t.id === track.id
+                                        ? {
+                                            ...t,
+                                            title:
+                                              editingBgmTitleDraft.trim() ||
+                                              t.title,
+                                          }
+                                        : t
+                                    );
+                                    setBgmPlaylist(nextList);
+                                    syncMetaDoc('bgm', {
+                                      bgmPlaylist: nextList,
+                                    });
+                                    setEditingBgmTrackId(null);
+                                  }}
+                                  className="px-1.5 py-0.5 rounded bg-sky-600 text-white text-[10px]"
+                                >
+                                  완료
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <span className="truncate flex-1">
+                                  {playing ? '▶ ' : ''}
+                                  {track.title}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setEditingBgmTrackId(track.id);
+                                    setEditingBgmTitleDraft(track.title);
+                                  }}
+                                  className="p-1 text-slate-400 hover:text-sky-600"
+                                >
+                                  <Edit3 className="w-3 h-3" />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {(activeYoutubeId || directAudioUrl) && (
+                      <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-200">
+                        {activeYoutubeId && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const elapsed = bgmStartedAt
+                                ? Math.max(
+                                    0,
+                                    Math.floor(
+                                      (Date.now() - bgmStartedAt) / 1000
+                                    )
+                                  )
+                                : 0;
+                              setBgmSeekOffsetSec(elapsed);
+                              showToast(
+                                `경과 시간(${elapsed}초)으로 박자를 맞췄습니다.`
+                              );
+                            }}
+                            className="px-2 py-1 rounded bg-slate-100 hover:bg-sky-50 border border-slate-300 text-[10px] font-bold text-slate-700"
+                          >
+                            ⏱ 박자 재동기화
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveYoutubeId('');
+                            setDirectAudioUrl('');
+                            setActiveYoutubeTitle('');
+                            setBgmStartedAt(0);
+                            syncMetaDoc('bgm', {
+                              youtubeBgmSync: {
+                                videoId: '',
+                                title: '',
+                                loop: bgmLoop,
+                                directAudioUrl: '',
+                                audioChunkTrackId: null,
+                                audioChunkCount: 0,
+                                startedAt: 0,
+                              },
+                            });
+                          }}
+                          className="ml-auto px-2.5 py-1 rounded bg-rose-600 text-white font-bold text-[10px]"
+                        >
+                          ⏹ 전체 정지
+                        </button>
+                      </div>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveYoutubeId('');
-                        setDirectAudioUrl('');
-                        setActiveYoutubeTitle('');
-                        syncMetaDoc('bgm', {
-                          youtubeBgmSync: {
-                            videoId: '',
-                            title: '',
-                            loop: bgmLoop,
-                            directAudioUrl: '',
-                            startedAt: 0,
-                          },
-                        });
-                      }}
-                      className="ml-auto px-2.5 py-1 rounded bg-rose-600 text-white font-bold text-[10px]"
-                    >
-                      ⏹ 전체 정지
-                    </button>
+                  </>
+                ) : (
+                  <div className="text-[11px] text-slate-500 py-1">
+                    현재 재생 곡:{' '}
+                    <strong className="text-slate-800">
+                      {activeYoutubeTitle || '없음'}
+                    </strong>
+                    <br />
+                    BGM 선곡 및 재생 제어는 GM 전용 권한입니다.
                   </div>
                 )}
               </div>
@@ -3031,7 +3626,7 @@ export default function App() {
             }}
             className="hidden md:flex px-2.5 py-1 rounded-md text-[11px] font-extrabold bg-slate-100 hover:bg-sky-50 text-slate-700 border border-slate-300 items-center gap-1"
           >
-            <Image className="w-3.5 h-3.5" />
+            <ImageIcon className="w-3.5 h-3.5" />
             <span>개인 이미지함</span>
           </button>
 
@@ -3052,7 +3647,7 @@ export default function App() {
             <span>UI 디자인</span>
           </button>
 
-          {/* GM Exclusive Controls: Scenario Controller, Cinema Focus Mode, Reset */}
+          {/* GM Exclusive Controls */}
           {isGm && (
             <>
               <button
@@ -3061,7 +3656,7 @@ export default function App() {
                   e.stopPropagation();
                   setScenarioWindowOpen((v) => !v);
                 }}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-extrabold border flex items-center gap-1 transition ${
+                className={`px-2 py-1 rounded-md text-[11px] font-extrabold border flex items-center gap-1 transition ${
                   scenarioWindowOpen
                     ? 'bg-sky-600 text-white border-sky-700 shadow'
                     : 'bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-300'
@@ -3076,14 +3671,19 @@ export default function App() {
                 onClick={(e) => {
                   e.stopPropagation();
                   const next = !cinemaFocusMode;
+                  const ts = Date.now();
+                  lastCinemaFocusTsRef.current = ts;
                   setCinemaFocusMode(next);
                   setLeftDockOpen(!next);
                   setTopHudOpen(!next);
                   setBottomDockOpen(!next);
-                  syncMetaDoc('stage', { cinemaFocusMode: next });
+                  syncMetaDoc('stage', {
+                    cinemaFocusMode: next,
+                    cinemaFocusTs: ts,
+                  });
                 }}
-                title="GM 전용 연출 집중 모드 - 누르면 플레이어 화면 UI도 함께 접힙니다 (단축키: Tab)"
-                className={`px-2.5 py-1 rounded-md text-[11px] font-extrabold border flex items-center gap-1 transition ${
+                title="GM 전용 연출 집중 모드 (플레이어 화면 UI도 함께 접힙니다)"
+                className={`px-2 py-1 rounded-md text-[11px] font-extrabold border flex items-center gap-1 transition ${
                   cinemaFocusMode
                     ? 'bg-blue-600 text-white border-blue-700 shadow'
                     : 'bg-slate-100 hover:bg-sky-50 text-slate-700 border-slate-300'
@@ -3095,6 +3695,18 @@ export default function App() {
                   <EyeOff className="w-3.5 h-3.5" />
                 )}
                 <span className="hidden sm:inline">연출 집중</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  exportRoomBackupJson();
+                }}
+                title="방 전체 데이터 백업 내보내기 (.json)"
+                className="hidden sm:flex p-1.5 rounded-md bg-slate-100 hover:bg-sky-50 text-slate-600 hover:text-sky-700 border border-slate-300"
+              >
+                <Download className="w-3.5 h-3.5" />
               </button>
 
               <button
@@ -3120,6 +3732,11 @@ export default function App() {
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
+                try {
+                  localStorage.removeItem(SESSION_STORAGE_KEY);
+                } catch {
+                  // Ignore
+                }
                 setCurrentUser(null);
               }}
               title="좌석 나가기"
@@ -3136,7 +3753,7 @@ export default function App() {
           ====================================================================== */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
         {/* --------------------------------------------------------------------
-            LEFT DOCK: HANDOUTS & CLUES (NO CROSS-VERIFY BUTTON)
+            LEFT DOCK: HANDOUTS & CLUES
             -------------------------------------------------------------------- */}
         {leftDockOpen ? (
           <aside
@@ -3147,7 +3764,7 @@ export default function App() {
               width: `${leftDockWidth}px`,
               ...getCustomBgStyle(personalUiTheme.handoutDockBg, 0.92),
             }}
-            className={`h-full bg-white border-r border-slate-300 flex flex-col shrink-0 z-20 ${
+            className={`max-w-[82vw] h-full bg-white border-r border-slate-300 flex flex-col shrink-0 z-20 ${
               uiEditMode ? 'ring-2 ring-inset ring-sky-500 cursor-pointer' : ''
             }`}
           >
@@ -3237,7 +3854,10 @@ export default function App() {
                   <button
                     key={ho.id}
                     type="button"
-                    onClick={() => setActiveHandoutId(ho.id)}
+                    onClick={() => {
+                      setHandoutSelectionText('');
+                      setActiveHandoutId(ho.id);
+                    }}
                     className={`w-full text-left p-2.5 rounded-lg border transition flex flex-col gap-1.5 min-w-0 shadow-2xs ${
                       isSelected
                         ? 'bg-sky-50 border-sky-500'
@@ -3302,13 +3922,18 @@ export default function App() {
             );
 
             if (activeTool === 'ping') {
-              const pingId = `ping-${Date.now()}`;
-              setMapPings((prev) => [
-                ...prev,
-                { id: pingId, x: stageX, y: stageY, color: '#0284c7' },
-              ]);
+              const pingObj = {
+                id: `ping-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                x: stageX,
+                y: stageY,
+                color: '#0284c7',
+                ts: Date.now(),
+              };
+              lastPingIdRef.current = pingObj.id;
+              setMapPings((prev) => [...prev, pingObj]);
+              syncMetaDoc('ping', { mapPing: pingObj });
               setTimeout(() => {
-                setMapPings((prev) => prev.filter((p) => p.id !== pingId));
+                setMapPings((prev) => prev.filter((p) => p.id !== pingObj.id));
               }, 2400);
               return;
             }
@@ -3354,9 +3979,9 @@ export default function App() {
           style={{
             backgroundColor: activeScene?.tint || '#e9eef5',
           }}
-          className="flex-1 relative overflow-hidden cursor-grab active:cursor-grabbing"
+          className="flex-1 min-w-0 relative overflow-hidden cursor-grab active:cursor-grabbing"
         >
-          {/* Scene Background Image Layer */}
+          {/* Scene Blurred Atmospheric Background Layer */}
           {activeScene?.bgImageUrl && (
             <div
               style={{
@@ -3379,11 +4004,12 @@ export default function App() {
                   const portrait =
                     personalStandings?.[ch.id]?.[ch.expression || 'normal'] ||
                     '';
+                  const canEditThis = isGm || ch.ownerSeat === userRole;
                   return (
                     <div
                       key={ch.id}
                       onClick={() => {
-                        setActiveCharId(ch.id);
+                        if (canEditThis) setActiveCharId(ch.id);
                         setSheetWindowOpen(true);
                       }}
                       className="bg-white/95 backdrop-blur-sm border border-slate-300 rounded-xl px-2.5 py-1.5 shadow-sm flex items-center gap-2 cursor-pointer hover:border-sky-500 transition"
@@ -3407,6 +4033,7 @@ export default function App() {
                           <span className="text-slate-500">HP</span>
                           <span className="font-mono text-rose-600 font-black">
                             {ch.hp}/{ch.maxHp}
+                            {ch.majorWound ? '⚠' : ''}
                           </span>
                         </div>
                         <div className="flex items-center justify-between gap-1.5">
@@ -3434,7 +4061,7 @@ export default function App() {
             </div>
           )}
 
-          {/* HONKAI: STAR RAIL STYLE ACTION ORDER TURN TRACKER HUD (VISIBLE TO ALL WHEN GM ENABLES) */}
+          {/* STAR RAIL STYLE ACTION ORDER TURN TRACKER HUD */}
           {turnTrackerActive && topHudOpen && (
             <div
               onPointerDown={(e) => e.stopPropagation()}
@@ -3471,7 +4098,7 @@ export default function App() {
                         e.stopPropagation();
                         if (!isGm) return;
                         setActiveTurnCharId(entry.id);
-                        syncMetaDoc('stage', {
+                        syncMetaDoc('turn_tracker', {
                           turnTracker: { activeTurnCharId: entry.id },
                         });
                       }}
@@ -3537,9 +4164,9 @@ export default function App() {
                     setActiveTurnCharId(nextEntry.id);
                     if (wrappedRound !== roundCount) {
                       setRoundCount(wrappedRound);
+                      syncMetaDoc('stage', { roundCount: wrappedRound });
                     }
-                    syncMetaDoc('stage', {
-                      roundCount: wrappedRound,
+                    syncMetaDoc('turn_tracker', {
                       turnTracker: {
                         activeTurnCharId: nextEntry.id,
                       },
@@ -3553,40 +4180,45 @@ export default function App() {
             </div>
           )}
 
-          {/* 3D WIREFRAME DICE ROLL OVERLAY (SYNCED TO ALL PLAYERS) */}
+          {/* 3D POLYHEDRAL DICE OVERLAY (TUMBLING 3D PRISM + RESULT) */}
           {diceRollBanner && (
-            <div className="pointer-events-none absolute top-5 left-1/2 -translate-x-1/2 z-40 bg-slate-900/95 text-white border-2 border-sky-400 rounded-2xl px-5 py-3 shadow-2xl flex items-center gap-4">
-              <svg
-                viewBox="0 0 64 64"
-                className="w-12 h-12 text-sky-400 animate-spin"
-                style={{ animationDuration: '6s' }}
-              >
-                <polygon
-                  points="32,4 58,19 58,45 32,60 6,45 6,19"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.5"
-                />
-                <polygon
-                  points="32,4 58,45 6,45"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                />
-                <line
-                  x1="32"
-                  y1="4"
-                  x2="32"
-                  y2="60"
-                  stroke="currentColor"
-                  strokeWidth="1.2"
-                />
-              </svg>
+            <div
+              key={diceRollBanner.id}
+              className="pointer-events-none absolute top-6 left-1/2 -translate-x-1/2 z-40 bg-slate-900/95 text-white border-2 border-sky-400 rounded-2xl px-6 py-4 shadow-[0_20px_50px_rgba(2,132,199,0.5)] flex items-center gap-4"
+            >
+              <div className="coc-dice-3d relative w-14 h-14 flex items-center justify-center shrink-0">
+                <svg
+                  viewBox="0 0 64 64"
+                  className="w-full h-full text-sky-400 drop-shadow-[0_0_10px_rgba(56,189,248,0.85)]"
+                >
+                  <polygon
+                    points="32,3 59,18 59,46 32,61 5,46 5,18"
+                    fill="rgba(2,132,199,0.2)"
+                    stroke="currentColor"
+                    strokeWidth="2.5"
+                  />
+                  <polygon
+                    points="32,3 59,46 5,46"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                  />
+                  <polygon
+                    points="32,61 59,18 5,18"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.2"
+                  />
+                </svg>
+                <span className="absolute font-mono font-black text-base text-white">
+                  {diceRollBanner.total}
+                </span>
+              </div>
               <div>
                 <div className="text-[11px] font-extrabold text-sky-300">
                   {diceRollBanner.senderName} · {diceRollBanner.formula}
                 </div>
-                <div className="flex items-center gap-2.5 mt-0.5">
+                <div className="flex items-center gap-2.5 mt-1">
                   <span className="text-2xl font-black font-mono text-white">
                     {diceRollBanner.total}
                   </span>
@@ -3652,6 +4284,15 @@ export default function App() {
             }}
             className="w-[1800px] h-[1200px] relative"
           >
+            {/* Foreground Crisp Tactical Map / Floorplan Layer (fgImageUrl) */}
+            {activeScene?.fgImageUrl && (
+              <img
+                src={activeScene.fgImageUrl}
+                alt={activeScene.name}
+                className="absolute inset-0 w-full h-full object-contain pointer-events-none select-none"
+              />
+            )}
+
             {/* Tactical Grid */}
             {showGrid && (
               <div
@@ -3703,7 +4344,7 @@ export default function App() {
               </svg>
             )}
 
-            {/* Character Map Tokens (Smooth Slider Motion + Click to Open Character Sheet) */}
+            {/* Character Map Tokens (Smooth Slider Motion + Ownership Guard) */}
             {Object.values(characters).map((ch) => {
               const canMove = isGm || ch.ownerSeat === userRole;
               const isSelected = selectedTokenId === ch.id;
@@ -3722,8 +4363,9 @@ export default function App() {
                     e.stopPropagation();
                     setSelectedTokenId(ch.id);
                     if (!canMove) {
-                      setActiveCharId(ch.id);
-                      setSheetWindowOpen(true);
+                      showToast(
+                        `${ch.name} (${ch.ownerSeat.toUpperCase()} 소유) 토큰입니다.`
+                      );
                       return;
                     }
                     setDraggingTokenId(ch.id);
@@ -3783,7 +4425,7 @@ export default function App() {
                     window.addEventListener('pointerup', onUp);
                   }}
                   className={`token-item absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center group ${
-                    canMove ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+                    canMove ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
                   }`}
                 >
                   <div
@@ -3827,18 +4469,17 @@ export default function App() {
           </div>
 
           {/* ==================================================================
-              BOTTOM SPEAKER DIALOGUE BOX (TALLER HEIGHT, NO @기본 TAG)
+              BOTTOM SPEAKER DIALOGUE BOX (WITH STANDING PORTRAIT OR SILHOUETTE)
               ================================================================== */}
           <div
             onPointerDown={(e) => e.stopPropagation()}
             className="no-board-zoom pointer-events-none absolute inset-x-4 bottom-14 z-20 flex flex-col items-center"
           >
             <div className="w-full max-w-3xl relative flex items-end">
-              {/* Standing Character Portrait (When Registered in Personal Vault) */}
               {speakerCutin.showStanding &&
-                personalStandings?.[speakerCutin.charId]?.[
+                (personalStandings?.[speakerCutin.charId]?.[
                   speakerCutin.expression || 'normal'
-                ] && (
+                ] ? (
                   <img
                     src={
                       personalStandings[speakerCutin.charId][
@@ -3856,7 +4497,28 @@ export default function App() {
                     }}
                     className="pointer-events-none h-64 sm:h-72 object-contain drop-shadow-xl -mr-6 z-10 shrink-0"
                   />
-                )}
+                ) : (
+                  speakerCutin.charId &&
+                  speakerCutin.charId !== 'char-gm' && (
+                    <div className="pointer-events-none hidden sm:flex w-32 h-52 -mr-4 z-10 shrink-0 items-end justify-center">
+                      <svg viewBox="0 0 120 200" className="w-full h-full drop-shadow-md">
+                        <circle
+                          cx="60"
+                          cy="46"
+                          r="26"
+                          fill="#ffffff"
+                          stroke={speakerCutin.color || '#0284c7'}
+                          strokeWidth="4"
+                        />
+                        <path
+                          d="M20 198 C20 120, 100 120, 100 198 Z"
+                          fill={speakerCutin.color || '#0284c7'}
+                          opacity="0.9"
+                        />
+                      </svg>
+                    </div>
+                  )
+                ))}
 
               <div
                 onClick={() => {
@@ -3987,7 +4649,6 @@ export default function App() {
                 <span>턴 트래커</span>
               </button>
 
-              {/* Scene List Button: Visible ONLY to GM */}
               {isGm && (
                 <button
                   type="button"
@@ -4035,10 +4696,10 @@ export default function App() {
           )}
 
           {/* ==================================================================
-              FLOATING SUB-WINDOWS (AUTO-CLAMPED INSIDE VIEWPORT)
+              FLOATING SUB-WINDOWS
               ================================================================== */}
 
-          {/* 1. STAR RAIL TURN TRACKER SETTINGS (GM CONTROLS HUD & PORTRAITS) */}
+          {/* 1. STAR RAIL TURN TRACKER SETTINGS */}
           {turnTrackerOpen && (
             <MapFloatingWindow
               title="턴 트래커 · 행동순 HUD 설정"
@@ -4053,7 +4714,7 @@ export default function App() {
                     onClick={() => {
                       const next = !turnTrackerActive;
                       setTurnTrackerActive(next);
-                      syncMetaDoc('stage', {
+                      syncMetaDoc('turn_tracker', {
                         turnTracker: {
                           active: next,
                           entries: turnEntries,
@@ -4106,7 +4767,6 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Turn Entry List with Custom Character Image Upload */}
                 <div className="space-y-1.5 max-h-56 overflow-y-auto">
                   {[...turnEntries]
                     .sort((a, b) => (Number(b.dex) || 0) - (Number(a.dex) || 0))
@@ -4155,16 +4815,17 @@ export default function App() {
                                     const dataUrl =
                                       await compressImageFileToDataUrl(
                                         f,
-                                        240,
-                                        240,
-                                        0.8
+                                        200,
+                                        200,
+                                        0.8,
+                                        true
                                       );
                                     const nextPortraits = {
                                       ...turnPortraits,
                                       [entry.id]: dataUrl,
                                     };
                                     setTurnPortraits(nextPortraits);
-                                    syncMetaDoc('stage', {
+                                    syncMetaDoc('turn_tracker', {
                                       turnTracker: {
                                         portraits: nextPortraits,
                                       },
@@ -4179,7 +4840,7 @@ export default function App() {
                                     (t) => t.id !== entry.id
                                   );
                                   setTurnEntries(nextEntries);
-                                  syncMetaDoc('stage', {
+                                  syncMetaDoc('turn_tracker', {
                                     turnTracker: { entries: nextEntries },
                                   });
                                 }}
@@ -4227,7 +4888,7 @@ export default function App() {
                         ];
                         setTurnEntries(nextEntries);
                         setNewTurnName('');
-                        syncMetaDoc('stage', {
+                        syncMetaDoc('turn_tracker', {
                           turnTracker: { entries: nextEntries },
                         });
                       }}
@@ -4241,17 +4902,17 @@ export default function App() {
             </MapFloatingWindow>
           )}
 
-          {/* 2. GM EXCLUSIVE SCENES MANAGER WINDOW */}
+          {/* 2. GM EXCLUSIVE SCENES MANAGER WINDOW (BACKGROUND + FOREGROUND CLEAR MAP) */}
           {scenesWindowOpen && isGm && (
             <MapFloatingWindow
-              title="GM 장면 목록 · 배경 설정"
+              title="GM 장면 목록 · 전경/배경 설정"
               icon={<Layers className="w-3.5 h-3.5 text-sky-600" />}
               initialPos={{ x: 330, y: 82 }}
-              initialWidth={420}
+              initialWidth={440}
               onClose={() => setScenesWindowOpen(false)}
             >
               <div className="space-y-2.5">
-                <div className="space-y-2 max-h-60 overflow-y-auto">
+                <div className="space-y-2 max-h-64 overflow-y-auto">
                   {scenes.map((sc) => {
                     const isCurrent = sc.id === activeSceneId;
                     return (
@@ -4289,9 +4950,9 @@ export default function App() {
                           </button>
                         </div>
 
-                        <div className="flex items-center justify-between gap-2 text-[10px]">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
                           <label className="flex items-center gap-1 font-bold text-slate-600">
-                            <span>바탕 색조:</span>
+                            <span>바탕:</span>
                             <input
                               type="color"
                               value={sc.tint || '#e9eef5'}
@@ -4308,7 +4969,7 @@ export default function App() {
                           </label>
 
                           <label className="px-2 py-0.5 rounded bg-slate-100 hover:bg-sky-50 border border-slate-300 font-bold text-slate-700 cursor-pointer">
-                            배경 이미지 업로드
+                            배경 이미지
                             <input
                               type="file"
                               accept="image/*"
@@ -4319,9 +4980,10 @@ export default function App() {
                                 const dataUrl =
                                   await compressImageFileToDataUrl(
                                     f,
-                                    1280,
+                                    1200,
                                     720,
-                                    0.78
+                                    0.78,
+                                    true
                                   );
                                 const updated = {
                                   ...sc,
@@ -4333,6 +4995,38 @@ export default function App() {
                                   )
                                 );
                                 syncSceneDoc(updated);
+                              }}
+                            />
+                          </label>
+
+                          <label className="px-2 py-0.5 rounded bg-sky-100 hover:bg-sky-200 border border-sky-300 font-bold text-sky-900 cursor-pointer">
+                            전경 맵 (선명 보드)
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={async (e) => {
+                                const f = e.target.files?.[0];
+                                if (!f) return;
+                                const dataUrl =
+                                  await compressImageFileToDataUrl(
+                                    f,
+                                    1400,
+                                    1000,
+                                    0.8,
+                                    true
+                                  );
+                                const updated = {
+                                  ...sc,
+                                  fgImageUrl: dataUrl,
+                                };
+                                setScenes((prev) =>
+                                  prev.map((s) =>
+                                    s.id === sc.id ? updated : s
+                                  )
+                                );
+                                syncSceneDoc(updated);
+                                showToast('선명한 전경 전술 맵이 적용되었습니다.');
                               }}
                             />
                           </label>
@@ -4375,10 +5069,10 @@ export default function App() {
             </MapFloatingWindow>
           )}
 
-          {/* 3. COCOFOLIA-STYLE CUT-IN PRESET LIST & EDITOR */}
+          {/* 3. COCOFOLIA-STYLE CUT-IN PRESET LIST (GM-ONLY CREATION & BROADCAST) */}
           {cutinWindowOpen && (
             <MapFloatingWindow
-              title="컷인 연출 목록 · 설정"
+              title="컷인 연출 목록"
               icon={<Sparkles className="w-3.5 h-3.5 text-sky-600" />}
               initialPos={{ x: 340, y: 90 }}
               initialWidth={420}
@@ -4396,33 +5090,37 @@ export default function App() {
                           {ci.title}
                         </div>
                         <div className="text-[10px] text-slate-500 truncate">
-                          키워드: {ci.keyword || '없음'} · 형태: {ci.layout}
+                          판정 트리거: {ci.keyword || '수동 송출'} · 형태:{' '}
+                          {ci.layout}
                         </div>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const bannerPayload = {
-                              ...ci,
-                              triggerId: `ci-btn-${Date.now()}`,
-                            };
-                            setActiveCutinBanner(bannerPayload);
-                            syncMetaDoc('cutin', {
-                              cutinBanner: bannerPayload,
-                            });
-                            if (cutinBannerTimerRef.current)
-                              clearTimeout(cutinBannerTimerRef.current);
-                            cutinBannerTimerRef.current = setTimeout(
-                              () => setActiveCutinBanner(null),
-                              (Number(bannerPayload.duration) || 4) * 1000
-                            );
-                          }}
-                          className="px-2 py-1 rounded bg-sky-600 text-white font-bold text-[10px]"
-                        >
-                          ▶ 송출
-                        </button>
-                        {isGm && (
+                      {isGm && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const bannerPayload = {
+                                ...ci,
+                                triggerId: `ci-btn-${Date.now()}`,
+                                ts: Date.now(),
+                              };
+                              lastCutinBannerIdRef.current =
+                                bannerPayload.triggerId;
+                              setActiveCutinBanner(bannerPayload);
+                              syncMetaDoc('cutin', {
+                                cutinBanner: bannerPayload,
+                              });
+                              if (cutinBannerTimerRef.current)
+                                clearTimeout(cutinBannerTimerRef.current);
+                              cutinBannerTimerRef.current = setTimeout(
+                                () => setActiveCutinBanner(null),
+                                (Number(bannerPayload.duration) || 4) * 1000
+                              );
+                            }}
+                            className="px-2 py-1 rounded bg-sky-600 text-white font-bold text-[10px]"
+                          >
+                            ▶ 송출
+                          </button>
                           <button
                             type="button"
                             onClick={() => {
@@ -4430,115 +5128,125 @@ export default function App() {
                                 (c) => c.id !== ci.id
                               );
                               setCutinPresets(next);
-                              syncMetaDoc('stage', { cutinPresets: next });
+                              syncMetaDoc('cutin_presets', {
+                                cutinPresets: next,
+                              });
                             }}
                             className="p-1 text-slate-400 hover:text-rose-600"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
-                        )}
-                      </div>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
 
-                {/* Add New Cut-in Preset */}
-                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
-                  <div className="font-extrabold text-sky-800 text-[11px]">
-                    + 새 컷인 등록
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <input
-                      type="text"
-                      value={newCutinTitle}
-                      onChange={(e) => setNewCutinTitle(e.target.value)}
-                      placeholder="컷인 제목 (예: 대실패!)"
-                      className="bg-white border border-slate-300 rounded px-2 py-1 text-[11px]"
-                    />
-                    <input
-                      type="text"
-                      value={newCutinKeyword}
-                      onChange={(e) => setNewCutinKeyword(e.target.value)}
-                      placeholder="자동 발동 키워드 (선택)"
-                      className="bg-white border border-slate-300 rounded px-2 py-1 text-[11px]"
-                    />
-                  </div>
-                  <input
-                    type="text"
-                    value={newCutinSub}
-                    onChange={(e) => setNewCutinSub(e.target.value)}
-                    placeholder="보조 연출 문구..."
-                    className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-[11px]"
-                  />
-                  <div className="flex items-center justify-between gap-1.5">
-                    <select
-                      value={newCutinLayout}
-                      onChange={(e) => setNewCutinLayout(e.target.value)}
-                      className="bg-white border border-slate-300 rounded px-2 py-1 text-[11px]"
-                    >
-                      <option value="banner">가로 배너형</option>
-                      <option value="center">중앙 일러스트형</option>
-                      <option value="flash">전체 화면 플래시</option>
-                    </select>
-                    <input
-                      type="color"
-                      value={newCutinColor}
-                      onChange={(e) => setNewCutinColor(e.target.value)}
-                    />
-                    <label className="px-2 py-1 rounded bg-white border border-slate-300 font-bold text-[10px] cursor-pointer">
-                      {newCutinImg ? '이미지 ✓' : '이미지 첨부'}
+                {isGm ? (
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                    <div className="font-extrabold text-sky-800 text-[11px]">
+                      + 새 컷인 등록 (GM 전용)
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
                       <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={async (e) => {
-                          const f = e.target.files?.[0];
-                          if (!f) return;
-                          const dataUrl = await compressImageFileToDataUrl(
-                            f,
-                            800,
-                            600,
-                            0.82
-                          );
-                          setNewCutinImg(dataUrl);
-                        }}
+                        type="text"
+                        value={newCutinTitle}
+                        onChange={(e) => setNewCutinTitle(e.target.value)}
+                        placeholder="컷인 제목 (예: 대실패!)"
+                        className="bg-white border border-slate-300 rounded px-2 py-1 text-[11px]"
                       />
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!newCutinTitle.trim()) return;
-                        const next = [
-                          ...cutinPresets,
-                          {
-                            id: `ci-${Date.now()}`,
-                            title: newCutinTitle.trim(),
-                            subtitle: newCutinSub.trim(),
-                            keyword: newCutinKeyword.trim(),
-                            layout: newCutinLayout,
-                            duration: 4,
-                            accentColor: newCutinColor,
-                            imageUrl: newCutinImg,
-                          },
-                        ];
-                        setCutinPresets(next);
-                        syncMetaDoc('stage', { cutinPresets: next });
-                        setNewCutinTitle('');
-                        setNewCutinSub('');
-                        setNewCutinKeyword('');
-                        setNewCutinImg('');
-                      }}
-                      className="px-2.5 py-1 rounded bg-sky-600 text-white font-bold text-[11px]"
-                    >
-                      저장
-                    </button>
+                      <input
+                        type="text"
+                        value={newCutinKeyword}
+                        onChange={(e) => setNewCutinKeyword(e.target.value)}
+                        placeholder="판정 결과 키워드 (예: 대성공)"
+                        className="bg-white border border-slate-300 rounded px-2 py-1 text-[11px]"
+                      />
+                    </div>
+                    <input
+                      type="text"
+                      value={newCutinSub}
+                      onChange={(e) => setNewCutinSub(e.target.value)}
+                      placeholder="보조 연출 문구..."
+                      className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-[11px]"
+                    />
+                    <div className="flex items-center justify-between gap-1.5">
+                      <select
+                        value={newCutinLayout}
+                        onChange={(e) => setNewCutinLayout(e.target.value)}
+                        className="bg-white border border-slate-300 rounded px-2 py-1 text-[11px]"
+                      >
+                        <option value="banner">가로 배너형</option>
+                        <option value="center">중앙 일러스트형</option>
+                        <option value="flash">전체 화면 플래시</option>
+                      </select>
+                      <input
+                        type="color"
+                        value={newCutinColor}
+                        onChange={(e) => setNewCutinColor(e.target.value)}
+                      />
+                      <label className="px-2 py-1 rounded bg-white border border-slate-300 font-bold text-[10px] cursor-pointer">
+                        {newCutinImg ? '이미지 ✓' : '이미지 첨부'}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            if (!f) return;
+                            const dataUrl = await compressImageFileToDataUrl(
+                              f,
+                              800,
+                              600,
+                              0.8,
+                              true
+                            );
+                            setNewCutinImg(dataUrl);
+                          }}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!newCutinTitle.trim()) return;
+                          const next = [
+                            ...cutinPresets,
+                            {
+                              id: `ci-${Date.now()}`,
+                              title: newCutinTitle.trim(),
+                              subtitle: newCutinSub.trim(),
+                              keyword: newCutinKeyword.trim(),
+                              layout: newCutinLayout,
+                              duration: 4,
+                              accentColor: newCutinColor,
+                              imageUrl: newCutinImg,
+                            },
+                          ];
+                          setCutinPresets(next);
+                          syncMetaDoc('cutin_presets', {
+                            cutinPresets: next,
+                          });
+                          setNewCutinTitle('');
+                          setNewCutinSub('');
+                          setNewCutinKeyword('');
+                          setNewCutinImg('');
+                        }}
+                        className="px-2.5 py-1 rounded bg-sky-600 text-white font-bold text-[11px]"
+                      >
+                        저장
+                      </button>
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div className="text-[11px] text-slate-500 text-center py-1">
+                    컷인 등록 및 전체 송출은 GM 전용 권한입니다.
+                  </div>
+                )}
               </div>
             </MapFloatingWindow>
           )}
 
-          {/* 4. GM SCENARIO AUTO-DIRECTION CONTROLLER (송출 · 사운드 · 연출 · 메모) */}
+          {/* 4. GM SCENARIO AUTO-DIRECTION CONTROLLER */}
           {scenarioWindowOpen && isGm && (
             <MapFloatingWindow
               title="GM 시나리오 자동 연출 컨트롤러"
@@ -4571,7 +5279,6 @@ export default function App() {
               }
             >
               <div className="space-y-2.5">
-                {/* 4-Tab Bar */}
                 <div className="grid grid-cols-4 bg-slate-100 p-1 rounded-lg border border-slate-300 font-extrabold text-[11px]">
                   {[
                     { id: 'stream', label: '📡 송출' },
@@ -4594,7 +5301,6 @@ export default function App() {
                   ))}
                 </div>
 
-                {/* TAB 1: 송출 */}
                 {scenarioTab === 'stream' && (
                   <div className="space-y-2">
                     <div className="flex items-center gap-1.5">
@@ -4602,19 +5308,19 @@ export default function App() {
                         type="text"
                         value={scenarioDocUrl}
                         onChange={(e) => setScenarioDocUrl(e.target.value)}
-                        placeholder="참고 구글 문서 / 시나리오 URL 메모..."
+                        placeholder="참고 시나리오 URL 메모..."
                         className="flex-1 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-[11px]"
                       />
-                      {scenarioDocUrl.trim() && (
-                        <a
-                          href={scenarioDocUrl.trim()}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-2 py-1 rounded bg-slate-200 text-slate-800 font-bold text-[10px]"
-                        >
-                          열기 ↗
-                        </a>
-                      )}
+                      <select
+                        value={scenarioSpeakerMode}
+                        onChange={(e) =>
+                          setScenarioSpeakerMode(e.target.value)
+                        }
+                        className="bg-slate-50 border border-slate-300 rounded px-2 py-1 text-[11px] font-bold"
+                      >
+                        <option value="narration">화자: 나레이션</option>
+                        <option value="character">화자: 선택 캐릭터</option>
+                      </select>
                     </div>
 
                     <textarea
@@ -4628,16 +5334,13 @@ export default function App() {
                           .trim();
                         setScenarioSelectedText(sel);
                       }}
-                      placeholder="시나리오 본문 입력 (특수 명령어: [BGM: 곡명], [효과음: 문 열리는 소리], [컷인: 제목], [장면: 장면명])"
+                      placeholder="시나리오 본문 입력 (명령어: [BGM: 곡명], [효과음: 문 열리는 소리], [컷인: 제목], [장면: 장면명])"
                       className="w-full bg-slate-50 border border-slate-300 rounded p-2 text-xs leading-relaxed select-text"
                     />
 
-                    {/* Split Mode & Interval Controls */}
                     <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 p-2 rounded border border-slate-200 text-[11px]">
                       <div className="flex items-center gap-1">
-                        <span className="font-bold text-slate-600">
-                          송출 단위:
-                        </span>
+                        <span className="font-bold text-slate-600">단위:</span>
                         <button
                           type="button"
                           onClick={() => setScenarioSplitMode('line')}
@@ -4647,7 +5350,7 @@ export default function App() {
                               : 'bg-white border border-slate-300 text-slate-700'
                           }`}
                         >
-                          문단 단위
+                          문단
                         </button>
                         <button
                           type="button"
@@ -4658,7 +5361,7 @@ export default function App() {
                               : 'bg-white border border-slate-300 text-slate-700'
                           }`}
                         >
-                          문장 단위
+                          문장
                         </button>
                       </div>
 
@@ -4693,7 +5396,6 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Interactive Line List for Jumping to Specific Line */}
                     {streamQueue.length > 0 && (
                       <div className="space-y-1.5">
                         <div className="px-2.5 py-1.5 rounded bg-sky-50 border border-sky-200 flex items-center justify-between text-[11px] font-bold text-sky-900">
@@ -4719,14 +5421,25 @@ export default function App() {
                                 const line = streamQueue[streamIndex];
                                 if (!line) return;
                                 if (!processScenarioLineDirectives(line)) {
-                                  executeChatOrCommand(line);
+                                  executeChatOrCommand(line, {
+                                    isNarration:
+                                      scenarioSpeakerMode === 'narration',
+                                  });
                                 }
                                 setStreamIndex((i) => i + 1);
                               }}
-                              disabled={streamIndex >= streamQueue.length}
+                              disabled={
+                                streamStatus === 'running' ||
+                                streamIndex >= streamQueue.length
+                              }
+                              title={
+                                streamStatus === 'running'
+                                  ? '일시정지 상태에서 즉시 송출할 수 있습니다'
+                                  : '현재 줄 즉시 송출'
+                              }
                               className="px-2 py-0.5 rounded bg-sky-600 disabled:bg-slate-300 text-white text-[10px] font-extrabold"
                             >
-                              ⏭ 다음 즉시 송출
+                              ⏭ 즉시 송출
                             </button>
                           </div>
                         </div>
@@ -4779,7 +5492,7 @@ export default function App() {
                             }}
                             className="px-3 py-1.5 rounded bg-rose-600 text-white font-bold"
                           >
-                            ⏹ 긴급 정지
+                            ⏹ 정지
                           </button>
                         </>
                       ) : streamStatus === 'paused' ? (
@@ -4808,16 +5521,10 @@ export default function App() {
                           type="button"
                           onClick={() => {
                             const src = scenarioSelectedText || scenarioText;
-                            const rawLines =
-                              scenarioSplitMode === 'sentence'
-                                ? src
-                                    .split(/(?<=[.!?])\s+|\n+/)
-                                    .map((l) => l.trim())
-                                    .filter(Boolean)
-                                : src
-                                    .split('\n')
-                                    .map((l) => l.trim())
-                                    .filter(Boolean);
+                            const rawLines = splitScenarioLines(
+                              src,
+                              scenarioSplitMode
+                            );
                             if (!rawLines.length) return;
                             setStreamQueue(rawLines);
                             setStreamIndex(0);
@@ -4836,7 +5543,6 @@ export default function App() {
                   </div>
                 )}
 
-                {/* TAB 2: 사운드 */}
                 {scenarioTab === 'sound' && (
                   <div className="space-y-3">
                     <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
@@ -4904,7 +5610,6 @@ export default function App() {
                   </div>
                 )}
 
-                {/* TAB 3: 연출 */}
                 {scenarioTab === 'direct' && (
                   <div className="space-y-3">
                     <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
@@ -4987,7 +5692,10 @@ export default function App() {
                                 const bannerPayload = {
                                   ...ci,
                                   triggerId: `ci-dir-${Date.now()}`,
+                                  ts: Date.now(),
                                 };
+                                lastCutinBannerIdRef.current =
+                                  bannerPayload.triggerId;
                                 setActiveCutinBanner(bannerPayload);
                                 syncMetaDoc('cutin', {
                                   cutinBanner: bannerPayload,
@@ -5010,12 +5718,11 @@ export default function App() {
                   </div>
                 )}
 
-                {/* TAB 4: 메모 */}
                 {scenarioTab === 'memo' && (
                   <div className="space-y-2.5">
                     <div>
                       <label className="block text-[10px] font-extrabold text-sky-800 mb-1">
-                        GM 전용 비공개 메모 (플레이어에게 보이지 않음)
+                        GM 전용 비공개 메모
                       </label>
                       <textarea
                         rows={4}
@@ -5107,30 +5814,62 @@ export default function App() {
             </MapFloatingWindow>
           )}
 
-          {/* 5. INVESTIGATOR SHEET WINDOW (WITH EXPRESSION IMAGE THUMBNAILS) */}
+          {/* 5. INVESTIGATOR SHEET WINDOW (FULL COC 7E STATS, HP +/- MAJOR WOUND, DERIVED STATS, FULL JSON IMPORT) */}
           {sheetWindowOpen && activeChar && (
             <MapFloatingWindow
-              title={`탐사자 시트 · ${activeChar.name}`}
+              title={`탐사자 시트 · ${activeChar.name}${
+                !canEditActiveChar ? ' (열람 전용)' : ''
+              }`}
               icon={<FileText className="w-3.5 h-3.5 text-sky-600" />}
               initialPos={{ x: 320, y: 74 }}
-              initialWidth={440}
+              initialWidth={460}
               onClose={() => setSheetWindowOpen(false)}
               headerExtra={
-                <select
-                  value={activeChar.id}
-                  onChange={(e) => setActiveCharId(e.target.value)}
-                  className="bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[10px] font-bold"
-                >
-                  {Object.values(characters).map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex items-center gap-1">
+                  <select
+                    value={activeChar.id}
+                    onChange={(e) => setActiveCharId(e.target.value)}
+                    className="bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[10px] font-bold max-w-[130px]"
+                  >
+                    {Object.values(characters).map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.ownerSeat.toUpperCase()})
+                      </option>
+                    ))}
+                  </select>
+                  {isGm && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const newId = `char-${Date.now()}`;
+                        const created = {
+                          ...INITIAL_CHARACTERS['char-ho1'],
+                          id: newId,
+                          ownerSeat: 'gm',
+                          name: `NPC / 탐사자 #${
+                            Object.keys(characters).length + 1
+                          }`,
+                          x: 520,
+                          y: 310,
+                        };
+                        setCharacters((prev) => ({
+                          ...prev,
+                          [newId]: created,
+                        }));
+                        setActiveCharId(newId);
+                        syncCharacterDoc(created);
+                        showToast('새 캐릭터 시트를 추가했습니다.');
+                      }}
+                      title="새 캐릭터 추가"
+                      className="p-1 rounded bg-sky-600 text-white"
+                    >
+                      <UserPlus className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
               }
             >
               <div className="space-y-3">
-                {/* Sheet Sub-Tabs */}
                 <div className="grid grid-cols-3 bg-slate-100 p-1 rounded-lg border border-slate-300 font-extrabold text-[11px]">
                   {[
                     { id: 'stats', label: '특성치 · 기능' },
@@ -5152,133 +5891,21 @@ export default function App() {
                   ))}
                 </div>
 
-                {/* TAB A: STATS & SKILLS */}
-                {sheetTab === 'stats' && (
-                  <div className="space-y-2.5">
-                    <div className="grid grid-cols-2 gap-2">
-                      <input
-                        type="text"
-                        disabled={!canEditActiveChar}
-                        value={activeChar.name}
-                        onChange={(e) => {
-                          const updated = {
-                            ...activeChar,
-                            name: e.target.value,
-                          };
-                          setCharacters((prev) => ({
-                            ...prev,
-                            [activeChar.id]: updated,
-                          }));
-                          syncCharacterDoc(updated);
-                        }}
-                        className="bg-slate-50 border border-slate-300 rounded px-2 py-1 font-extrabold text-slate-900"
-                      />
-                      <div className="flex items-center gap-2">
-                        <span className="text-[11px] font-bold text-slate-600">
-                          대표 색상:
-                        </span>
-                        <input
-                          type="color"
-                          disabled={!canEditActiveChar}
-                          value={activeChar.color || '#0284c7'}
-                          onChange={(e) => {
-                            const updated = {
-                              ...activeChar,
-                              color: e.target.value,
-                            };
-                            setCharacters((prev) => ({
-                              ...prev,
-                              [activeChar.id]: updated,
-                            }));
-                            syncCharacterDoc(updated);
-                          }}
-                        />
-                      </div>
-                    </div>
-
-                    {/* HP / MP / SAN / LUCK */}
-                    <div className="grid grid-cols-4 gap-1.5">
-                      {[
-                        { key: 'hp', maxKey: 'maxHp', label: 'HP' },
-                        { key: 'mp', maxKey: 'maxMp', label: 'MP' },
-                        { key: 'san', maxKey: 'maxSan', label: 'SAN' },
-                        { key: 'luck', maxKey: null, label: '운' },
-                      ].map((v) => (
-                        <div
-                          key={v.key}
-                          className="p-2 rounded bg-slate-50 border border-slate-200 text-center"
-                        >
-                          <div className="text-[10px] font-extrabold text-slate-500">
-                            {v.label}
-                          </div>
+                {/* TAB A: STATS, HP +/- MAJOR WOUND, DERIVED STATS & SKILLS */}
+                {sheetTab === 'stats' &&
+                  (() => {
+                    const derived = computeCoc7eDerivedStats(activeChar.stats);
+                    return (
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
                           <input
-                            type="number"
+                            type="text"
                             disabled={!canEditActiveChar}
-                            value={activeChar[v.key]}
+                            value={activeChar.name}
                             onChange={(e) => {
-                              const val = parseInt(e.target.value, 10) || 0;
-                              const updated = { ...activeChar, [v.key]: val };
-                              setCharacters((prev) => ({
-                                ...prev,
-                                [activeChar.id]: updated,
-                              }));
-                              syncCharacterDoc(updated);
-                            }}
-                            className="w-full text-center font-mono font-black text-sm text-sky-800 bg-white border border-slate-300 rounded mt-1"
-                          />
-                        </div>
-                      ))}
-                    </div>
-
-                    {/* CoC 7e 8 Characteristics */}
-                    <div className="grid grid-cols-4 gap-1.5">
-                      {Object.entries(activeChar.stats || {}).map(
-                        ([k, val]) => (
-                          <button
-                            key={k}
-                            type="button"
-                            onClick={() => executeChatOrCommand(`@${k}`)}
-                            title="클릭하여 특성치 판정"
-                            className="p-1.5 rounded bg-white hover:bg-sky-50 border border-slate-200 flex items-center justify-between font-mono text-[11px]"
-                          >
-                            <span className="font-extrabold text-slate-600">
-                              {k}
-                            </span>
-                            <span className="font-black text-slate-900">
-                              {val}
-                            </span>
-                          </button>
-                        )
-                      )}
-                    </div>
-
-                    {/* Skills List (Click to Roll) */}
-                    <div className="space-y-1 max-h-40 overflow-y-auto">
-                      {(activeChar.skills || []).map((sk, idx) => (
-                        <div
-                          key={idx}
-                          className="px-2 py-1.5 rounded bg-slate-50 border border-slate-200 flex items-center justify-between gap-2"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => executeChatOrCommand(`@${sk.name}`)}
-                            className="font-extrabold text-slate-800 hover:text-sky-700 text-left flex-1"
-                          >
-                            🎲 {sk.name}
-                          </button>
-                          <input
-                            type="number"
-                            disabled={!canEditActiveChar}
-                            value={sk.value}
-                            onChange={(e) => {
-                              const nextSkills = [...activeChar.skills];
-                              nextSkills[idx] = {
-                                ...sk,
-                                value: parseInt(e.target.value, 10) || 0,
-                              };
                               const updated = {
                                 ...activeChar,
-                                skills: nextSkills,
+                                name: e.target.value,
                               };
                               setCharacters((prev) => ({
                                 ...prev,
@@ -5286,21 +5913,501 @@ export default function App() {
                               }));
                               syncCharacterDoc(updated);
                             }}
-                            className="w-14 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-center font-mono font-bold"
+                            className="bg-slate-50 border border-slate-300 rounded px-2 py-1 font-extrabold text-slate-900 flex-1"
                           />
+                          {isGm && (
+                            <select
+                              value={activeChar.ownerSeat}
+                              onChange={(e) => {
+                                const updated = {
+                                  ...activeChar,
+                                  ownerSeat: e.target.value,
+                                };
+                                setCharacters((prev) => ({
+                                  ...prev,
+                                  [activeChar.id]: updated,
+                                }));
+                                syncCharacterDoc(updated);
+                              }}
+                              className="bg-slate-50 border border-slate-300 rounded px-1.5 py-1 text-[10px] font-bold"
+                            >
+                              {SEAT_LIST.map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  소유: {s.label}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          <input
+                            type="color"
+                            disabled={!canEditActiveChar}
+                            value={activeChar.color || '#0284c7'}
+                            onChange={(e) => {
+                              const updated = {
+                                ...activeChar,
+                                color: e.target.value,
+                              };
+                              setCharacters((prev) => ({
+                                ...prev,
+                                [activeChar.id]: updated,
+                              }));
+                              syncCharacterDoc(updated);
+                            }}
+                          />
+                          {isGm && Object.keys(characters).length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const delId = activeChar.id;
+                                const remaining = Object.values(
+                                  characters
+                                ).filter((c) => c.id !== delId);
+                                setCharacters((prev) => {
+                                  const next = { ...prev };
+                                  delete next[delId];
+                                  return next;
+                                });
+                                if (remaining[0])
+                                  setActiveCharId(remaining[0].id);
+                                broadcastEvent('DELETE_CHAR', { id: delId });
+                                if (db && roomId) {
+                                  deleteDoc(
+                                    doc(
+                                      db,
+                                      'artifacts',
+                                      APP_NAMESPACE,
+                                      'public',
+                                      'data',
+                                      `room_${roomId}_chars`,
+                                      delId
+                                    )
+                                  ).catch((err) =>
+                                    handleFirestoreWriteError(err, '캐릭터 삭제')
+                                  );
+                                }
+                              }}
+                              title="캐릭터 삭제"
+                              className="p-1 text-slate-400 hover:text-rose-600"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
 
-                {/* TAB B: EXPRESSION & STANDING PORTRAIT MANAGER (WITH THUMBNAIL PREVIEWS) */}
+                        {/* HP / MP / SAN / LUCK with Max Editable & Major Wound Check */}
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                          <div className="p-2 rounded bg-slate-50 border border-slate-200 text-center space-y-1">
+                            <div className="text-[10px] font-extrabold text-rose-700 flex items-center justify-center gap-1">
+                              <span>HP</span>
+                              {activeChar.majorWound && (
+                                <span className="px-1 rounded bg-rose-600 text-white text-[9px]">
+                                  중상
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center justify-center gap-1">
+                              {canEditActiveChar && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const cur = Number(activeChar.hp) || 0;
+                                    const nextHp = Math.max(0, cur - 1);
+                                    const updated = {
+                                      ...activeChar,
+                                      hp: nextHp,
+                                    };
+                                    setCharacters((prev) => ({
+                                      ...prev,
+                                      [activeChar.id]: updated,
+                                    }));
+                                    syncCharacterDoc(updated);
+                                  }}
+                                  className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 font-black"
+                                >
+                                  -
+                                </button>
+                              )}
+                              <input
+                                type="number"
+                                disabled={!canEditActiveChar}
+                                value={activeChar.hp}
+                                onChange={(e) => {
+                                  const val = parseInt(e.target.value, 10) || 0;
+                                  const loss =
+                                    (Number(activeChar.hp) || 0) - val;
+                                  const halfMax = Math.floor(
+                                    (Number(activeChar.maxHp) || 10) / 2
+                                  );
+                                  const triggeredMajor =
+                                    loss >= halfMax && loss > 0;
+                                  const updated = {
+                                    ...activeChar,
+                                    hp: val,
+                                    majorWound: triggeredMajor
+                                      ? true
+                                      : activeChar.majorWound,
+                                  };
+                                  setCharacters((prev) => ({
+                                    ...prev,
+                                    [activeChar.id]: updated,
+                                  }));
+                                  syncCharacterDoc(updated);
+                                  if (triggeredMajor) {
+                                    showToast(
+                                      `⚠️ 한 번에 ${loss} 피해를 입어 [중상(Major Wound)] 상태가 되었습니다!`
+                                    );
+                                  }
+                                }}
+                                className="w-10 text-center font-mono font-black text-xs text-rose-700 bg-white border border-slate-300 rounded"
+                              />
+                              <span className="text-slate-400">/</span>
+                              <input
+                                type="number"
+                                disabled={!canEditActiveChar}
+                                value={activeChar.maxHp}
+                                onChange={(e) => {
+                                  const val = Math.max(
+                                    1,
+                                    parseInt(e.target.value, 10) || 1
+                                  );
+                                  const updated = {
+                                    ...activeChar,
+                                    maxHp: val,
+                                  };
+                                  setCharacters((prev) => ({
+                                    ...prev,
+                                    [activeChar.id]: updated,
+                                  }));
+                                  syncCharacterDoc(updated);
+                                }}
+                                className="w-10 text-center font-mono text-[11px] text-slate-600 bg-white border border-slate-200 rounded"
+                              />
+                              {canEditActiveChar && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextHp = Math.min(
+                                      Number(activeChar.maxHp) || 99,
+                                      (Number(activeChar.hp) || 0) + 1
+                                    );
+                                    const updated = {
+                                      ...activeChar,
+                                      hp: nextHp,
+                                    };
+                                    setCharacters((prev) => ({
+                                      ...prev,
+                                      [activeChar.id]: updated,
+                                    }));
+                                    syncCharacterDoc(updated);
+                                  }}
+                                  className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-black"
+                                >
+                                  +
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="p-2 rounded bg-slate-50 border border-slate-200 text-center space-y-1">
+                            <div className="text-[10px] font-extrabold text-sky-700">
+                              SAN (현재/최대)
+                            </div>
+                            <div className="flex items-center justify-center gap-1">
+                              <input
+                                type="number"
+                                disabled={!canEditActiveChar}
+                                value={activeChar.san}
+                                onChange={(e) => {
+                                  const val = parseInt(e.target.value, 10) || 0;
+                                  const updated = { ...activeChar, san: val };
+                                  setCharacters((prev) => ({
+                                    ...prev,
+                                    [activeChar.id]: updated,
+                                  }));
+                                  syncCharacterDoc(updated);
+                                }}
+                                className="w-11 text-center font-mono font-black text-xs text-sky-800 bg-white border border-slate-300 rounded"
+                              />
+                              <span className="text-slate-400">/</span>
+                              <input
+                                type="number"
+                                disabled={!canEditActiveChar}
+                                value={activeChar.maxSan}
+                                onChange={(e) => {
+                                  const val = parseInt(e.target.value, 10) || 99;
+                                  const updated = {
+                                    ...activeChar,
+                                    maxSan: val,
+                                  };
+                                  setCharacters((prev) => ({
+                                    ...prev,
+                                    [activeChar.id]: updated,
+                                  }));
+                                  syncCharacterDoc(updated);
+                                }}
+                                className="w-11 text-center font-mono text-[11px] text-slate-600 bg-white border border-slate-200 rounded"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="p-2 rounded bg-slate-50 border border-slate-200 text-center space-y-1">
+                            <div className="text-[10px] font-extrabold text-indigo-700">
+                              MP
+                            </div>
+                            <input
+                              type="number"
+                              disabled={!canEditActiveChar}
+                              value={activeChar.mp}
+                              onChange={(e) => {
+                                const val = parseInt(e.target.value, 10) || 0;
+                                const updated = { ...activeChar, mp: val };
+                                setCharacters((prev) => ({
+                                  ...prev,
+                                  [activeChar.id]: updated,
+                                }));
+                                syncCharacterDoc(updated);
+                              }}
+                              className="w-full text-center font-mono font-black text-xs text-indigo-800 bg-white border border-slate-300 rounded"
+                            />
+                          </div>
+
+                          <div className="p-2 rounded bg-slate-50 border border-slate-200 text-center space-y-1">
+                            <div className="text-[10px] font-extrabold text-emerald-700">
+                              운 (Luck)
+                            </div>
+                            <input
+                              type="number"
+                              disabled={!canEditActiveChar}
+                              value={activeChar.luck}
+                              onChange={(e) => {
+                                const val = parseInt(e.target.value, 10) || 0;
+                                const updated = { ...activeChar, luck: val };
+                                setCharacters((prev) => ({
+                                  ...prev,
+                                  [activeChar.id]: updated,
+                                }));
+                                syncCharacterDoc(updated);
+                              }}
+                              className="w-full text-center font-mono font-black text-xs text-emerald-800 bg-white border border-slate-300 rounded"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Derived Stats Bar (MOV, DB, Build, Major Wound Toggle) */}
+                        <div className="px-2.5 py-1.5 rounded bg-sky-50 border border-sky-200 flex items-center justify-between text-[10px] font-extrabold text-sky-900">
+                          <span>이동력(MOV): {derived.mov}</span>
+                          <span>피해 보너스(DB): {derived.db}</span>
+                          <span>체격(Build): {derived.build}</span>
+                          {canEditActiveChar && (
+                            <label className="flex items-center gap-1 text-rose-700 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(activeChar.majorWound)}
+                                onChange={(e) => {
+                                  const updated = {
+                                    ...activeChar,
+                                    majorWound: e.target.checked,
+                                  };
+                                  setCharacters((prev) => ({
+                                    ...prev,
+                                    [activeChar.id]: updated,
+                                  }));
+                                  syncCharacterDoc(updated);
+                                }}
+                              />
+                              <span>중상</span>
+                            </label>
+                          )}
+                        </div>
+
+                        {/* CoC 7e 8 Characteristics */}
+                        <div className="grid grid-cols-4 gap-1.5">
+                          {Object.entries(activeChar.stats || {}).map(
+                            ([k, val]) => (
+                              <div
+                                key={k}
+                                className="p-1.5 rounded bg-white border border-slate-200 flex items-center justify-between gap-1 font-mono text-[11px]"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => executeChatOrCommand(`@${k}`)}
+                                  title="클릭하여 특성치 판정"
+                                  className="font-extrabold text-sky-700 hover:underline"
+                                >
+                                  {k}
+                                </button>
+                                <input
+                                  type="number"
+                                  disabled={!canEditActiveChar}
+                                  value={val}
+                                  onChange={(e) => {
+                                    const nextStats = {
+                                      ...(activeChar.stats || {}),
+                                      [k]: parseInt(e.target.value, 10) || 0,
+                                    };
+                                    const updated = {
+                                      ...activeChar,
+                                      stats: nextStats,
+                                    };
+                                    setCharacters((prev) => ({
+                                      ...prev,
+                                      [activeChar.id]: updated,
+                                    }));
+                                    syncCharacterDoc(updated);
+                                  }}
+                                  className="w-11 text-right font-black text-slate-900 bg-slate-50 border border-slate-200 rounded px-1"
+                                />
+                              </div>
+                            )
+                          )}
+                        </div>
+
+                        {/* Skills List with Growth Check, Edit, Delete & Roll */}
+                        <div className="space-y-1 max-h-40 overflow-y-auto">
+                          {(activeChar.skills || []).map((sk, idx) => (
+                            <div
+                              key={idx}
+                              className="px-2 py-1 rounded bg-slate-50 border border-slate-200 flex items-center justify-between gap-1.5"
+                            >
+                              <input
+                                type="checkbox"
+                                disabled={!canEditActiveChar}
+                                checked={Boolean(sk.checked)}
+                                title="성장 체크"
+                                onChange={(e) => {
+                                  const nextSkills = [...activeChar.skills];
+                                  nextSkills[idx] = {
+                                    ...sk,
+                                    checked: e.target.checked,
+                                  };
+                                  const updated = {
+                                    ...activeChar,
+                                    skills: nextSkills,
+                                  };
+                                  setCharacters((prev) => ({
+                                    ...prev,
+                                    [activeChar.id]: updated,
+                                  }));
+                                  syncCharacterDoc(updated);
+                                }}
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  executeChatOrCommand(`@${sk.name}`)
+                                }
+                                className="font-extrabold text-slate-800 hover:text-sky-700 text-left flex-1 truncate"
+                              >
+                                🎲 {sk.name}
+                              </button>
+                              <input
+                                type="number"
+                                disabled={!canEditActiveChar}
+                                value={sk.value}
+                                onChange={(e) => {
+                                  const nextSkills = [...activeChar.skills];
+                                  nextSkills[idx] = {
+                                    ...sk,
+                                    value: parseInt(e.target.value, 10) || 0,
+                                  };
+                                  const updated = {
+                                    ...activeChar,
+                                    skills: nextSkills,
+                                  };
+                                  setCharacters((prev) => ({
+                                    ...prev,
+                                    [activeChar.id]: updated,
+                                  }));
+                                  syncCharacterDoc(updated);
+                                }}
+                                className="w-14 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-center font-mono font-bold"
+                              />
+                              {canEditActiveChar && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextSkills = activeChar.skills.filter(
+                                      (_, i) => i !== idx
+                                    );
+                                    const updated = {
+                                      ...activeChar,
+                                      skills: nextSkills,
+                                    };
+                                    setCharacters((prev) => ({
+                                      ...prev,
+                                      [activeChar.id]: updated,
+                                    }));
+                                    syncCharacterDoc(updated);
+                                  }}
+                                  className="text-slate-400 hover:text-rose-600"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+
+                        {canEditActiveChar && (
+                          <div className="flex items-center gap-1 pt-1 border-t border-slate-200">
+                            <input
+                              type="text"
+                              value={newSkillName}
+                              onChange={(e) => setNewSkillName(e.target.value)}
+                              placeholder="새 기능 이름..."
+                              className="flex-1 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-[11px]"
+                            />
+                            <input
+                              type="number"
+                              value={newSkillValue}
+                              onChange={(e) =>
+                                setNewSkillValue(
+                                  parseInt(e.target.value, 10) || 50
+                                )
+                              }
+                              className="w-14 bg-slate-50 border border-slate-300 rounded px-1.5 py-1 text-center font-mono"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!newSkillName.trim()) return;
+                                const nextSkills = [
+                                  ...(activeChar.skills || []),
+                                  {
+                                    name: newSkillName.trim(),
+                                    value: newSkillValue,
+                                    checked: false,
+                                  },
+                                ];
+                                const updated = {
+                                  ...activeChar,
+                                  skills: nextSkills,
+                                };
+                                setCharacters((prev) => ({
+                                  ...prev,
+                                  [activeChar.id]: updated,
+                                }));
+                                syncCharacterDoc(updated);
+                                setNewSkillName('');
+                              }}
+                              className="px-2.5 py-1 rounded bg-sky-600 text-white font-bold text-[11px]"
+                            >
+                              + 기능
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                {/* TAB B: EXPRESSION & STANDING PORTRAIT MANAGER */}
                 {sheetTab === 'standing' && (
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between bg-slate-50 p-2 rounded border border-slate-200">
                       <label className="flex items-center gap-1.5 font-bold text-slate-700 cursor-pointer">
                         <input
                           type="checkbox"
+                          disabled={!canEditActiveChar}
                           checked={activeChar.showCutinStanding !== false}
                           onChange={(e) => {
                             const updated = {
@@ -5318,7 +6425,6 @@ export default function App() {
                       </label>
                     </div>
 
-                    {/* Expression Cards with Live Image Thumbnail Preview */}
                     <div className="max-h-56 overflow-y-auto space-y-1.5">
                       {(activeChar.expressions || []).map((ex) => {
                         const isActiveExpr = activeChar.expression === ex.id;
@@ -5337,6 +6443,7 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => {
+                                if (!canEditActiveChar) return;
                                 const updated = {
                                   ...activeChar,
                                   expression: ex.id,
@@ -5349,7 +6456,6 @@ export default function App() {
                               }}
                               className="flex items-center gap-2.5 font-extrabold text-sky-900 text-left min-w-0 flex-1"
                             >
-                              {/* Expression Thumbnail Box */}
                               <div className="w-12 h-12 rounded-md border border-slate-300 bg-slate-100 overflow-hidden flex items-center justify-center shrink-0">
                                 {hasImg ? (
                                   <img
@@ -5378,8 +6484,8 @@ export default function App() {
                               </div>
                             </button>
 
-                            <div className="flex items-center gap-1 shrink-0">
-                              <label className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-bold cursor-pointer">
+                            {canEditActiveChar && (
+                              <label className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-bold cursor-pointer shrink-0">
                                 {hasImg ? '이미지 교체' : '이미지 등록'}
                                 <input
                                   type="file"
@@ -5393,7 +6499,8 @@ export default function App() {
                                         f,
                                         800,
                                         1200,
-                                        0.86
+                                        0.85,
+                                        false
                                       );
                                     const nextStandings = {
                                       ...personalStandings,
@@ -5414,137 +6521,423 @@ export default function App() {
                                   }}
                                 />
                               </label>
-                            </div>
+                            )}
                           </div>
                         );
                       })}
                     </div>
 
-                    {/* Add Custom Expression */}
-                    <div className="flex items-center gap-1 pt-1 border-t border-slate-200">
-                      <input
-                        type="text"
-                        value={newExprLabel}
-                        onChange={(e) => setNewExprLabel(e.target.value)}
-                        placeholder="새 표정 이름 (예: 미소, 분노)..."
-                        className="flex-1 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-[11px]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!newExprLabel.trim()) return;
-                          const nextExprs = [
-                            ...(activeChar.expressions || []),
-                            {
-                              id: `expr-${Date.now()}`,
-                              label: newExprLabel.trim(),
-                            },
-                          ];
-                          const updated = {
-                            ...activeChar,
-                            expressions: nextExprs,
-                          };
-                          setCharacters((prev) => ({
-                            ...prev,
-                            [activeChar.id]: updated,
-                          }));
-                          syncCharacterDoc(updated);
-                          setNewExprLabel('');
-                        }}
-                        className="px-2.5 py-1 rounded bg-sky-600 text-white font-bold text-[11px]"
-                      >
-                        + 표정 추가
-                      </button>
-                    </div>
+                    {canEditActiveChar && (
+                      <div className="flex items-center gap-1 pt-1 border-t border-slate-200">
+                        <input
+                          type="text"
+                          value={newExprLabel}
+                          onChange={(e) => setNewExprLabel(e.target.value)}
+                          placeholder="새 표정 이름 (예: 미소, 분노)..."
+                          className="flex-1 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!newExprLabel.trim()) return;
+                            const nextExprs = [
+                              ...(activeChar.expressions || []),
+                              {
+                                id: `expr-${Date.now()}`,
+                                label: newExprLabel.trim(),
+                              },
+                            ];
+                            const updated = {
+                              ...activeChar,
+                              expressions: nextExprs,
+                            };
+                            setCharacters((prev) => ({
+                              ...prev,
+                              [activeChar.id]: updated,
+                            }));
+                            syncCharacterDoc(updated);
+                            setNewExprLabel('');
+                          }}
+                          className="px-2.5 py-1 rounded bg-sky-600 text-white font-bold text-[11px]"
+                        >
+                          + 표정 추가
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 
-                {/* TAB C: COCOFOLIA JSON IMPORT */}
+                {/* TAB C: FULL COCOFOLIA JSON IMPORT (MAPS PARAMS, STATUS, COMMANDS & ADDS NEW CHARACTER) */}
                 {sheetTab === 'import' && (
                   <div className="space-y-2">
                     <p className="text-[11px] text-slate-600">
                       코코포리아(Cocofolia) 캐릭터 클립보드 JSON을 붙여넣으면
-                      이름과 기능치가 자동으로 반영됩니다.
+                      이름, 색상, 상태치(HP/MP/SAN), 특성치 및 채팅 팔레트
+                      기능치까지 모두 매핑하여 적용하거나 새 캐릭터로 추가할 수
+                      있습니다.
                     </p>
                     <textarea
                       rows={5}
                       value={cocImportJson}
                       onChange={(e) => setCocImportJson(e.target.value)}
-                      placeholder='{"kind":"character","data":{"name":"탐사자",...}}'
+                      placeholder='{"kind":"character","data":{"name":"탐사자","params":[...],"status":[...],"commands":"..."}}'
                       className="w-full bg-slate-50 border border-slate-300 rounded p-2 font-mono text-[11px]"
                     />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        try {
-                          const parsed = JSON.parse(cocImportJson);
-                          const d = parsed.data || parsed;
-                          const updated = {
-                            ...activeChar,
-                            name: d.name || activeChar.name,
-                            color: d.color || activeChar.color,
-                          };
-                          setCharacters((prev) => ({
-                            ...prev,
-                            [activeChar.id]: updated,
-                          }));
-                          syncCharacterDoc(updated);
-                          setCocImportJson('');
-                          showToast('코코포리아 JSON 데이터를 반영했습니다.');
-                        } catch {
-                          showToast('올바른 JSON 형식이 아닙니다.');
-                        }
-                      }}
-                      className="w-full py-1.5 rounded bg-sky-600 text-white font-bold"
-                    >
-                      JSON 데이터 적용하기
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!canEditActiveChar}
+                        onClick={() => {
+                          try {
+                            const parsed = JSON.parse(cocImportJson);
+                            const d = parsed.data || parsed;
+                            const nextStats = { ...(activeChar.stats || {}) };
+                            const nextSkills = [];
+
+                            (d.params || []).forEach((p) => {
+                              const k = String(p.label || '').toUpperCase();
+                              const v = parseInt(p.value, 10);
+                              if (isNaN(v)) return;
+                              if (nextStats[k] !== undefined) nextStats[k] = v;
+                              else
+                                nextSkills.push({
+                                  name: p.label,
+                                  value: v,
+                                  checked: false,
+                                });
+                            });
+
+                            String(d.commands || '')
+                              .split('\n')
+                              .forEach((line) => {
+                                const m = line.match(
+                                  /CC\s*<=\s*(\d+)\s*(?:\[([^\]]+)\]|(.+))?/i
+                                );
+                                if (m) {
+                                  const val = parseInt(m[1], 10);
+                                  const nm = (m[2] || m[3] || '').trim();
+                                  if (
+                                    nm &&
+                                    !nextSkills.some((s) => s.name === nm)
+                                  ) {
+                                    nextSkills.push({
+                                      name: nm,
+                                      value: val,
+                                      checked: false,
+                                    });
+                                  }
+                                }
+                              });
+
+                            let nextHp = activeChar.hp;
+                            let nextMaxHp = activeChar.maxHp;
+                            let nextMp = activeChar.mp;
+                            let nextMaxMp = activeChar.maxMp;
+                            let nextSan = activeChar.san;
+                            let nextMaxSan = activeChar.maxSan;
+                            let nextLuck = activeChar.luck;
+
+                            (d.status || []).forEach((st) => {
+                              const lbl = String(st.label || '').toUpperCase();
+                              const v = parseInt(st.value, 10);
+                              const mx = parseInt(st.max, 10);
+                              if (lbl === 'HP') {
+                                if (!isNaN(v)) nextHp = v;
+                                if (!isNaN(mx)) nextMaxHp = mx;
+                              } else if (lbl === 'MP') {
+                                if (!isNaN(v)) nextMp = v;
+                                if (!isNaN(mx)) nextMaxMp = mx;
+                              } else if (lbl === 'SAN' || lbl === '이성') {
+                                if (!isNaN(v)) nextSan = v;
+                                if (!isNaN(mx)) nextMaxSan = mx;
+                              } else if (lbl === 'LUCK' || lbl === '행운') {
+                                if (!isNaN(v)) nextLuck = v;
+                              }
+                            });
+
+                            const updated = {
+                              ...activeChar,
+                              name: d.name || activeChar.name,
+                              color: d.color || activeChar.color,
+                              hp: nextHp,
+                              maxHp: nextMaxHp,
+                              mp: nextMp,
+                              maxMp: nextMaxMp,
+                              san: nextSan,
+                              maxSan: nextMaxSan,
+                              luck: nextLuck,
+                              stats: nextStats,
+                              skills:
+                                nextSkills.length > 0
+                                  ? nextSkills
+                                  : activeChar.skills,
+                            };
+                            setCharacters((prev) => ({
+                              ...prev,
+                              [activeChar.id]: updated,
+                            }));
+                            syncCharacterDoc(updated);
+                            setCocImportJson('');
+                            showToast(
+                              '현재 시트에 코코포리아 데이터를 덮어썼습니다.'
+                            );
+                          } catch {
+                            showToast('올바른 코코포리아 JSON 형식이 아닙니다.');
+                          }
+                        }}
+                        className="flex-1 py-1.5 rounded bg-slate-700 hover:bg-slate-600 disabled:bg-slate-300 text-white font-bold"
+                      >
+                        현재 시트에 덮어쓰기
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          try {
+                            const parsed = JSON.parse(cocImportJson);
+                            const d = parsed.data || parsed;
+                            const newId = `char-${Date.now()}`;
+                            const nextStats = {
+                              STR: 50,
+                              CON: 50,
+                              SIZ: 50,
+                              DEX: 50,
+                              APP: 50,
+                              INT: 60,
+                              POW: 60,
+                              EDU: 60,
+                            };
+                            const nextSkills = [];
+
+                            (d.params || []).forEach((p) => {
+                              const k = String(p.label || '').toUpperCase();
+                              const v = parseInt(p.value, 10);
+                              if (isNaN(v)) return;
+                              if (nextStats[k] !== undefined) nextStats[k] = v;
+                              else
+                                nextSkills.push({
+                                  name: p.label,
+                                  value: v,
+                                  checked: false,
+                                });
+                            });
+
+                            String(d.commands || '')
+                              .split('\n')
+                              .forEach((line) => {
+                                const m = line.match(
+                                  /CC\s*<=\s*(\d+)\s*(?:\[([^\]]+)\]|(.+))?/i
+                                );
+                                if (m) {
+                                  const val = parseInt(m[1], 10);
+                                  const nm = (m[2] || m[3] || '').trim();
+                                  if (
+                                    nm &&
+                                    !nextSkills.some((s) => s.name === nm)
+                                  ) {
+                                    nextSkills.push({
+                                      name: nm,
+                                      value: val,
+                                      checked: false,
+                                    });
+                                  }
+                                }
+                              });
+
+                            let nextHp = 10;
+                            let nextMaxHp = 10;
+                            let nextMp = 12;
+                            let nextMaxMp = 12;
+                            let nextSan = 60;
+                            let nextMaxSan = 99;
+                            let nextLuck = 50;
+
+                            (d.status || []).forEach((st) => {
+                              const lbl = String(st.label || '').toUpperCase();
+                              const v = parseInt(st.value, 10);
+                              const mx = parseInt(st.max, 10);
+                              if (lbl === 'HP') {
+                                if (!isNaN(v)) nextHp = v;
+                                if (!isNaN(mx)) nextMaxHp = mx;
+                              } else if (lbl === 'MP') {
+                                if (!isNaN(v)) nextMp = v;
+                                if (!isNaN(mx)) nextMaxMp = mx;
+                              } else if (lbl === 'SAN' || lbl === '이성') {
+                                if (!isNaN(v)) nextSan = v;
+                                if (!isNaN(mx)) nextMaxSan = mx;
+                              } else if (lbl === 'LUCK' || lbl === '행운') {
+                                if (!isNaN(v)) nextLuck = v;
+                              }
+                            });
+
+                            const created = {
+                              ...INITIAL_CHARACTERS['char-ho1'],
+                              id: newId,
+                              ownerSeat: userRole,
+                              name: d.name || '새 탐사자',
+                              color: d.color || '#0284c7',
+                              x: 540,
+                              y: 320,
+                              hp: nextHp,
+                              maxHp: nextMaxHp,
+                              mp: nextMp,
+                              maxMp: nextMaxMp,
+                              san: nextSan,
+                              maxSan: nextMaxSan,
+                              luck: nextLuck,
+                              stats: nextStats,
+                              skills:
+                                nextSkills.length > 0
+                                  ? nextSkills
+                                  : INITIAL_CHARACTERS['char-ho1'].skills,
+                            };
+                            setCharacters((prev) => ({
+                              ...prev,
+                              [newId]: created,
+                            }));
+                            setActiveCharId(newId);
+                            syncCharacterDoc(created);
+                            setCocImportJson('');
+                            showToast(
+                              `'${created.name}' 새 캐릭터가 추가되었습니다!`
+                            );
+                          } catch {
+                            showToast('올바른 코코포리아 JSON 형식이 아닙니다.');
+                          }
+                        }}
+                        className="flex-1 py-1.5 rounded bg-sky-600 hover:bg-sky-500 text-white font-bold"
+                      >
+                        + 새 캐릭터로 추가
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
             </MapFloatingWindow>
           )}
 
-          {/* 6. LOG VIEWER WINDOW */}
+          {/* 6. LOG VIEWER WINDOW (TXT / HTML EXPORT + FILE UPLOAD + ROOM BACKUP RESTORE) */}
           {logViewerOpen && (
             <MapFloatingWindow
               title="세션 채팅 · 판정 로그 뷰어"
               icon={<BookOpen className="w-3.5 h-3.5 text-sky-600" />}
               initialPos={{ x: 300, y: 76 }}
-              initialWidth={480}
+              initialWidth={500}
               onClose={() => setLogViewerOpen(false)}
               headerExtra={
-                <button
-                  type="button"
-                  onClick={() => {
-                    const txt = (importedLogs || messages)
-                      .map(
-                        (m) =>
-                          `[${m.time || ''}] ${m.senderName}: ${m.text}${
-                            m.diceResult
-                              ? ` -> ${m.diceResult.total} (${m.diceResult.tier})`
-                              : ''
-                          }`
-                      )
-                      .join('\n');
-                    const blob = new Blob([txt], {
-                      type: 'text/plain;charset=utf-8',
-                    });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = `${roomId}_session_log.txt`;
-                    a.click();
-                    URL.revokeObjectURL(url);
-                  }}
-                  className="px-2 py-0.5 rounded bg-sky-600 text-white font-bold text-[10px] flex items-center gap-1"
-                >
-                  <Download className="w-3 h-3" />
-                  <span>TXT 저장</span>
-                </button>
+                <div className="flex items-center gap-1">
+                  <label
+                    title="저장된 로그(.txt/.json) 또는 방 백업(.json) 불러오기"
+                    className="px-2 py-0.5 rounded bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-[10px] flex items-center gap-1 cursor-pointer"
+                  >
+                    <FolderUp className="w-3 h-3" />
+                    <span>불러오기</span>
+                    <input
+                      type="file"
+                      accept=".txt,.json,text/plain,application/json"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (!f) return;
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                          const raw = String(reader.result || '');
+                          try {
+                            const parsed = JSON.parse(raw);
+                            if (parsed.messages && Array.isArray(parsed.messages)) {
+                              setImportedLogs(parsed.messages);
+                              if (
+                                isGm &&
+                                parsed.characters &&
+                                parsed.handouts &&
+                                parsed.scenes
+                              ) {
+                                setCharacters(parsed.characters);
+                                setHandouts(parsed.handouts);
+                                setScenes(parsed.scenes);
+                                showToast(
+                                  '방 백업 JSON에서 캐릭터·단서·장면·로그를 복원했습니다!'
+                                );
+                              } else {
+                                showToast('로그 JSON 파일을 불러왔습니다.');
+                              }
+                              return;
+                            }
+                          } catch {
+                            // Parse as plain text lines
+                          }
+                          const lines = raw
+                            .split('\n')
+                            .filter(Boolean)
+                            .map((ln, idx) => ({
+                              id: `imp-${idx}`,
+                              channelId: 'main',
+                              senderName: 'ARCHIVE',
+                              senderColor: '#0284c7',
+                              text: ln,
+                              time: '',
+                            }));
+                          setImportedLogs(lines);
+                          showToast(`'${f.name}' 로그를 열람 중입니다.`);
+                        };
+                        reader.readAsText(f, 'utf-8');
+                      }}
+                    />
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const list = importedLogs || messages;
+                      const htmlRows = list
+                        .map(
+                          (m) =>
+                            `<p style="color:${
+                              m.senderColor || '#0284c7'
+                            };margin:6px 0;"><span>[${
+                              m.channelId || 'main'
+                            }]</span> <b>${m.senderName}</b> : <span>${
+                              m.text
+                            }${
+                              m.diceResult
+                                ? ` → <b>${m.diceResult.total} (${m.diceResult.tier})</b>`
+                                : ''
+                            }</span></p>`
+                        )
+                        .join('\n');
+                      const htmlDoc = `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>${roomTitle}</title></head><body style="font-family:sans-serif;padding:20px;background:#f8fafc;"><h2>${roomTitle}</h2>${htmlRows}</body></html>`;
+                      const blob = new Blob([htmlDoc], {
+                        type: 'text/html;charset=utf-8',
+                      });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `${roomId}_session_log.html`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                    className="px-2 py-0.5 rounded bg-sky-600 text-white font-bold text-[10px] flex items-center gap-1"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>HTML 저장</span>
+                  </button>
+                </div>
               }
             >
               <div className="space-y-2">
+                {importedLogs && (
+                  <div className="px-2.5 py-1 rounded bg-amber-50 border border-amber-300 flex items-center justify-between text-[11px] font-bold text-amber-900">
+                    <span>📂 불러온 외부 로그 파일을 열람 중입니다.</span>
+                    <button
+                      type="button"
+                      onClick={() => setImportedLogs(null)}
+                      className="underline text-amber-800"
+                    >
+                      현재 세션으로 복귀
+                    </button>
+                  </div>
+                )}
+
                 <div className="flex items-center gap-1.5">
                   <input
                     type="text"
@@ -5605,7 +6998,7 @@ export default function App() {
         </main>
 
         {/* --------------------------------------------------------------------
-            RIGHT CHAT & DICE ROLLING PANEL
+            RIGHT CHAT & DICE ROLLING PANEL (RESPONSIVE + CLOSE BUTTON + EDIT + PALETTE)
             -------------------------------------------------------------------- */}
         {rightChatOpen ? (
           <aside
@@ -5613,11 +7006,11 @@ export default function App() {
               if (uiEditMode) setUiSkinModalKey('chatBg');
             }}
             style={getCustomBgStyle(personalUiTheme.chatBg, 0.94)}
-            className={`w-80 sm:w-96 h-full bg-white border-l border-slate-300 flex flex-col shrink-0 z-20 ${
+            className={`w-[88vw] sm:w-96 h-full bg-white border-l border-slate-300 flex flex-col shrink-0 z-20 ${
               uiEditMode ? 'ring-2 ring-inset ring-sky-500 cursor-pointer' : ''
             }`}
           >
-            {/* Channel Tabs + Notification Chime Toggle + Quick Sheet Icon */}
+            {/* Channel Tabs + Notification Chime Toggle + Quick Sheet + Close Panel */}
             <div className="px-2 pt-2 bg-slate-100 border-b border-slate-300 flex items-center gap-1 overflow-x-auto relative">
               {visibleChannels.map((ch) => {
                 const active = activeChannelId === ch.id;
@@ -5626,7 +7019,7 @@ export default function App() {
                     key={ch.id}
                     type="button"
                     onClick={() => setActiveChannelId(ch.id)}
-                    className={`px-3 py-2 text-xs font-extrabold border-b-2 shrink-0 transition ${
+                    className={`px-2.5 py-2 text-xs font-extrabold border-b-2 shrink-0 transition ${
                       active
                         ? 'border-sky-600 text-sky-700 bg-white rounded-t-md'
                         : 'border-transparent text-slate-500 hover:text-slate-900'
@@ -5650,7 +7043,6 @@ export default function App() {
                 <Plus className="w-3.5 h-3.5" />
               </button>
 
-              {/* Right Icons: Chime Bell Toggle + Investigator Sheet Quick Button */}
               <div className="ml-auto flex items-center gap-1 shrink-0 pb-1">
                 <button
                   type="button"
@@ -5671,7 +7063,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setSheetWindowOpen((v) => !v)}
-                  title="내 탐사자 시트 열기"
+                  title="탐사자 시트 열기"
                   className={`px-2 py-1 rounded border text-[11px] font-extrabold flex items-center gap-1 transition ${
                     sheetWindowOpen
                       ? 'bg-sky-600 text-white border-sky-700'
@@ -5681,14 +7073,22 @@ export default function App() {
                   <FileText className="w-3.5 h-3.5" />
                   <span>시트</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setRightChatOpen(false)}
+                  title="채팅창 접기"
+                  className="p-1.5 rounded hover:bg-slate-200 text-slate-500"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
               </div>
             </div>
 
-            {/* Add Channel Popover */}
+            {/* Add Channel Popover with HO1~HO4 Target Chips */}
             {addChannelOpen && (
               <div className="p-2.5 bg-sky-50 border-b border-sky-200 text-xs space-y-2">
                 <div className="font-extrabold text-sky-900">
-                  새 대화 탭 만들기
+                  새 대화 / 귓속말 탭 만들기
                 </div>
                 <input
                   type="text"
@@ -5697,23 +7097,57 @@ export default function App() {
                   placeholder="탭 이름 (예: 비밀 작전회의)"
                   className="w-full bg-white border border-slate-300 rounded px-2 py-1"
                 />
+                <div className="flex flex-wrap items-center gap-1">
+                  {['ho1', 'ho2', 'ho3', 'ho4'].map((seatKey) => {
+                    const selected = newChannelTargets.includes(seatKey);
+                    return (
+                      <button
+                        key={seatKey}
+                        type="button"
+                        onClick={() => {
+                          setNewChannelType('whisper');
+                          setNewChannelTargets((prev) =>
+                            prev.includes(seatKey)
+                              ? prev.filter((s) => s !== seatKey)
+                              : [...prev, seatKey]
+                          );
+                        }}
+                        className={`px-2 py-0.5 rounded border text-[10px] font-black uppercase ${
+                          selected && newChannelType === 'whisper'
+                            ? 'bg-sky-600 text-white border-sky-700'
+                            : 'bg-white text-slate-600 border-slate-300'
+                        }`}
+                      >
+                        {seatKey}
+                      </button>
+                    );
+                  })}
+                </div>
                 <div className="flex items-center justify-between gap-2">
                   <select
                     value={newChannelType}
                     onChange={(e) => setNewChannelType(e.target.value)}
                     className="bg-white border border-slate-300 rounded px-2 py-1 text-[11px]"
                   >
-                    <option value="whisper">비밀 귓말 탭</option>
+                    <option value="whisper">선택 대상 비밀 탭</option>
                     {isGm && <option value="public">전체 공용 탭</option>}
                   </select>
                   <button
                     type="button"
                     onClick={() => {
-                      const label = newChannelName.trim() || '비밀 귓말';
+                      const targets =
+                        newChannelTargets.length > 0
+                          ? newChannelTargets
+                          : [isGm ? 'ho1' : userRole];
+                      const label =
+                        newChannelName.trim() ||
+                        (newChannelType === 'public'
+                          ? '공용 채널'
+                          : `비밀(${targets.join('/').toUpperCase()})`);
                       const allowed =
                         newChannelType === 'public'
                           ? ['all']
-                          : Array.from(new Set(['gm', ...newChannelTargets]));
+                          : Array.from(new Set(['gm', ...targets]));
                       const created = {
                         id: `ch-${Date.now()}`,
                         label,
@@ -5736,93 +7170,169 @@ export default function App() {
 
             {/* Chat Message Feed */}
             <div className="flex-1 overflow-y-auto p-3 space-y-2.5 bg-slate-50/60 select-text">
-              {visibleMessages.map((m) => (
-                <div
-                  key={m.id}
-                  className="bg-white border border-slate-200 rounded-xl p-2.5 shadow-2xs space-y-1 group"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        style={{ backgroundColor: m.senderColor || '#0284c7' }}
-                        className="w-2 h-2 rounded-full shrink-0"
-                      />
-                      <span
-                        style={{ color: m.senderColor || '#0284c7' }}
-                        className="text-xs font-black truncate"
-                      >
-                        {m.senderName}
-                      </span>
-                      {m.isSecret && (
-                        <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 text-[9px] font-extrabold">
-                          시크릿
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <span className="text-[10px] text-slate-400 font-mono">
-                        {m.time}
-                      </span>
-                      {isGm && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMessages((prev) =>
-                              prev.filter((item) => item.id !== m.id)
-                            );
-                            broadcastEvent('DELETE_MSG', { id: m.id });
-                            if (db && roomId) {
-                              deleteDoc(
-                                doc(
-                                  db,
-                                  'artifacts',
-                                  APP_NAMESPACE,
-                                  'public',
-                                  'data',
-                                  `room_${roomId}_msgs`,
-                                  m.id
-                                )
-                              ).catch(() => {});
-                            }
-                          }}
-                          className="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-rose-600 transition"
+              {visibleMessages.map((m) => {
+                const canEditMsg =
+                  isGm || m.authorUserId === currentUser?.id;
+                const isEditingThis = editingMsgId === m.id;
+                return (
+                  <div
+                    key={m.id}
+                    className="bg-white border border-slate-200 rounded-xl p-2.5 shadow-2xs space-y-1 group"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          style={{ backgroundColor: m.senderColor || '#0284c7' }}
+                          className="w-2 h-2 rounded-full shrink-0"
+                        />
+                        <span
+                          style={{ color: m.senderColor || '#0284c7' }}
+                          className="text-xs font-black truncate"
                         >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      )}
+                          {m.senderName}
+                        </span>
+                        {m.isSecret && (
+                          <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 text-[9px] font-extrabold">
+                            시크릿
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span className="text-[10px] text-slate-400 font-mono">
+                          {m.time}
+                        </span>
+                        {canEditMsg && !m.diceResult && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingMsgId(m.id);
+                              setEditingMsgDraft(m.text);
+                            }}
+                            title="메시지 수정"
+                            className="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-sky-600 transition"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                          </button>
+                        )}
+                        {isGm && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMessages((prev) =>
+                                prev.filter((item) => item.id !== m.id)
+                              );
+                              broadcastEvent('DELETE_MSG', { id: m.id });
+                              if (db && roomId) {
+                                deleteDoc(
+                                  doc(
+                                    db,
+                                    'artifacts',
+                                    APP_NAMESPACE,
+                                    'public',
+                                    'data',
+                                    `room_${roomId}_msgs`,
+                                    m.id
+                                  )
+                                ).catch((err) =>
+                                  handleFirestoreWriteError(err, '메시지 삭제')
+                                );
+                              }
+                            }}
+                            title="메시지 삭제"
+                            className="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-rose-600 transition"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
 
-                  <div className="text-xs text-slate-800 leading-relaxed whitespace-pre-wrap break-words">
-                    {m.text}
-                  </div>
-
-                  {m.diceResult && (
-                    <div className="mt-1.5 p-2 rounded-lg bg-slate-900 text-white flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-[10px] text-sky-300 font-mono truncate">
-                          {m.diceResult.formula}
-                        </div>
-                        <div className="text-base font-black font-mono">
-                          결과: {m.diceResult.total}
+                    {isEditingThis ? (
+                      <div className="space-y-1">
+                        <textarea
+                          rows={2}
+                          value={editingMsgDraft}
+                          onChange={(e) => setEditingMsgDraft(e.target.value)}
+                          className="w-full bg-slate-50 border border-sky-500 rounded p-1.5 text-xs"
+                        />
+                        <div className="flex justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setEditingMsgId(null)}
+                            className="px-2 py-0.5 rounded bg-slate-200 text-[10px] font-bold"
+                          >
+                            취소
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const updated = {
+                                ...m,
+                                text: editingMsgDraft.trim() || m.text,
+                              };
+                              setMessages((prev) =>
+                                prev.map((item) =>
+                                  item.id === m.id ? updated : item
+                                )
+                              );
+                              syncMessageDoc(updated);
+                              setEditingMsgId(null);
+                            }}
+                            className="px-2 py-0.5 rounded bg-sky-600 text-white text-[10px] font-bold"
+                          >
+                            저장
+                          </button>
                         </div>
                       </div>
-                      {m.diceResult.tier && (
-                        <span
-                          style={{ backgroundColor: m.diceResult.badgeColor }}
-                          className="px-2 py-1 rounded-md text-[10px] font-black shrink-0"
-                        >
-                          {m.diceResult.tier}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-              ))}
+                    ) : (
+                      <div className="text-xs text-slate-800 leading-relaxed whitespace-pre-wrap break-words">
+                        {m.text}
+                      </div>
+                    )}
+
+                    {m.diceResult && (
+                      <div className="mt-1.5 p-2 rounded-lg bg-slate-900 text-white space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-[10px] text-sky-300 font-mono truncate">
+                              {m.diceResult.formula}
+                            </div>
+                            <div className="text-base font-black font-mono">
+                              결과: {m.diceResult.total}
+                            </div>
+                          </div>
+                          {m.diceResult.tier && (
+                            <span
+                              style={{ backgroundColor: m.diceResult.badgeColor }}
+                              className="px-2 py-1 rounded-md text-[10px] font-black shrink-0"
+                            >
+                              {m.diceResult.tier}
+                            </span>
+                          )}
+                        </div>
+                        {m.diceResult.canPush &&
+                          m.diceResult.pushCommand &&
+                          m.authorUserId === currentUser?.id && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                executeChatOrCommand(m.diceResult.pushCommand)
+                              }
+                              className="w-full py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-extrabold text-[10px] flex items-center justify-center gap-1"
+                            >
+                              <ShieldAlert className="w-3 h-3" />
+                              <span>판정 밀어붙이기 (Push Roll)</span>
+                            </button>
+                          )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
               <div ref={chatEndRef} />
             </div>
 
-            {/* Chat Input & Macro Composer */}
+            {/* Chat Input, Typing Alert, Autocomplete & Macro Palette */}
             <div
               onClick={(e) => {
                 if (uiEditMode) {
@@ -5831,16 +7341,68 @@ export default function App() {
                 }
               }}
               style={getCustomBgStyle(personalUiTheme.composerBg, 0.94)}
-              className="p-2.5 bg-white border-t border-slate-300 space-y-2"
+              className="p-2.5 bg-white border-t border-slate-300 space-y-1.5 relative"
             >
-              {/* Speaker, Expression & Secret Roll Row */}
+              {/* Typing Indicator */}
+              {typingAlert && (
+                <div className="text-[10px] font-bold text-sky-600 animate-pulse">
+                  ✎ {typingAlert.name} 님이 입력 중...
+                </div>
+              )}
+
+              {/* @Skill Autocomplete Popup */}
+              {skillAutocompleteList.length > 0 && (
+                <div className="bg-white border border-sky-400 rounded-lg shadow-lg p-1 flex flex-wrap gap-1">
+                  {skillAutocompleteList.map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={() => {
+                        executeChatOrCommand(`@${item.label}`);
+                        setChatInput('');
+                      }}
+                      className="px-2 py-0.5 rounded bg-sky-50 hover:bg-sky-600 hover:text-white text-sky-900 font-bold text-[10px] border border-sky-200"
+                    >
+                      @{item.label} ({item.value}%)
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Expandable CoC 7e Rule Palette */}
+              {paletteOpen && (
+                <div className="p-2 rounded-lg bg-slate-50 border border-slate-300 grid grid-cols-3 gap-1 text-[10px] font-extrabold">
+                  {[
+                    { label: '보너스 +1', cmd: 'CC1<=60' },
+                    { label: '페널티 -1', cmd: 'CC-1<=60' },
+                    { label: 'SAN 1/1d6', cmd: '/san 1/1d6' },
+                    { label: '행운 5 소비', cmd: '/luck 5' },
+                    { label: '대항 판정', cmd: '/opposed 60 vs 50' },
+                    { label: '합동 판정', cmd: '/combine 60 50' },
+                  ].map((p) => (
+                    <button
+                      key={p.label}
+                      type="button"
+                      onClick={() => {
+                        setChatInput(p.cmd);
+                        setPaletteOpen(false);
+                      }}
+                      className="px-2 py-1 rounded bg-white hover:bg-sky-50 border border-slate-200 text-slate-700 truncate"
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Speaker (Owned Characters Only for Players), Expression & Secret Roll */}
               <div className="flex items-center justify-between gap-1.5">
                 <select
-                  value={activeCharId}
+                  value={activeChar?.id || ''}
                   onChange={(e) => setActiveCharId(e.target.value)}
                   className="bg-slate-50 border border-slate-300 rounded px-2 py-1 text-xs font-extrabold text-slate-900 max-w-[145px]"
                 >
-                  {Object.values(characters).map((c) => (
+                  {ownedCharacters.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}
                     </option>
@@ -5850,7 +7412,7 @@ export default function App() {
                 <select
                   value={activeChar?.expression || 'normal'}
                   onChange={(e) => {
-                    if (!activeChar) return;
+                    if (!activeChar || !canEditActiveChar) return;
                     const updated = {
                       ...activeChar,
                       expression: e.target.value,
@@ -5863,13 +7425,13 @@ export default function App() {
                   }}
                   className="bg-slate-50 border border-slate-300 rounded px-2 py-1 text-[11px] font-bold text-slate-700"
                 >
-                  {(activeChar?.expressions || [{ id: 'normal', label: '기본' }]).map(
-                    (ex) => (
-                      <option key={ex.id} value={ex.id}>
-                        {ex.label}
-                      </option>
-                    )
-                  )}
+                  {(
+                    activeChar?.expressions || [{ id: 'normal', label: '기본' }]
+                  ).map((ex) => (
+                    <option key={ex.id} value={ex.id}>
+                      {ex.label}
+                    </option>
+                  ))}
                 </select>
 
                 <button
@@ -5885,7 +7447,7 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Quick Dice Macros */}
+              {/* Quick Dice Macros & Palette Toggle */}
               <div className="flex items-center gap-1 overflow-x-auto pb-0.5 text-[10px] font-extrabold">
                 {['/r 1d100', '@관찰력', '@이성', '@운'].map((macro) => (
                   <button
@@ -5897,15 +7459,36 @@ export default function App() {
                     {macro}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => setPaletteOpen((v) => !v)}
+                  className="ml-auto px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 shrink-0"
+                >
+                  팔레트
+                </button>
               </div>
 
-              {/* Message Textarea + Send Button */}
+              {/* Message Textarea with Korean IME Composition Guard + Send Button */}
               <div className="flex items-end gap-1.5">
                 <textarea
                   rows={2}
                   value={chatInput}
-                  onChange={(e) => setChatInput(e.target.value)}
+                  onChange={(e) => {
+                    setChatInput(e.target.value);
+                    const now = Date.now();
+                    if (now - lastTypingEmitRef.current > 2200) {
+                      lastTypingEmitRef.current = now;
+                      syncMetaDoc('typing', {
+                        typingStatus: {
+                          userId: currentUser?.id,
+                          name: activeChar?.name || currentUser?.nickname,
+                          ts: now,
+                        },
+                      });
+                    }
+                  }}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent?.isComposing || e.keyCode === 229) return;
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
                       if (!chatInput.trim()) return;
@@ -5913,7 +7496,7 @@ export default function App() {
                       setChatInput('');
                     }
                   }}
-                  placeholder="대사 또는 판정식 입력 (/r 1d100, @관찰력)"
+                  placeholder="대사 또는 판정식 입력 (/r 1d100, @관찰력, /san 1/1d6)"
                   className="flex-1 bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 resize-none focus:outline-none focus:border-sky-600"
                 />
                 <button
@@ -5935,6 +7518,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setRightChatOpen(true)}
+            title="채팅창 펼치기"
             className="absolute right-0 top-1/2 -translate-y-1/2 z-30 bg-white border border-r-0 border-slate-300 rounded-l-lg px-1.5 py-4 shadow-md text-slate-600 hover:text-sky-600"
           >
             <ChevronLeft className="w-4 h-4" />
@@ -5943,10 +7527,10 @@ export default function App() {
       </div>
 
       {/* ======================================================================
-          MODALS: HANDOUT DETAIL / EDITOR, PERSONAL ASSET VAULT, UI SKIN, RESET
+          MODALS: HANDOUT DETAIL (WITH HIGHLIGHTER) / EDITOR, SKIN VAULT, RESET
           ====================================================================== */}
 
-      {/* Handout Detail Modal */}
+      {/* Handout Detail Modal with Clue Highlighter */}
       {activeHandout && (
         <div
           onClick={() => setActiveHandoutId(null)}
@@ -5976,11 +7560,78 @@ export default function App() {
                   className="w-full max-h-64 object-contain rounded-lg border border-slate-200"
                 />
               )}
-              <p className="text-sm leading-relaxed text-slate-800 whitespace-pre-wrap">
+              <p
+                onMouseUp={() => {
+                  const sel = window.getSelection()?.toString().trim() || '';
+                  if (sel) setHandoutSelectionText(sel);
+                }}
+                className="text-sm leading-relaxed text-slate-800 whitespace-pre-wrap"
+              >
                 {activeHandout.summary}
               </p>
+
+              {/* Saved Highlighter Excerpts */}
+              {(activeHandout.highlights || []).length > 0 && (
+                <div className="pt-2 border-t border-slate-200 space-y-1">
+                  <div className="text-[10px] font-extrabold text-amber-800">
+                    🖍 형광펜 표시된 핵심 단서
+                  </div>
+                  {(activeHandout.highlights || []).map((hl, idx) => (
+                    <div
+                      key={idx}
+                      className="px-2.5 py-1 rounded bg-amber-100/90 border border-amber-300 text-amber-950 font-bold flex items-center justify-between gap-2"
+                    >
+                      <span>“{hl}”</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextHl = activeHandout.highlights.filter(
+                            (_, i) => i !== idx
+                          );
+                          const updated = {
+                            ...activeHandout,
+                            highlights: nextHl,
+                          };
+                          setHandouts((prev) =>
+                            prev.map((h) => (h.id === updated.id ? updated : h))
+                          );
+                          syncHandoutDoc(updated);
+                        }}
+                        className="text-amber-700 hover:text-rose-700"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-            <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
+            <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              {handoutSelectionText && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextHl = Array.from(
+                      new Set([
+                        ...(activeHandout.highlights || []),
+                        handoutSelectionText,
+                      ])
+                    );
+                    const updated = { ...activeHandout, highlights: nextHl };
+                    setHandouts((prev) =>
+                      prev.map((h) => (h.id === updated.id ? updated : h))
+                    );
+                    syncHandoutDoc(updated);
+                    setHandoutSelectionText('');
+                    showToast('선택한 문구에 형광펜을 표시했습니다.');
+                  }}
+                  className="px-2.5 py-1.5 rounded bg-amber-400 hover:bg-amber-300 text-amber-950 font-extrabold flex items-center gap-1"
+                >
+                  <Highlighter className="w-3.5 h-3.5" />
+                  <span>선택 문구 형광펜</span>
+                </button>
+              )}
+
               {!isGm && activeHandout.visibility.includes('all') && (
                 <button
                   type="button"
@@ -6042,7 +7693,9 @@ export default function App() {
                             `room_${roomId}_hos`,
                             activeHandout.id
                           )
-                        ).catch(() => {});
+                        ).catch((err) =>
+                          handleFirestoreWriteError(err, '단서 삭제')
+                        );
                       }
                       setActiveHandoutId(null);
                     }}
@@ -6138,7 +7791,8 @@ export default function App() {
                       f,
                       900,
                       900,
-                      0.82
+                      0.8,
+                      true
                     );
                     setHoImgDraft(dataUrl);
                   }}
@@ -6162,6 +7816,7 @@ export default function App() {
                       visibility: hoVisDraft.length ? hoVisDraft : ['all'],
                       summary: hoSummaryDraft.trim(),
                       imageUrl: hoImgDraft,
+                      highlights: editingHandout?.highlights || [],
                       acknowledgedBy: editingHandout?.acknowledgedBy || [],
                     };
                     setHandouts((prev) =>
@@ -6241,7 +7896,8 @@ export default function App() {
                             f,
                             1400,
                             900,
-                            0.84
+                            0.84,
+                            false
                           );
                           const nextTheme = {
                             ...personalUiTheme,
@@ -6275,7 +7931,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Custom Reset Confirmation Modal (Replaces window.confirm) */}
+      {/* Custom Reset Confirmation Modal (Chunked <=450 Firestore Batch Deletion) */}
       {resetConfirmOpen && (
         <div
           onClick={() => setResetConfirmOpen(false)}
@@ -6303,7 +7959,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={async () => {
-                  localStorage.removeItem(getRoomCacheKey(roomId));
+                  await idbDelete(`room_cache_v4_${roomId}`);
                   setCharacters(INITIAL_CHARACTERS);
                   setMessages(INITIAL_MESSAGES);
                   setHandouts(INITIAL_HANDOUTS);
@@ -6314,13 +7970,14 @@ export default function App() {
                   setCutinPresets(INITIAL_CUTIN_PRESETS);
                   if (db && roomId) {
                     try {
-                      const batch = writeBatch(db);
+                      const allRefs = [];
                       for (const sub of [
                         'chars',
                         'msgs',
                         'hos',
                         'scenes',
                         'meta',
+                        'bgm_chunks',
                       ]) {
                         const snap = await getDocs(
                           collection(
@@ -6332,11 +7989,18 @@ export default function App() {
                             `room_${roomId}_${sub}`
                           )
                         );
-                        snap.forEach((d) => batch.delete(d.ref));
+                        snap.forEach((d) => allRefs.push(d.ref));
                       }
-                      await batch.commit();
-                    } catch {
-                      // Ignore
+                      // Commit in safe chunks of 450 operations (below Firestore 500 limit)
+                      for (let i = 0; i < allRefs.length; i += 450) {
+                        const batch = writeBatch(db);
+                        allRefs
+                          .slice(i, i + 450)
+                          .forEach((ref) => batch.delete(ref));
+                        await batch.commit();
+                      }
+                    } catch (err) {
+                      handleFirestoreWriteError(err, '방 초기화');
                     }
                   }
                   setResetConfirmOpen(false);
