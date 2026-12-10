@@ -2163,6 +2163,15 @@ const GAME_THEME_CSS = `
     linear-gradient(to bottom, rgba(0,71,255,0.06) 1px, transparent 1px);
   background-size:28px 28px;
 }
+.blueprint-stripes{
+  background-image:repeating-linear-gradient(-45deg,#0047ff,#0047ff 3px,transparent 3px,transparent 7px);
+}
+.blueprint-barcode{
+  background-image:repeating-linear-gradient(90deg,currentColor 0,currentColor 1.5px,transparent 1.5px,transparent 3.5px,currentColor 3.5px,currentColor 4.5px,transparent 4.5px,transparent 8px);
+}
+.blueprint-star-spark{
+  clip-path:polygon(50% 0%,60% 40%,100% 50%,60% 60%,50% 100%,40% 60%,0% 50%,40% 40%);
+}
 .gamefx{--ac:#38e1ff;--ln:rgba(56,225,255,.32);--bg:rgba(7,14,26,.92);--tx:#e6f4ff;--mu:#8fb3c9;
   font-family:'Rajdhani','Noto Sans KR',sans-serif;color:var(--tx);background:#050811}
 .gamefx main{background:radial-gradient(ellipse at 50% -10%,#0d2b52 0%,#060b16 72%)!important}
@@ -3936,45 +3945,80 @@ export default function App() {
         }min-h-screen w-full blueprint-grid-bg flex items-center justify-center p-4 font-sans text-slate-900 relative overflow-hidden`}
       >
         <style>{GAME_THEME_CSS}</style>
-        {/* Architectural Corner Registration Marks */}
-        <div className="pointer-events-none fixed inset-4 border border-[#0047ff]/20 flex flex-col justify-between p-3 text-[10px] font-mono text-[#0047ff]/60">
-          <div className="flex justify-between">
-            <span>+ TERMINAL 07 // ACCESS GATE</span>
-            <span>SR-22504 // COC 7E</span>
+        {/* Architectural Corner Registration Marks & Graphic Sparkles */}
+        <div className="pointer-events-none fixed inset-4 border border-[#0047ff]/25 flex flex-col justify-between p-3 text-[10px] font-mono text-[#0047ff]/70">
+          <div className="flex items-start justify-between">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span className="inline-block w-14 h-2 bg-[#0047ff]" />
+                <span className="inline-block w-6 h-2 bg-[#0a0d14]" />
+                <span>+ TERMINAL 07 // ACCESS GATE</span>
+              </div>
+              <div className="text-[9px] text-slate-400">
+                40° 42&apos; 45.72&quot; N, 74° 0&apos; 21.24&quot; W // ARKHAM ARCHIVE
+              </div>
+            </div>
+            <div className="text-right space-y-1">
+              <div>SR-22504 // COC 7E</div>
+              <div className="w-24 h-2.5 blueprint-barcode text-[#0047ff]/50 ml-auto" />
+            </div>
           </div>
-          <div className="flex justify-between">
-            <span>ARCHIVE PROTOCOL</span>
-            <span>× × × ×</span>
+
+          <div className="flex items-end justify-between">
+            <div className="flex items-center gap-2">
+              <span className="w-5 h-5 bg-[#0047ff] blueprint-star-spark inline-block" />
+              <span>SYMBOLIC INTERACTIONISM // B-PLAN</span>
+            </div>
+            <div className="flex items-center gap-3">
+              <span className="w-12 h-3 blueprint-stripes opacity-60" />
+              <span>× × × × ×</span>
+            </div>
           </div>
         </div>
 
         <div className="w-full max-w-md bg-white border-2 border-[#0a0d14] shadow-[10px_10px_0px_#0047ff] blueprint-cut-br overflow-hidden relative z-10">
-          <div className="bg-[#0a0d14] text-white px-6 py-5 border-b-4 border-[#0047ff] flex items-center justify-between">
+          {/* Top Cobalt Micro-Ruler Strip */}
+          <div className="h-2 w-full flex">
+            <div className="w-24 bg-[#0047ff]" />
+            <div className="w-8 bg-[#0a0d14]" />
+            <div className="flex-1 blueprint-stripes opacity-30" />
+          </div>
+
+          <div className="bg-[#0a0d14] text-white px-6 py-4 border-b-4 border-[#0047ff] flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <div className="px-2 py-1 bg-[#0047ff] text-white font-mono font-black text-base tracking-tighter">
-                01
+              <div className="px-2.5 py-1 bg-[#0047ff] text-white font-mono font-black text-lg tracking-tighter leading-none">
+                07
               </div>
               <div>
-                <div className="text-[10px] font-mono font-extrabold tracking-widest text-sky-400 uppercase">
-                  CALL OF CTHULHU 7E // TERMINAL
+                <div className="text-[10px] font-mono font-extrabold tracking-widest text-sky-400 uppercase flex items-center gap-1.5">
+                  <span>SUBJECT LOG // COC 7E</span>
+                  <span className="text-white/30">///</span>
                 </div>
                 <h1 className="text-lg font-black tracking-tight mt-0.5">
                   아컴 테이블탑 // ARCHIVE-07
                 </h1>
               </div>
             </div>
-            <span
-              className={`px-2.5 py-1 text-[10px] font-mono font-extrabold border ${
-                hasFirebaseConfig
-                  ? 'bg-[#0047ff]/25 text-sky-300 border-[#0047ff]'
-                  : 'bg-amber-500/20 text-amber-300 border-amber-400/40'
-              }`}
-            >
-              {hasFirebaseConfig ? 'SYNC: ONLINE' : 'LOCAL MODE'}
-            </span>
+            <div className="flex flex-col items-end gap-1">
+              <span
+                className={`px-2 py-0.5 text-[10px] font-mono font-extrabold border ${
+                  hasFirebaseConfig
+                    ? 'bg-[#0047ff]/25 text-sky-300 border-[#0047ff]'
+                    : 'bg-amber-500/20 text-amber-300 border-amber-400/40'
+                }`}
+              >
+                {hasFirebaseConfig ? 'SYNC: ONLINE' : 'LOCAL MODE'}
+              </span>
+              <span className="w-14 h-1.5 blueprint-barcode text-sky-400/60" />
+            </div>
           </div>
 
-          <form onSubmit={handleSeatLogin} className="p-6 space-y-4 text-xs">
+          <form onSubmit={handleSeatLogin} className="p-6 space-y-4 text-xs relative">
+            <div className="flex items-center justify-between text-[9px] font-mono text-slate-400 border-b border-slate-200 pb-1.5">
+              <span>[01] SESSION CONNECTION PARAMETERS</span>
+              <span>READY-TO-FLY &gt;&gt;</span>
+            </div>
+
             <div>
               <label className="block font-extrabold text-slate-800 mb-1 flex items-center justify-between">
                 <span>세션 방 코드 (실시간 멀티 동기화 키)</span>
@@ -3992,10 +4036,10 @@ export default function App() {
             <div>
               <label className="block font-extrabold text-slate-800 mb-1.5 flex items-center justify-between">
                 <span>참여 좌석 선택</span>
-                <span className="font-mono text-[10px] text-slate-400">SEAT MATRIX</span>
+                <span className="font-mono text-[10px] text-slate-400">SEAT MATRIX [01-05]</span>
               </label>
               <div className="grid grid-cols-5 gap-1.5">
-                {SEAT_LIST.map((seat) => {
+                {SEAT_LIST.map((seat, idx) => {
                   const active = selectedSeat === seat.id;
                   return (
                     <button
@@ -4005,12 +4049,15 @@ export default function App() {
                         setSelectedSeat(seat.id);
                         setAuthError('');
                       }}
-                      className={`py-2.5 border-2 font-black text-xs transition flex flex-col items-center gap-0.5 ${
+                      className={`py-2 border-2 font-black text-xs transition flex flex-col items-center gap-0.5 relative ${
                         active
                           ? 'bg-[#0047ff] text-white border-[#0a0d14] shadow-[3px_3px_0px_#0a0d14]'
                           : 'bg-[#f4f6fa] hover:bg-blue-50 text-slate-800 border-slate-300'
                       }`}
                     >
+                      <span className="text-[8px] font-mono opacity-60">
+                        0{idx + 1}
+                      </span>
                       <span className="font-mono">{seat.label}</span>
                       <span
                         className={`text-[9px] font-bold ${
@@ -4061,11 +4108,17 @@ export default function App() {
 
             <button
               type="submit"
-              className="w-full py-3 bg-[#0047ff] hover:bg-[#0036cc] text-white font-black text-sm border-2 border-[#0a0d14] shadow-[4px_4px_0px_#0a0d14] transition flex items-center justify-center gap-2 tracking-wide"
+              className="w-full py-3 bg-[#0047ff] hover:bg-[#0036cc] text-white font-black text-sm border-2 border-[#0a0d14] shadow-[4px_4px_0px_#0a0d14] transition flex items-center justify-between px-4 tracking-wide"
             >
+              <span className="font-mono text-[10px] opacity-80">INIT // 07</span>
               <span>테이블탑 세션 입장하기</span>
               <span className="font-mono text-xs">&gt;&gt;&gt;</span>
             </button>
+
+            <div className="pt-1 flex items-center justify-between text-[9px] font-mono text-slate-400">
+              <span>MAGNITUDE CODE // VER.07</span>
+              <span>+ + + +</span>
+            </div>
           </form>
         </div>
       </div>
@@ -4905,6 +4958,15 @@ export default function App() {
               </div>
             </div>
 
+            {/* Graphic Sub-Header Strip (Inspired by Reference Plan/Do/Check/Act) */}
+            <div className="px-2.5 py-1 bg-white border-b border-slate-200 flex items-center justify-between text-[9px] font-mono text-slate-400">
+              <div className="flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 bg-[#0047ff] blueprint-star-spark inline-block" />
+                <span>EVIDENCE ARCHIVE</span>
+              </div>
+              <span className="w-12 h-2 blueprint-stripes opacity-40" />
+            </div>
+
             {/* Filter Tabs */}
             <div className="px-2 pt-2 pb-1.5 border-b border-slate-300 flex flex-wrap gap-1 text-[11px] font-bold bg-white">
               {[
@@ -4927,7 +4989,7 @@ export default function App() {
               ))}
             </div>
 
-            {/* Handout List */}
+            {/* Handout List (Modular Blueprint Index Cards with Large Watermark Numbers) */}
             <div className="flex-1 overflow-y-auto p-2.5 space-y-2 min-w-0">
               {visibleHandouts.map((ho, idx) => {
                 const isPublic = ho.visibility.includes('all');
@@ -4948,6 +5010,7 @@ export default function App() {
                 const isConfirmedByMe = (ho.acknowledgedBy || []).includes(
                   userRole
                 );
+                const indexStr = String(idx + 1).padStart(2, '0');
 
                 return (
                   <button
@@ -4957,16 +5020,28 @@ export default function App() {
                       setHandoutSelectionText('');
                       setActiveHandoutId(ho.id);
                     }}
-                    className={`w-full text-left p-2.5 border-2 transition flex flex-col gap-1.5 min-w-0 blueprint-cut-br ${
+                    className={`w-full text-left p-2.5 border-2 transition flex flex-col gap-1.5 min-w-0 blueprint-cut-br relative overflow-hidden group ${
                       isSelected
                         ? 'bg-blue-50 border-[#0047ff] shadow-[3px_3px_0px_#0047ff]'
                         : 'bg-white border-slate-300 hover:border-[#0047ff]'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1.5 min-w-0">
+                    {/* Oversized Blueprint Watermark Number */}
+                    <span
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute -right-1 -bottom-2 font-mono font-black text-4xl leading-none select-none transition-opacity ${
+                        isSelected
+                          ? 'text-[#0047ff]/20'
+                          : 'text-[#0047ff]/10 group-hover:text-[#0047ff]/20'
+                      }`}
+                    >
+                      {indexStr}
+                    </span>
+
+                    <div className="flex items-center justify-between gap-1.5 min-w-0 relative z-10">
                       <div className="flex items-center gap-1.5">
                         <span className="font-mono font-black text-[11px] text-[#0047ff]">
-                          {String(idx + 1).padStart(2, '0')}
+                          #{indexStr}
                         </span>
                         <span
                           className={`px-1.5 py-0.2 border text-[10px] font-extrabold shrink-0 ${badgeStyle}`}
@@ -4984,12 +5059,22 @@ export default function App() {
                         </span>
                       )}
                     </div>
-                    <div className="text-xs font-extrabold text-slate-900 truncate w-full">
+                    <div className="text-xs font-extrabold text-slate-900 truncate w-full relative z-10 pr-6">
                       {ho.title}
+                    </div>
+                    <div className="flex items-center justify-between text-[8px] font-mono text-slate-400 relative z-10">
+                      <span>FILE // CLUE-{indexStr}</span>
+                      <span>+</span>
                     </div>
                   </button>
                 );
               })}
+            </div>
+
+            {/* Bottom Blueprint Status Bar */}
+            <div className="px-3 py-1.5 bg-white border-t border-slate-300 flex items-center justify-between text-[9px] font-mono text-slate-500">
+              <span>[ARCHIVE: {visibleHandouts.length} ITEMS]</span>
+              <span className="w-14 h-2 blueprint-barcode text-[#0047ff]/60" />
             </div>
           </aside>
         ) : (
@@ -5096,6 +5181,24 @@ export default function App() {
             />
           )}
 
+          {/* Subtle Swiss-Tech Blueprint Stage Corner Frame */}
+          <div className="pointer-events-none absolute inset-3 z-10 flex flex-col justify-between">
+            <div className="flex items-start justify-between">
+              <div className="w-4 h-4 border-t-2 border-l-2 border-[#0047ff]/40" />
+              <div className="hidden sm:flex items-center gap-2 px-2.5 py-0.5 bg-white/75 backdrop-blur-xs border border-[#0047ff]/30 text-[9px] font-mono font-bold text-slate-600">
+                <span className="w-2 h-2 bg-[#0047ff] inline-block" />
+                <span>SCENE // {activeScene?.name || 'STAGE'}</span>
+                <span className="text-[#0047ff]">|</span>
+                <span>ROUND {String(roundCount).padStart(2, '0')}</span>
+              </div>
+              <div className="w-4 h-4 border-t-2 border-r-2 border-[#0047ff]/40" />
+            </div>
+            <div className="flex items-end justify-between">
+              <div className="w-4 h-4 border-b-2 border-l-2 border-[#0047ff]/40" />
+              <div className="w-4 h-4 border-b-2 border-r-2 border-[#0047ff]/40" />
+            </div>
+          </div>
+
           {/* Top-Left Investigator Quick Status HUD (When Turn Tracker HUD is OFF) */}
           {topHudOpen && !turnTrackerActive && (
             <div
@@ -5109,6 +5212,14 @@ export default function App() {
                     personalStandings?.[ch.id]?.[ch.expression || 'normal'] ||
                     '';
                   const canEditThis = isGm || ch.ownerSeat === userRole;
+                  const hpPct = Math.max(
+                    0,
+                    Math.min(100, ((Number(ch.hp) || 0) / (Number(ch.maxHp) || 1)) * 100)
+                  );
+                  const sanPct = Math.max(
+                    0,
+                    Math.min(100, ((Number(ch.san) || 0) / (Number(ch.maxSan) || 99)) * 100)
+                  );
                   return (
                     <div
                       key={ch.id}
@@ -5116,11 +5227,11 @@ export default function App() {
                         if (canEditThis) setActiveCharId(ch.id);
                         setSheetWindowOpen(true);
                       }}
-                      className="bg-white/95 backdrop-blur-sm border-2 border-[#0a0d14] shadow-[4px_4px_0px_#0047ff] blueprint-cut-br px-2.5 py-1.5 flex items-center gap-2 cursor-pointer hover:border-[#0047ff] transition"
+                      className="bg-white/95 backdrop-blur-sm border-2 border-[#0a0d14] shadow-[4px_4px_0px_#0047ff] blueprint-cut-br px-2.5 py-1.5 flex items-center gap-2.5 cursor-pointer hover:border-[#0047ff] transition relative overflow-hidden"
                     >
                       <div
                         style={{ backgroundColor: ch.color || '#0047ff' }}
-                        className="w-7 h-7 text-white font-black text-xs flex items-center justify-center overflow-hidden shrink-0 border border-[#0a0d14]"
+                        className="w-8 h-8 text-white font-mono font-black text-xs flex items-center justify-center overflow-hidden shrink-0 border border-[#0a0d14]"
                       >
                         {portrait ? (
                           <img
@@ -5132,31 +5243,57 @@ export default function App() {
                           `0${idx + 1}`
                         )}
                       </div>
-                      <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-[10px] font-bold">
-                        <div className="flex items-center justify-between gap-1.5">
-                          <span className="text-slate-500">HP</span>
-                          <span className="font-mono text-rose-600 font-black">
-                            {ch.hp}/{ch.maxHp}
-                            {ch.majorWound ? '⚠' : ''}
+                      <div className="space-y-1 min-w-[132px]">
+                        <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-0.5">
+                          <span className="text-[10px] font-black text-slate-900 truncate max-w-[92px]">
+                            {ch.name}
+                          </span>
+                          <span className="font-mono text-[9px] font-black text-[#0047ff]">
+                            HO{idx + 1}
                           </span>
                         </div>
-                        <div className="flex items-center justify-between gap-1.5">
-                          <span className="text-slate-500">SAN</span>
-                          <span className="font-mono text-[#0047ff] font-black">
-                            {ch.san}/{ch.maxSan}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-1.5">
-                          <span className="text-slate-500">MP</span>
-                          <span className="font-mono text-indigo-600 font-black">
-                            {ch.mp}/{ch.maxMp}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-1.5">
-                          <span className="text-slate-500">행운</span>
-                          <span className="font-mono text-emerald-700 font-black">
-                            {ch.luck}/99
-                          </span>
+                        <div className="grid grid-cols-2 gap-x-2.5 gap-y-0.5 text-[10px] font-bold">
+                          <div className="space-y-0.5">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-slate-500">HP</span>
+                              <span className="font-mono text-rose-600 font-black">
+                                {ch.hp}/{ch.maxHp}
+                                {ch.majorWound ? '⚠' : ''}
+                              </span>
+                            </div>
+                            <div className="h-1 bg-slate-200 overflow-hidden">
+                              <div
+                                style={{ width: `${hpPct}%` }}
+                                className="h-full bg-rose-600"
+                              />
+                            </div>
+                          </div>
+                          <div className="space-y-0.5">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-slate-500">SAN</span>
+                              <span className="font-mono text-[#0047ff] font-black">
+                                {ch.san}/{ch.maxSan}
+                              </span>
+                            </div>
+                            <div className="h-1 bg-slate-200 overflow-hidden">
+                              <div
+                                style={{ width: `${sanPct}%` }}
+                                className="h-full bg-[#0047ff]"
+                              />
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-slate-500">MP</span>
+                            <span className="font-mono text-indigo-600 font-black">
+                              {ch.mp}/{ch.maxMp}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-slate-500">행운</span>
+                            <span className="font-mono text-emerald-700 font-black">
+                              {ch.luck}/99
+                            </span>
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -5522,16 +5659,16 @@ export default function App() {
                 }`}
               >
                 {uiEditMode && (
-                  <span className="pointer-events-none absolute top-1 right-10 px-2 py-0.5 bg-[#0047ff] text-white font-extrabold text-[10px] shadow z-30">
+                  <span className="pointer-events-none absolute top-1 right-12 z-30 px-2 py-0.5 bg-[#0047ff] text-white font-extrabold text-[10px]">
                     클릭하여 대사창 스킨 변경 ({UI_SKIN_SPECS.dialogueBoxBg.size})
                   </span>
                 )}
 
-                {/* Obsidian & Cobalt Header Bar */}
+                {/* Obsidian & Cobalt Header Bar with Graphic Accent Blocks */}
                 <div className="px-4 py-2 bg-[#0a0d14] text-white border-b-2 border-[#0047ff] flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <span className="px-1.5 py-0.2 bg-[#0047ff] text-white font-mono text-[10px] font-black">
-                      LOG
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="px-1.5 py-0.5 bg-[#0047ff] text-white font-mono text-[10px] font-black shrink-0">
+                      LOG // 01
                     </span>
                     <span
                       style={{
@@ -5540,35 +5677,44 @@ export default function App() {
                             ? '#60a5fa'
                             : speakerCutin.color || '#60a5fa',
                       }}
-                      className="text-sm sm:text-base font-black tracking-tight"
+                      className="text-sm sm:text-base font-black tracking-tight truncate"
                     >
                       {speakerCutin.charName}
                     </span>
-                    <span className="hidden sm:inline font-mono text-[10px] text-slate-400">
+                    <span className="hidden sm:inline font-mono text-[10px] text-slate-400 shrink-0">
                       // SUBJECT TRANSMISSION
                     </span>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSpeakerCutin((prev) => ({ ...prev, text: '' }))
-                    }
-                    title="대사창 비우기"
-                    className="p-1 hover:bg-white/15 text-slate-300 hover:text-white"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="hidden sm:inline-block w-10 h-2 blueprint-stripes opacity-70" />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSpeakerCutin((prev) => ({ ...prev, text: '' }))
+                      }
+                      title="대사창 비우기"
+                      className="p-1 hover:bg-white/15 text-slate-300 hover:text-white"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
 
-                <div className="flex-1 overflow-y-auto px-5 py-3 text-sm sm:text-[15px] leading-relaxed text-slate-900 font-semibold whitespace-pre-wrap select-text">
+                <div className="flex-1 overflow-y-auto px-5 py-3 text-sm sm:text-[15px] leading-relaxed text-slate-900 font-semibold whitespace-pre-wrap select-text relative">
                   {speakerCutin.text}
                 </div>
 
-                {/* Subtle Blueprint Footer Micro-Bar */}
-                <div className="px-5 py-1 bg-[#f4f6fa] border-t border-slate-200 flex items-center justify-between text-[9px] font-mono text-slate-400">
-                  <span>+ ARCHIVE DIALOGUE STREAM</span>
-                  <span>× × × ×</span>
+                {/* Subtle Blueprint Footer Micro-Bar with Barcode & Spark */}
+                <div className="px-5 py-1 bg-[#f4f6fa] border-t border-slate-200 flex items-center justify-between text-[9px] font-mono text-slate-500">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 bg-[#0047ff] blueprint-star-spark inline-block" />
+                    <span>+ ARCHIVE DIALOGUE STREAM</span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="w-14 h-2 blueprint-barcode text-[#0047ff]/50" />
+                    <span>× × × ×</span>
+                  </div>
                 </div>
               </div>
             </div>
