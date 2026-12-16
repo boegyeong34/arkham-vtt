@@ -53,7 +53,9 @@ import {
   collection,
   doc,
   setDoc,
+  getDoc,        // ★ 추가: 로그인 전 seats/stage 문서 조회용
   deleteDoc,
+  deleteField,   // ★ 추가: 로그아웃 시 좌석 키 삭제용
   onSnapshot,
   getDocs,
   writeBatch,
@@ -87,10 +89,104 @@ try {
 
 const APP_NAMESPACE = 'arkham-vtt-coc7e-v4';
 const SESSION_STORAGE_KEY = 'arkham_vtt_active_session_v4';
+const DEVICE_ID_STORAGE_KEY = 'arkham_vtt_device_id_v4';
+
+function getOrCreateDeviceId() {
+  try {
+    let id = localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+    if (!id) {
+      id = `dev-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+      localStorage.setItem(DEVICE_ID_STORAGE_KEY, id);
+    }
+    return id;
+  } catch {
+    return `dev-mem-${Math.random().toString(36).slice(2, 9)}`;
+  }
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeHtmlSafe(dirtyHtml) {
+  if (!dirtyHtml) return '';
+  try {
+    const parser = new DOMParser();
+    const parsed = parser.parseFromString(String(dirtyHtml), 'text/html');
+    const allowedTags = new Set([
+      'P', 'BR', 'B', 'STRONG', 'I', 'EM', 'U', 'S', 'STRIKE',
+      'SPAN', 'DIV', 'IMG', 'BLOCKQUOTE', 'HR', 'UL', 'OL', 'LI', 'FONT',
+    ]);
+    const walk = (node) => {
+      Array.from(node.childNodes).forEach((child) => {
+        if (child.nodeType === 1) {
+          const tag = child.tagName.toUpperCase();
+          if (!allowedTags.has(tag)) {
+            if (['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED'].includes(tag)) {
+              child.remove();
+              return;
+            }
+            const frag = document.createDocumentFragment();
+            while (child.firstChild) frag.appendChild(child.firstChild);
+            child.replaceWith(frag);
+            walk(node);
+            return;
+          }
+          Array.from(child.attributes).forEach((attr) => {
+            const name = attr.name.toLowerCase();
+            const val = attr.value || '';
+            if (name.startsWith('on')) {
+              child.removeAttribute(attr.name);
+              return;
+            }
+            if (tag === 'IMG' && name === 'src') {
+              const ok =
+                /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(val.trim()) ||
+                /^https?:\/\//i.test(val.trim());
+              if (!ok) child.removeAttribute(attr.name);
+              return;
+            }
+            if (['style', 'alt', 'color', 'face', 'size', 'align'].includes(name)) {
+              if (/expression|javascript:|url\s*\(/i.test(val)) {
+                child.removeAttribute(attr.name);
+              }
+              return;
+            }
+            child.removeAttribute(attr.name);
+          });
+          walk(child);
+        }
+      });
+    };
+    walk(parsed.body);
+    return parsed.body.innerHTML;
+  } catch {
+    return escapeHtml(dirtyHtml);
+  }
+}
+
 
 /* ============================================================================
    IMAGE COMPRESSION HELPER (ENFORCES FIRESTORE < 850KB SAFE LIMIT)
    ============================================================================ */
+async function hashGmPasscode(roomCode, rawCode) {
+    const input = `${String(roomCode || '').trim()}::${String(rawCode || '').trim()}`;
+    if (typeof crypto !== 'undefined' && crypto.subtle) {
+        const buf = await crypto.subtle.digest(
+            'SHA-256',
+            new TextEncoder().encode(input)
+        );
+        return Array.from(new Uint8Array(buf))
+            .map((b) => b.toString(16).padStart(2, '0'))
+            .join('');
+    }
+    return `plain:${input}`;
+}
 function compressImageFileToDataUrl(
   file,
   maxWidth = 1024,
@@ -966,66 +1062,71 @@ function parseAndRollChatCommand(rawInput, activeChar) {
     };
   }
 
-  // 3. Luck Spend: /luck 12
-  const luckMatch = trimmed.match(/^\/luck\s+(\d+)(?:\s+(.*))?$/i);
-  if (luckMatch && activeChar) {
-    const spend = Math.max(1, parseInt(luckMatch[1], 10));
-    const currentLuck = Number(activeChar.luck) || 0;
-    if (spend > currentLuck) {
-      return {
-        isDice: true,
-        diceResult: {
-          formula: `행운 소비 요청 (${spend})`,
-          total: currentLuck,
-          tier: `행운 부족 (보유 행운: ${currentLuck})`,
-          success: false,
-          badgeColor: '#dc2626',
-          dieSides: 100,
-        },
-      };
+    // 3. Luck Spend: /luck 12 (주사위 굴림이 아니므로 isDice: false, 카드만 출력)
+    const luckMatch = trimmed.match(/^\/luck\s+(\d+)(?:\s+(.*))?$/i);
+    if (luckMatch && activeChar) {
+        const spend = Math.max(1, parseInt(luckMatch[1], 10));
+        const currentLuck = Number(activeChar.luck) || 0;
+        if (spend > currentLuck) {
+            return {
+                isDice: false,
+                diceResult: {
+                    formula: `행운 소비 요청 (${spend})`,
+                    total: currentLuck,
+                    tier: `행운 부족 (보유 행운: ${currentLuck})`,
+                    success: false,
+                    badgeColor: '#dc2626',
+                    dieSides: 100,
+                },
+            };
+        }
+        const nextLuck = currentLuck - spend;
+        return {
+            isDice: false,
+            luckDelta: -spend,
+            diceResult: {
+                formula: `행운 ${spend} 소비 (${currentLuck} → ${nextLuck})`,
+                total: nextLuck,
+                tier: `행운 사용 완료 (-${spend})`,
+                success: true,
+                badgeColor: '#0d9488',
+                dieSides: 100,
+            },
+        };
     }
-    const nextLuck = currentLuck - spend;
-    return {
-      isDice: true,
-      luckDelta: -spend,
-      diceResult: {
-        formula: `행운 ${spend} 소비 (${currentLuck} → ${nextLuck})`,
-        total: nextLuck,
-        tier: `행운 사용 완료 (-${spend})`,
-        success: true,
-        badgeColor: '#0d9488',
-        dieSides: 100,
-      },
-    };
-  }
 
-  // 4. Opposed Check: /opposed 65 vs 50
-  const oppMatch = trimmed.match(/^\/opposed\s+(\d+)\s*(?:vs|\/)\s*(\d+)$/i);
-  if (oppMatch) {
-    const tA = parseInt(oppMatch[1], 10);
-    const tB = parseInt(oppMatch[2], 10);
-    const rA = rollCoc1d100WithBonusPenalty(0).roll;
-    const rB = rollCoc1d100WithBonusPenalty(0).roll;
-    const evA = evaluateCoc7eThreshold(rA, tA);
-    const evB = evaluateCoc7eThreshold(rB, tB);
-    let outcome = '무승부';
-    if (evA.rank > evB.rank) outcome = '능동측 승리';
-    else if (evB.rank > evA.rank) outcome = '대항측 승리';
-    else if (evA.success && evB.success) {
-      outcome = tA > tB ? '능동측 승리 (기능치 우위)' : tB > tA ? '대항측 승리 (기능치 우위)' : '동점 무승부';
+    // 4. Opposed Check: /opposed 65 vs 50 (양쪽 개별 굴림이므로 3D 생략, 카드만 출력)
+    const oppMatch = trimmed.match(/^\/opposed\s+(\d+)\s*(?:vs|\/)\s*(\d+)$/i);
+    if (oppMatch) {
+        const tA = parseInt(oppMatch[1], 10);
+        const tB = parseInt(oppMatch[2], 10);
+        const rA = rollCoc1d100WithBonusPenalty(0).roll;
+        const rB = rollCoc1d100WithBonusPenalty(0).roll;
+        const evA = evaluateCoc7eThreshold(rA, tA);
+        const evB = evaluateCoc7eThreshold(rB, tB);
+        let outcome = '무승부';
+        if (evA.rank > evB.rank) outcome = '능동측 승리';
+        else if (evB.rank > evA.rank) outcome = '대항측 승리';
+        else if (evA.success && evB.success) {
+            outcome =
+                tA > tB
+                    ? '능동측 승리 (기능치 우위)'
+                    : tB > tA
+                        ? '대항측 승리 (기능치 우위)'
+                        : '동점 무승부';
+        }
+        return {
+            isDice: false,
+            diceResult: {
+                formula: `대항 판정: 능동(${rA}<=${tA} ${evA.tier}) vs 대항(${rB}<=${tB} ${evB.tier})`,
+                total: rA,
+                tier: outcome,
+                success: evA.rank >= evB.rank && evA.success,
+                badgeColor: '#0047ff',
+                dieSides: 100,
+            },
+        };
     }
-    return {
-      isDice: true,
-      diceResult: {
-        formula: `대항 판정: 능동(${rA}<=${tA} ${evA.tier}) vs 대항(${rB}<=${tB} ${evB.tier})`,
-        total: rA,
-        tier: outcome,
-        success: evA.rank >= evB.rank && evA.success,
-        badgeColor: '#0047ff',
-        dieSides: 100,
-      },
-    };
-  }
 
   // 5. Combined Check: /combine 60 50
   const combMatch = trimmed.match(/^\/combine\s+(\d+)\s+(\d+)$/i);
@@ -2117,7 +2218,22 @@ function DiceRoller({
       cleanupFn = () => {
         if (raf !== null) cancelAnimationFrame(raf);
         if (ro) ro.disconnect();
-        renderer.dispose();
+        diceMeshes.forEach(({ mesh, shadow }) => {
+          mesh.children.forEach((child) => {
+            if (
+              child.material &&
+              child.material !== sharedDieMaterials?.shellMat &&
+              child.material !== sharedDieMaterials?.coreMat &&
+              child.material !== sharedDieMaterials?.glowMat
+            ) {  
+              child.material.dispose?.();
+            }  
+          });  
+          if (shadow.material) shadow.material.dispose?.();
+          scene.remove(mesh);
+          scene.remove(shadow);
+        });
+        renderer.dispose();  
         if (renderer.domElement.parentNode === el) {
           el.removeChild(renderer.domElement);
         }
@@ -2336,7 +2452,8 @@ export default function App() {
   );
   const [editingRoomTitle, setEditingRoomTitle] = useState(false);
   const [roomTitleDraft, setRoomTitleDraft] = useState('');
-  const [gmPasscode, setGmPasscode] = useState('keeper7');
+  const [gmPasscode, setGmPasscode] = useState('');
+  const deviceIdRef = useRef(getOrCreateDeviceId());
   const [gmOwnerUid, setGmOwnerUid] = useState('');
   const [loggedInSeats, setLoggedInSeats] = useState({});
 
@@ -2415,7 +2532,7 @@ export default function App() {
 
   useEffect(() => {
     if (!handoutEditorOpen || !smartEditorRef.current) return;
-    smartEditorRef.current.innerHTML = hoContentHtmlDraft || '';
+    smartEditorRef.current.innerHTML = sanitizeHtmlSafe(hoContentHtmlDraft || '');
   }, [handoutEditorOpen, hoContentHtmlDraft]);
 
   // Chat Input, Palette, Autocomplete, Edit & Typing Status
@@ -2442,7 +2559,7 @@ export default function App() {
     color: '#0047ff',
     expression: 'normal',
     showStanding: true,
-    text: '코버스 저택 수사 세션에 오신 것을 환영합니다.',
+      text: '세션 방에오신 것을 환영합니다.',
   });
   const [cutinPresets, setCutinPresets] = useState(INITIAL_CUTIN_PRESETS);
   const [cutinWindowOpen, setCutinWindowOpen] = useState(false);
@@ -2456,8 +2573,23 @@ export default function App() {
   const [newCutinImg, setNewCutinImg] = useState('');
 
   // 3D Polyhedral Dice Banner
-  const [diceRollBanner, setDiceRollBanner] = useState(null);
-  const diceBannerTimerRef = useRef(null);
+    const [diceRollBanner, setDiceRollBanner] = useState(null);
+    const [diceSettled, setDiceSettled] = useState(false);
+    const diceBannerTimerRef = useRef(null);
+    const diceFallbackTimerRef = useRef(null);
+
+    const triggerDiceRollOverlay = useCallback((bannerObj) => {
+        setDiceSettled(false);
+        setDiceRollBanner(bannerObj);
+        if (diceFallbackTimerRef.current) clearTimeout(diceFallbackTimerRef.current);
+        // 3D 로드 실패/지연 시에도 5초 뒤에는 반드시 결과 공개
+        diceFallbackTimerRef.current = setTimeout(() => setDiceSettled(true), 5000);
+        if (diceBannerTimerRef.current) clearTimeout(diceBannerTimerRef.current);
+        diceBannerTimerRef.current = setTimeout(() => {
+            setDiceRollBanner(null);
+            setDiceSettled(false);
+        }, 6500);
+    }, []);
 
   // Star Rail Style Turn Tracker State (Preserved)
   const [turnTrackerOpen, setTurnTrackerOpen] = useState(false);
@@ -2568,45 +2700,49 @@ export default function App() {
   }, []);
 
   // Load Specific Room Cache from IndexedDB When Entering a Room
-  const roomCacheLoadedRef = useRef('');
-  useEffect(() => {
-    if (!currentUser || !roomId) return;
-    let cancelled = false;
-    (async () => {
-      const cached = await idbGet(`room_cache_v4_${roomId}`);
-      if (cancelled) return;
-      if (cached) {
-        if (cached.roomTitle) setRoomTitle(cached.roomTitle);
-        if (cached.characters) setCharacters(cached.characters);
-        if (cached.messages) {
-          setMessages(cached.messages);
-          cached.messages.forEach((m) => seenMessageIdsRef.current.add(m.id));
-        }
-        if (cached.handouts) setHandouts(cached.handouts);
-        if (cached.scenes) setScenes(cached.scenes);
-        if (cached.activeSceneId) setActiveSceneId(cached.activeSceneId);
-        if (cached.roundCount !== undefined) setRoundCount(cached.roundCount);
-        if (cached.channels) setChannels(cached.channels);
-        if (cached.cutinPresets) setCutinPresets(cached.cutinPresets);
-        if (cached.turnTrackerActive !== undefined)
-          setTurnTrackerActive(cached.turnTrackerActive);
-        if (cached.turnEntries) setTurnEntries(cached.turnEntries);
-        if (cached.turnPortraits) setTurnPortraits(cached.turnPortraits);
-        if (cached.turnPortraitTransforms)
-          setTurnPortraitTransforms(cached.turnPortraitTransforms);
-        if (cached.activeTurnCharId)
-          setActiveTurnCharId(cached.activeTurnCharId);
-        if (cached.sceneBgmMap) setSceneBgmMap(cached.sceneBgmMap);
-        if (cached.gmSecretNotes) setGmSecretNotes(cached.gmSecretNotes);
-        if (cached.gmChecklist) setGmChecklist(cached.gmChecklist);
-        if (cached.bgmPlaylist) setBgmPlaylist(cached.bgmPlaylist);
-      }
-      roomCacheLoadedRef.current = roomId;
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [currentUser, roomId]);
+    const roomCacheLoadedRef = useRef('');
+    const serverSnapshotReceivedRef = useRef(false);
+
+    // 1) 로컬 IndexedDB 캐시 로드 (db 유무와 무관하게 실행, 서버 스냅샷이 이미 왔으면 덮어쓰지 않음)
+    useEffect(() => {
+        if (!currentUser || !roomId) return;
+        let cancelled = false;
+        serverSnapshotReceivedRef.current = false;
+        (async () => {
+            const cached = await idbGet(`room_cache_v4_${roomId}`);
+            if (cancelled) return;
+            if (cached && !serverSnapshotReceivedRef.current) {
+                if (cached.roomTitle) setRoomTitle(cached.roomTitle);
+                if (cached.characters) setCharacters(cached.characters);
+                if (cached.messages) {
+                    setMessages(cached.messages);
+                    cached.messages.forEach((m) => seenMessageIdsRef.current.add(m.id));
+                }
+                if (cached.handouts) setHandouts(cached.handouts);
+                if (cached.scenes) setScenes(cached.scenes);
+                if (cached.activeSceneId) setActiveSceneId(cached.activeSceneId);
+                if (cached.roundCount !== undefined) setRoundCount(cached.roundCount);
+                if (cached.channels) setChannels(cached.channels);
+                if (cached.cutinPresets) setCutinPresets(cached.cutinPresets);
+                if (cached.turnTrackerActive !== undefined)
+                    setTurnTrackerActive(cached.turnTrackerActive);
+                if (cached.turnEntries) setTurnEntries(cached.turnEntries);
+                if (cached.turnPortraits) setTurnPortraits(cached.turnPortraits);
+                if (cached.turnPortraitTransforms)
+                    setTurnPortraitTransforms(cached.turnPortraitTransforms);
+                if (cached.activeTurnCharId)
+                    setActiveTurnCharId(cached.activeTurnCharId);
+                if (cached.sceneBgmMap) setSceneBgmMap(cached.sceneBgmMap);
+                if (cached.gmSecretNotes) setGmSecretNotes(cached.gmSecretNotes);
+                if (cached.gmChecklist) setGmChecklist(cached.gmChecklist);
+                if (cached.bgmPlaylist) setBgmPlaylist(cached.bgmPlaylist);
+            }
+            roomCacheLoadedRef.current = roomId;
+        })();
+        return () => {
+            cancelled = true;
+        };
+    }, [currentUser, roomId]);
 
   // Persist Room State to IndexedDB (Never Hits 5MB localStorage Limit)
   useEffect(() => {
@@ -2747,7 +2883,9 @@ export default function App() {
             return [...prev, payload];
           });
         } else if (type === 'META_PATCH') {
-          if (payload.loggedInSeats) setLoggedInSeats(payload.loggedInSeats);
+                    if (payload.loggedInSeats) {
+            setLoggedInSeats((prev) => ({ ...prev, ...payload.loggedInSeats }));
+          }
           if (payload.roomTitle) setRoomTitle(payload.roomTitle);
           if (payload.gmOwnerUid) setGmOwnerUid(payload.gmOwnerUid);
           if (
@@ -2811,20 +2949,14 @@ export default function App() {
             lastSyncedCutinIdRef.current = payload.speakerCutin.id;
             setSpeakerCutin(payload.speakerCutin);
           }
-          if (
-            payload.diceRollBanner &&
-            payload.diceRollBanner.id !== lastDiceIdRef.current &&
-            Date.now() - Number(payload.diceRollBanner.ts || 0) < 6000
-          ) {
-            lastDiceIdRef.current = payload.diceRollBanner.id;
-            setDiceRollBanner(payload.diceRollBanner);
-            if (diceBannerTimerRef.current)
-              clearTimeout(diceBannerTimerRef.current);
-            diceBannerTimerRef.current = setTimeout(
-              () => setDiceRollBanner(null),
-              6500
-            );
-          }
+            if (
+                payload.diceRollBanner &&
+                payload.diceRollBanner.id !== lastDiceIdRef.current &&
+                Date.now() - Number(payload.diceRollBanner.ts || 0) < 6000
+            ) {
+                lastDiceIdRef.current = payload.diceRollBanner.id;
+                triggerDiceRollOverlay(payload.diceRollBanner);
+            }
           if (payload.turnTracker) {
             if (payload.turnTracker.active !== undefined) {
               setTurnTrackerActive(Boolean(payload.turnTracker.active));
@@ -2882,119 +3014,74 @@ export default function App() {
     }
   }, []);
 
-  // Firestore Sync Helpers with Error Surfacing
-  const syncCharacterDoc = useCallback(
-    (charObj) => {
-      broadcastEvent('UPSERT_CHAR', charObj);
-      if (!db || !roomId) return;
-      setDoc(
-        doc(
-          db,
-          'artifacts',
-          APP_NAMESPACE,
-          'public',
-          'data',
-          `room_${roomId}_chars`,
-          charObj.id
-        ),
-        charObj,
-        { merge: true }
-      ).catch((err) => handleFirestoreWriteError(err, '캐릭터'));
-    },
-    [roomId, broadcastEvent, handleFirestoreWriteError]
-  );
+    // Firestore 공통 안전 쓰기 (900KB 용량 가드 + 오류 토스트)
+    const safeWrite = useCallback(
+        (subCollection, docId, dataObj, label, broadcastType, targetRoomId = roomId) => {
+            try {
+                if (JSON.stringify(dataObj).length > 900_000) {
+                    showToast(
+                        `⚠️ ${label} 용량이 900KB를 초과해 저장을 차단했습니다. 이미지 크기를 줄여 주세요.`
+                    );
+                    return false;
+                }
+            } catch {
+                return false;
+            }
+            if (broadcastType) broadcastEvent(broadcastType, dataObj);
+            if (!db || !targetRoomId) return true;
+            setDoc(
+                doc(
+                    db,
+                    'artifacts',
+                    APP_NAMESPACE,
+                    'public',
+                    'data',
+                    `room_${targetRoomId}_${subCollection}`,
+                    docId
+                ),
+                dataObj,
+                { merge: true }
+            ).catch((err) => handleFirestoreWriteError(err, label));
+            return true;
+        },
+        [roomId, broadcastEvent, handleFirestoreWriteError, showToast]
+    );
 
-  const syncMessageDoc = useCallback(
-    (msgObj) => {
-      broadcastEvent('UPSERT_MSG', msgObj);
-      if (!db || !roomId) return;
-      setDoc(
-        doc(
-          db,
-          'artifacts',
-          APP_NAMESPACE,
-          'public',
-          'data',
-          `room_${roomId}_msgs`,
-          msgObj.id
-        ),
-        msgObj,
-        { merge: true }
-      ).catch((err) => handleFirestoreWriteError(err, '채팅'));
-    },
-    [roomId, broadcastEvent, handleFirestoreWriteError]
-  );
+    const syncCharacterDoc = useCallback(
+        (charObj) => safeWrite('chars', charObj.id, charObj, '캐릭터', 'UPSERT_CHAR'),
+        [safeWrite]
+    );
+    const syncMessageDoc = useCallback(
+        (msgObj) => safeWrite('msgs', msgObj.id, msgObj, '채팅', 'UPSERT_MSG'),
+        [safeWrite]
+    );
+    const syncHandoutDoc = useCallback(
+        (hoObj) => safeWrite('hos', hoObj.id, hoObj, '단서', 'UPSERT_HO'),
+        [safeWrite]
+    );
+    const syncSceneDoc = useCallback(
+        (scObj) => safeWrite('scenes', scObj.id, scObj, '장면', 'UPSERT_SCENE'),
+        [safeWrite]
+    );
+    const syncMetaDoc = useCallback(
+        (docName, patchObj, targetRoomId) =>
+            safeWrite('meta', docName, patchObj, '세션 상태', 'META_PATCH', targetRoomId),
+        [safeWrite]
+    );
 
-  const syncHandoutDoc = useCallback(
-    (hoObj) => {
-      broadcastEvent('UPSERT_HO', hoObj);
-      if (!db || !roomId) return;
-      setDoc(
-        doc(
-          db,
-          'artifacts',
-          APP_NAMESPACE,
-          'public',
-          'data',
-          `room_${roomId}_hos`,
-          hoObj.id
-        ),
-        hoObj,
-        { merge: true }
-      ).catch((err) => handleFirestoreWriteError(err, '단서'));
-    },
-    [roomId, broadcastEvent, handleFirestoreWriteError]
-  );
 
-  const syncSceneDoc = useCallback(
-    (scObj) => {
-      broadcastEvent('UPSERT_SCENE', scObj);
-      if (!db || !roomId) return;
-      setDoc(
-        doc(
-          db,
-          'artifacts',
-          APP_NAMESPACE,
-          'public',
-          'data',
-          `room_${roomId}_scenes`,
-          scObj.id
-        ),
-        scObj,
-        { merge: true }
-      ).catch((err) => handleFirestoreWriteError(err, '장면'));
-    },
-    [roomId, broadcastEvent, handleFirestoreWriteError]
-  );
+    // Firestore Real-Time Listeners (Immediate Room Sync Across All Browsers)
+    useEffect(() => {
+        if (!db || !currentUser || !roomId) {
+            if (!hasFirebaseConfig) setFirestoreSyncStatus('local');
+            return;
+        }
+        if (auth && !firebaseUser) {
+            setFirestoreSyncStatus('connecting');
+            return;
+        }
+        setFirestoreSyncStatus('connecting');
 
-  const syncMetaDoc = useCallback(
-    (docName, patchObj) => {
-      broadcastEvent('META_PATCH', patchObj);
-      if (!db || !roomId) return;
-      setDoc(
-        doc(
-          db,
-          'artifacts',
-          APP_NAMESPACE,
-          'public',
-          'data',
-          `room_${roomId}_meta`,
-          docName
-        ),
-        patchObj,
-        { merge: true }
-      ).catch((err) => handleFirestoreWriteError(err, '세션 상태'));
-    },
-    [roomId, broadcastEvent, handleFirestoreWriteError]
-  );
-
-  // Firestore Real-Time Listeners (Immediate Room Sync Across All Browsers)
-  useEffect(() => {
-    if (!db || !currentUser || !roomId) {
-      if (!hasFirebaseConfig) setFirestoreSyncStatus('local');
-      return;
-    }
-    setFirestoreSyncStatus('connecting');
     const baseCol = (sub) =>
       collection(
         db,
@@ -3005,9 +3092,10 @@ export default function App() {
         `room_${roomId}_${sub}`
       );
 
-    const unsubChars = onSnapshot(
+const unsubChars = onSnapshot(
       baseCol('chars'),
       (snap) => {
+        serverSnapshotReceivedRef.current = true; // ★ 이 줄 추가
         setFirestoreSyncStatus('connected');
         setFirestoreErrorMsg('');
         if (snap.empty) return;
@@ -3038,7 +3126,8 @@ export default function App() {
 
     const unsubMsgs = onSnapshot(
       baseCol('msgs'),
-      (snap) => {
+        (snap) => {
+        serverSnapshotReceivedRef.current = true;
         setFirestoreSyncStatus('connected');
         setFirestoreErrorMsg('');
         const me = currentUserRef.current;
@@ -3084,7 +3173,8 @@ export default function App() {
 
     const unsubHos = onSnapshot(
       baseCol('hos'),
-      (snap) => {
+        (snap) => {
+        serverSnapshotReceivedRef.current = true;
         snap.docChanges().forEach((ch) => {
           if (ch.type === 'removed') {
             setHandouts((prev) => prev.filter((h) => h.id !== ch.doc.id));
@@ -3107,7 +3197,8 @@ export default function App() {
 
     const unsubScenes = onSnapshot(
       baseCol('scenes'),
-      (snap) => {
+        (snap) => {
+        serverSnapshotReceivedRef.current = true;
         snap.docChanges().forEach((ch) => {
           if (ch.type === 'removed') {
             setScenes((prev) => prev.filter((s) => s.id !== ch.doc.id));
@@ -3130,7 +3221,8 @@ export default function App() {
 
     const unsubMeta = onSnapshot(
       baseCol('meta'),
-      (snap) => {
+        (snap) => {
+        serverSnapshotReceivedRef.current = true;
         const me = currentUserRef.current;
         snap.docChanges().forEach((ch) => {
           if (ch.type === 'removed') return;
@@ -3144,7 +3236,8 @@ export default function App() {
             if (data.activeSceneId) setActiveSceneId(data.activeSceneId);
             if (data.roundCount !== undefined) setRoundCount(data.roundCount);
             if (data.channels) setChannels(data.channels);
-            if (data.gmPasscode) setGmPasscode(data.gmPasscode);
+            if (data.gmPasscodeHash) setGmPasscode(data.gmPasscodeHash);
+            else if (data.gmPasscode) setGmPasscode(data.gmPasscode);
             if (data.gmOwnerUid) setGmOwnerUid(data.gmOwnerUid);
             if (data.roomTitle) setRoomTitle(data.roomTitle);
             if (
@@ -3204,21 +3297,15 @@ export default function App() {
               setSpeakerCutin(data.speakerCutin);
             }
           }
-          if (
-            docId === 'dice' &&
-            data.diceRollBanner &&
-            data.diceRollBanner.id !== lastDiceIdRef.current &&
-            Date.now() - Number(data.diceRollBanner.ts || 0) < 6000
-          ) {
-            lastDiceIdRef.current = data.diceRollBanner.id;
-            setDiceRollBanner(data.diceRollBanner);
-            if (diceBannerTimerRef.current)
-              clearTimeout(diceBannerTimerRef.current);
-            diceBannerTimerRef.current = setTimeout(
-              () => setDiceRollBanner(null),
-              6500
-            );
-          }
+            if (
+                docId === 'dice' &&
+                data.diceRollBanner &&
+                data.diceRollBanner.id !== lastDiceIdRef.current &&
+                Date.now() - Number(data.diceRollBanner.ts || 0) < 6000
+            ) {
+                lastDiceIdRef.current = data.diceRollBanner.id;
+                triggerDiceRollOverlay(data.diceRollBanner);
+            }
           if (
             docId === 'ping' &&
             data.mapPing &&
@@ -3281,7 +3368,7 @@ export default function App() {
       unsubScenes();
       unsubMeta();
     };
-  }, [currentUser, roomId, syncRetryTick]);
+ }, [currentUser, firebaseUser, roomId, syncRetryTick]);
 
   // Apply Audio Volume to HTMLAudioElement, YouTube Iframe (postMessage), and Synth Drone
   useEffect(() => {
@@ -3436,35 +3523,31 @@ export default function App() {
         time: nowStr,
         isSecret: isSecretRoll,
         allowedSeats: isSecretRoll ? ['gm', userRole] : allowedSeats,
-        ...(evalRes.isDice ? { diceResult: evalRes.diceResult } : {}),
+          ...(evalRes.diceResult ? { diceResult: evalRes.diceResult } : {}),
       };
 
-      setMessages((prev) => [...prev, msgObj]);
+ setMessages((prev) => [...prev, msgObj]);
       syncMessageDoc(msgObj);
 
       if (evalRes.isDice) {
         const bannerObj = {
           id: `dice-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          msgId, // ★ 채팅창의 어떤 메시지(m.id)가 구르는 중인지 연결하기 위한 ID
           ts: Date.now(),
           senderName: speaker?.name || '탐사자',
           color: speaker?.color || '#0047ff',
           ...evalRes.diceResult,
         };
         lastDiceIdRef.current = bannerObj.id;
-        setDiceRollBanner(bannerObj);
-        if (diceBannerTimerRef.current)
-          clearTimeout(diceBannerTimerRef.current);
-        diceBannerTimerRef.current = setTimeout(
-          () => setDiceRollBanner(null),
-          5500
-        );
+        triggerDiceRollOverlay(bannerObj);
         if (!isSecretRoll && !allowedSeats) {
           syncMetaDoc('dice', { diceRollBanner: bannerObj });
         }
       } else if (
-        !evalRes.isDice &&
-        !allowedSeats &&
-        activeChannelId === 'main'
+          !evalRes.isDice &&
+          !evalRes.diceResult &&
+          !allowedSeats &&
+          activeChannelId === 'main'
       ) {
         const cutinPayload = {
           id: `sp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -3837,32 +3920,88 @@ export default function App() {
   };
 
   // Handle Login Submission
-  const handleSeatLogin = (e) => {
+  // Handle Login Submission (Server Check + SHA-256 GM Hash + Device Heartbeat)
+  const handleSeatLogin = async (e) => {
     e.preventDefault();
     const cleanRoom = (roomIdInput || '').trim() || 'arkham-mansion-01';
     const submittedCode = (gmCodeInput || '').trim();
 
+    let serverSeats = {};
+    let serverGmHash = '';
+    let serverGmPlain = '';
+
+    if (db) {
+      try {
+        const [seatsSnap, stageSnap] = await Promise.all([
+          getDoc(
+            doc(
+              db,
+              'artifacts',
+              APP_NAMESPACE,
+              'public',
+              'data',
+              `room_${cleanRoom}_meta`,
+              'seats'
+            )
+          ),
+          getDoc(
+            doc(
+              db,
+              'artifacts',
+              APP_NAMESPACE,
+              'public',
+              'data',
+              `room_${cleanRoom}_meta`,
+              'stage'
+            )
+          ),
+        ]);
+        if (seatsSnap.exists() && seatsSnap.data()?.loggedInSeats) {
+          serverSeats = seatsSnap.data().loggedInSeats;
+          setLoggedInSeats(serverSeats);
+        }
+        if (stageSnap.exists()) {
+          const st = stageSnap.data();
+          if (st?.gmPasscodeHash) serverGmHash = String(st.gmPasscodeHash);
+          if (st?.gmPasscode) serverGmPlain = String(st.gmPasscode);
+        }
+      } catch {
+        // 오프라인/최초 방 생성 시 진행
+      }
+    }
+
+    let computedHash = '';
     if (selectedSeat === 'gm') {
-      const expectedCode = String(gmPasscode || 'keeper7').trim();
       if (!submittedCode) {
         setAuthError('GM 입장 코드를 입력해 주세요.');
         return;
       }
-      if (submittedCode !== expectedCode && submittedCode !== 'keeper7') {
-        setAuthError('GM 인증 코드가 일치하지 않습니다.');
-        return;
+      computedHash = await hashGmPasscode(cleanRoom, submittedCode);
+      if (serverGmHash) {
+        if (computedHash !== serverGmHash) {
+          setAuthError('GM 인증 코드가 일치하지 않습니다.');
+          return;
+        }
+      } else if (serverGmPlain) {
+        if (submittedCode !== serverGmPlain) {
+          setAuthError('GM 인증 코드가 일치하지 않습니다.');
+          return;
+        }
       }
     }
 
-    const existingSeat = loggedInSeats[selectedSeat];
-    const isOccupiedRecently =
+    // 150초 이내 하트비트가 남아있는 다른 기기의 동시 접속 차단
+    const existingSeat = serverSeats[selectedSeat];
+    const isOccupiedByOther =
       existingSeat &&
       existingSeat.ts &&
-      Date.now() - Number(existingSeat.ts) < 90 * 60 * 1000 &&
-      existingSeat.userId !== `uid-${cleanRoom}-${selectedSeat}`;
-    if (isOccupiedRecently) {
+      Date.now() - Number(existingSeat.ts) < 150 * 1000 &&
+      existingSeat.deviceId &&
+      existingSeat.deviceId !== deviceIdRef.current;
+
+    if (isOccupiedByOther) {
       setAuthError(
-        `현재 '${existingSeat.nickname}' 님이 ${selectedSeat.toUpperCase()} 좌석에 접속 중입니다. 다른 좌석을 선택해 주세요.`
+        `현재 다른 기기('${existingSeat.nickname}')가 ${selectedSeat.toUpperCase()} 좌석을 사용 중입니다.`
       );
       return;
     }
@@ -3872,6 +4011,7 @@ export default function App() {
     const stableUserId = `uid-${cleanRoom}-${selectedSeat}`;
     const userObj = {
       id: stableUserId,
+      deviceId: deviceIdRef.current,
       roomId: cleanRoom,
       role: selectedSeat,
       nickname: nicknameInput.trim() || seatMeta.roleName,
@@ -3883,27 +4023,59 @@ export default function App() {
       // Ignore
     }
 
+    const seatEntry = {
+      userId: stableUserId,
+      deviceId: deviceIdRef.current,
+      nickname: userObj.nickname,
+      ts: Date.now(),
+    };
+    const nextSeats = { ...serverSeats, [selectedSeat]: seatEntry };
+    setLoggedInSeats(nextSeats);
     setCurrentUser(userObj);
+
     const defaultChar = Object.values(characters).find(
       (c) => c.ownerSeat === selectedSeat
     );
     if (defaultChar) setActiveCharId(defaultChar.id);
 
-    const nextSeats = {
-      ...loggedInSeats,
-      [selectedSeat]: {
-        userId: stableUserId,
-        nickname: userObj.nickname,
-        ts: Date.now(),
-      },
-    };
-    setLoggedInSeats(nextSeats);
-    syncMetaDoc('seats', { loggedInSeats: nextSeats });
-    if (selectedSeat === 'gm' && firebaseUser?.uid && !gmOwnerUid) {
-      setGmOwnerUid(firebaseUser.uid);
-      syncMetaDoc('stage', { gmOwnerUid: firebaseUser.uid });
+    // ★ cleanRoom을 직접 넘겨 엉뚱한 방에 기록되지 않도록 방지
+    syncMetaDoc('seats', { loggedInSeats: { [selectedSeat]: seatEntry } }, cleanRoom);
+    if (selectedSeat === 'gm' && computedHash) {
+      setGmPasscode(computedHash);
+      const stagePatch = {
+        gmPasscodeHash: computedHash,
+        gmPasscode: deleteField(),
+      };
+      if (firebaseUser?.uid && !gmOwnerUid) {
+        setGmOwnerUid(firebaseUser.uid);
+        stagePatch.gmOwnerUid = firebaseUser.uid;
+      }
+      syncMetaDoc('stage', stagePatch, cleanRoom);
     }
   };
+
+    // 60초마다 현재 좌석 점유 하트비트 갱신 (탭을 그냥 닫으면 150초 후 자동 해제)
+    useEffect(() => {
+        if (!currentUser || !roomId) return;
+        const sendHeartbeat = () => {
+            syncMetaDoc(
+                'seats',
+                {
+                    loggedInSeats: {
+                        [userRole]: {
+                            userId: currentUser.id,
+                            deviceId: deviceIdRef.current,
+                            nickname: currentUser.nickname,
+                            ts: Date.now(),
+                        },
+                    },
+                },
+                roomId
+            );
+        };
+        const interval = setInterval(sendHeartbeat, 60 * 1000);
+        return () => clearInterval(interval);
+    }, [currentUser, roomId, userRole, syncMetaDoc]);
 
   // Full Room Backup Export
   const exportRoomBackupJson = () => {
@@ -4284,8 +4456,14 @@ export default function App() {
           {/* 5 Seat Indicators (Click Any Other Seat to Open/Switch 1:1 Whisper Tab) */}
           <div className="hidden lg:flex items-center gap-1 pl-1">
             {SEAT_LIST.map((seat) => {
+                            const seatInfo = loggedInSeats[seat.id];
               const occupied =
-                Boolean(loggedInSeats[seat.id]) || seat.id === userRole;
+                seat.id === userRole ||
+                Boolean(
+                  seatInfo &&
+                    seatInfo.ts &&
+                    Date.now() - Number(seatInfo.ts) < 150 * 1000
+                );
               const isMe = seat.id === userRole;
               return (
                 <button
@@ -4880,7 +5058,21 @@ export default function App() {
                 const nextSeats = { ...loggedInSeats };
                 delete nextSeats[userRole];
                 setLoggedInSeats(nextSeats);
-                syncMetaDoc('seats', { loggedInSeats: nextSeats });
+                if (db && roomId) {
+                  setDoc(
+                    doc(
+                      db,
+                      'artifacts',
+                      APP_NAMESPACE,
+                      'public',
+                      'data',
+                      `room_${roomId}_meta`,
+                      'seats'
+                    ),
+                    { loggedInSeats: { [userRole]: deleteField() } },
+                    { merge: true }
+                  ).catch(() => {});
+                }
                 try {
                   localStorage.removeItem(SESSION_STORAGE_KEY);
                 } catch {
@@ -5332,33 +5524,36 @@ export default function App() {
                 dieSides={diceRollBanner.dieSides || 100}
                 rolls={diceRollBanner.rolls || []}
                 extraTens={diceRollBanner.extraTens || []}
+                onSettled={() => setDiceSettled(true)}
               />
 
-              <div
-                key={diceRollBanner.id}
-                className="dice-result pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 max-w-[94vw]"
-              >
-                <div className="bg-[#0a0d14]/95 text-white border-2 border-[#0047ff] px-4 py-2 shadow-[6px_6px_0px_#0047ff] flex items-center gap-3 blueprint-cut-br">
-                  <div className="min-w-0">
-                    <div className="text-[10px] font-mono font-extrabold text-sky-300 truncate">
-                      ROLL // {diceRollBanner.senderName} · {diceRollBanner.formula}
-                    </div>
-                    <div className="flex items-center gap-2 mt-0.5">
-                      <span className="text-lg font-black font-mono text-white">
-                        {diceRollBanner.total}
-                      </span>
-                      {diceRollBanner.tier && (
-                        <span
-                          style={{ backgroundColor: diceRollBanner.badgeColor }}
-                          className="px-2 py-0.5 text-[10px] font-black text-white shrink-0"
-                        >
-                          {diceRollBanner.tier}
+              {diceSettled && (
+                <div
+                  key={diceRollBanner.id}
+                  className="dice-result pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 max-w-[94vw]"
+                >
+                  <div className="bg-[#0a0d14]/95 text-white border-2 border-[#0047ff] px-4 py-2 shadow-[6px_6px_0px_#0047ff] flex items-center gap-3 blueprint-cut-br">
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-mono font-extrabold text-sky-300 truncate">
+                        ROLL // {diceRollBanner.senderName} · {diceRollBanner.formula}
+                      </div>
+                      <div className="flex items-center gap-2 mt-0.5">
+                        <span className="text-lg font-black font-mono text-white">
+                          {diceRollBanner.total}
                         </span>
-                      )}
+                        {diceRollBanner.tier && (
+                          <span
+                            style={{ backgroundColor: diceRollBanner.badgeColor }}
+                            className="px-2 py-0.5 text-[10px] font-black text-white shrink-0"
+                          >
+                            {diceRollBanner.tier}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
+              )}
             </>
           )}
 
@@ -8142,7 +8337,14 @@ export default function App() {
                               ) {
                                 setCharacters(parsed.characters);
                                 setHandouts(parsed.handouts);
-                                setScenes(parsed.scenes);
+                                  setScenes(parsed.scenes);
+                                  setMessages(parsed.messages);
+                                  Object.values(parsed.characters).forEach((ch) =>
+                                      syncCharacterDoc(ch)
+                                  );
+                                  parsed.handouts.forEach((ho) => syncHandoutDoc(ho));
+                                  parsed.scenes.forEach((sc) => syncSceneDoc(sc));
+                                  parsed.messages.forEach((mg) => syncMessageDoc(mg));
                                 showToast(
                                   '방 백업 JSON에서 캐릭터·단서·장면·로그를 복원했습니다!'
                                 );
@@ -8177,23 +8379,31 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       const list = importedLogs || messages;
-                      const htmlRows = list
-                        .map(
-                          (m) =>
-                            `<p style="color:${
-                              m.senderColor || '#0047ff'
-                            };margin:6px 0;"><span>[${
-                              m.channelId || 'main'
-                            }]</span> <b>${m.senderName}</b> : <span>${
-                              m.text
-                            }${
-                              m.diceResult
-                                ? ` → <b>${m.diceResult.total} (${m.diceResult.tier})</b>`
-                                : ''
-                            }</span></p>`
-                        )
+                                            const htmlRows = list
+                        .map((m) => {
+                          const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(
+                            m.senderColor || ''
+                          )
+                            ? m.senderColor
+                            : '#0047ff';
+                          return `<p style="color:${safeColor};margin:6px 0;"><span>[${escapeHtml(
+                            m.channelId || 'main'
+                          )}]</span> <b>${escapeHtml(
+                            m.senderName
+                          )}</b> : <span>${escapeHtml(m.text)}${
+                            m.diceResult
+                              ? ` → <b>${escapeHtml(
+                                  m.diceResult.total
+                                )} (${escapeHtml(m.diceResult.tier)})</b>`
+                              : ''
+                          }</span></p>`;
+                        })
                         .join('\n');
-                      const htmlDoc = `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>${roomTitle}</title></head><body style="font-family:sans-serif;padding:20px;background:#f8fafc;"><h2>${roomTitle}</h2>${htmlRows}</body></html>`;
+                      const htmlDoc = `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>${escapeHtml(
+                        roomTitle
+                      )}</title></head><body style="font-family:sans-serif;padding:20px;background:#f8fafc;"><h2>${escapeHtml(
+                        roomTitle
+                      )}</h2>${htmlRows}</body></html>`;
                       const blob = new Blob([htmlDoc], {
                         type: 'text/html;charset=utf-8',
                       });
@@ -8575,8 +8785,16 @@ export default function App() {
                       </div>
                     )}
 
-                    {m.diceResult && (
-                      <div className="mt-1.5 p-2 bg-[#0a0d14] text-white border-l-2 border-[#0047ff] space-y-1.5">
+                    {m.diceResult &&
+                      (diceRollBanner &&
+                      !diceSettled &&
+                      diceRollBanner.msgId === m.id ? (
+                        <div className="mt-1.5 p-2 bg-[#0a0d14] text-sky-300 border-l-2 border-[#0047ff] text-xs font-bold animate-pulse">
+                          🎲 주사위가 구르는 중...
+                        </div>
+                      ) : (
+                        <div className="mt-1.5 p-2 bg-[#0a0d14] text-white border-l-2 border-[#0047ff] space-y-1.5">
+                          {/* 기존 내용 그대로 두고 닫는 </div> 뒤에 ))} 로 닫기 */}
                         <div className="flex items-center justify-between gap-2">
                           <div className="min-w-0">
                             <div className="text-[10px] text-sky-300 font-mono truncate">
@@ -8610,7 +8828,7 @@ export default function App() {
                             </button>
                           )}
                       </div>
-                    )}
+                    ))}
                   </div>
                 );
               })}
@@ -8845,7 +9063,7 @@ export default function App() {
                     if (sel) setHandoutSelectionText(sel);
                   }}
                   dangerouslySetInnerHTML={{
-                    __html: activeHandout.contentHtml,
+                    __html: sanitizeHtmlSafe(activeHandout.contentHtml),
                   }}
                   className="text-sm leading-relaxed text-slate-800 space-y-2 [&_img]:max-w-full [&_img]:my-2 [&_img]:border [&_img]:border-slate-200 [&_blockquote]:border-l-4 [&_blockquote]:border-[#0047ff] [&_blockquote]:pl-3 [&_blockquote]:py-1 [&_blockquote]:bg-blue-50/60"
                 />
@@ -9509,7 +9727,52 @@ export default function App() {
                         allRefs
                           .slice(i, i + 450)
                           .forEach((ref) => batch.delete(ref));
-                        await batch.commit();
+                          await batch.commit();
+                      }
+
+                         // 초기화 직후 기본 장면·캐릭터·GM 코드 해시를 서버에 다시 기록
+                      for (const sc of INITIAL_SCENES) {
+                        await setDoc(
+                          doc(
+                            db,
+                            'artifacts',
+                            APP_NAMESPACE,
+                            'public',
+                            'data',
+                            `room_${roomId}_scenes`,
+                            sc.id
+                          ),
+                          sc
+                        );
+                      }
+                      for (const ch of Object.values(INITIAL_CHARACTERS)) {
+                        await setDoc(
+                          doc(
+                            db,
+                            'artifacts',
+                            APP_NAMESPACE,
+                            'public',
+                            'data',
+                            `room_${roomId}_chars`,
+                            ch.id
+                          ),
+                          ch
+                        );
+                      }
+                      if (gmPasscode) {
+                        await setDoc(
+                          doc(
+                            db,
+                            'artifacts',
+                            APP_NAMESPACE,
+                            'public',
+                            'data',
+                            `room_${roomId}_meta`,
+                            'stage'
+                          ),
+                          { gmPasscodeHash: gmPasscode },
+                          { merge: true }
+                        );
                       }
                     } catch (err) {
                       handleFirestoreWriteError(err, '방 초기화');
