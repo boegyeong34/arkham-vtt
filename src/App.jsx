@@ -69,19 +69,36 @@ let auth = null;
 let db = null;
 let hasFirebaseConfig = false;
 
+// Firebase 콘솔 
+const MY_FIREBASE_CONFIG = {
+  apiKey: "AIzaSyBOiGmSy9OO0rUcOJo6AdAjAh559OvxqTQ",
+  authDomain: "trpg-b8fe4.firebaseapp.com",
+  databaseURL: "https://trpg-b8fe4-default-rtdb.firebaseio.com",
+  projectId: "trpg-b8fe4",
+  storageBucket: "trpg-b8fe4.firebasestorage.app",
+  messagingSenderId: "283896547622",
+  appId: "1:283896547622:web:2d4e0d9dbdd4a2f63099e7",
+  measurementId: "G-GLLXJKLQR8"
+};
+
 try {
   const rawCfg =
-    typeof window !== 'undefined' ? window.__firebase_config : null;
-  if (rawCfg) {
-    const parsedCfg =
-      typeof rawCfg === 'string' ? JSON.parse(rawCfg) : rawCfg;
-    if (parsedCfg && parsedCfg.apiKey && parsedCfg.projectId) {
-      firebaseApp =
-        getApps().length > 0 ? getApp() : initializeApp(parsedCfg);
-      auth = getAuth(firebaseApp);
-      db = getFirestore(firebaseApp);
-      hasFirebaseConfig = true;
-    }
+    typeof window !== 'undefined' && window.__firebase_config
+      ? window.__firebase_config
+      : MY_FIREBASE_CONFIG;
+  const parsedCfg =
+    typeof rawCfg === 'string' ? JSON.parse(rawCfg) : rawCfg;
+  if (
+    parsedCfg &&
+    parsedCfg.apiKey &&
+    !parsedCfg.apiKey.startsWith('여기에_') &&
+    parsedCfg.projectId
+  ) {
+    firebaseApp =
+      getApps().length > 0 ? getApp() : initializeApp(parsedCfg);
+    auth = getAuth(firebaseApp);
+    db = getFirestore(firebaseApp);
+    hasFirebaseConfig = true;
   }
 } catch {
   hasFirebaseConfig = false;
