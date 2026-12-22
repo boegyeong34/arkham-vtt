@@ -4154,7 +4154,7 @@ function CocSheetWindow({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px] font-bold">
                 <div className="space-y-1.5">
                   <label className="flex items-center gap-2">
-                    <span className="w-14 text-slate-500">크기</span>
+                    <span className="w-16 text-slate-500" title="이 캐릭터만 (모두에게 적용)">캐릭터 배율</span>
                     <input
                       type="range"
                       min="0.5"
@@ -4830,6 +4830,24 @@ export default function App() {
   // ★ v7: GM 장면 미리보기 (GM 화면에만)
   const [previewSceneId, setPreviewSceneId] = useState(null);
   const [dialogueCollapsed, setDialogueCollapsed] = useState(false);
+  // ★ v8: 대사창 스탠딩 크기 (내 화면 설정, 이 기기에 저장) — 0이면 숨김
+  const [standingViewScale, setStandingViewScale] = useState(() => {
+    try {
+      const v = parseFloat(localStorage.getItem('arkham_vtt_standing_scale_v1'));
+      return Number.isFinite(v) ? Math.max(0, Math.min(1.6, v)) : 1;
+    } catch {
+      return 1;
+    }
+  });
+  const changeStandingViewScale = useCallback((next) => {
+    const v = Math.max(0, Math.min(1.6, Math.round(next * 10) / 10));
+    setStandingViewScale(v);
+    try {
+      localStorage.setItem('arkham_vtt_standing_scale_v1', String(v));
+    } catch {
+      // Ignore
+    }
+  }, []);
   // ★ v5: 핸드아웃 '전원에게 띄우기' 수신 처리 (구독 콜백에서 최신 상태 사용)
   const receiveHandoutPushRef = useRef(() => {});
   const lastHandoutPushIdRef = useRef(null);
@@ -8945,6 +8963,7 @@ const unsubChars = onSnapshot(
           >
             <div className="w-full max-w-3xl relative">
               {speakerCutin.showStanding &&
+                standingViewScale > 0 &&
                 (getStandingUrl(speakerCutin.charId, speakerCutin.expression) ? (
                   <img
                     key={`${speakerCutin.charId}-${speakerCutin.expression}`}
@@ -8956,9 +8975,11 @@ const unsubChars = onSnapshot(
                       }) translateY(${
                         characters[speakerCutin.charId]?.hudOffsetY || 0
                       }px)`,
-                      transformOrigin: 'bottom center',
+                      transformOrigin: 'bottom left',
+                      // 기본 높이: 화면 높이의 36% (최대 360px) × 내 화면 크기 설정
+                      height: `min(${(36 * standingViewScale).toFixed(1)}vh, ${Math.round(360 * standingViewScale)}px)`,
                     }}
-                    className="pointer-events-none absolute bottom-[calc(100%-2px)] left-0 sm:left-2 h-[min(46vh,420px)] sm:h-[min(66vh,680px)] w-auto max-w-[58%] object-contain object-bottom drop-shadow-[0_10px_24px_rgba(0,0,0,0.45)] z-10 select-none"
+                    className="pointer-events-none absolute bottom-[calc(100%-2px)] left-0 sm:left-2 w-auto max-w-[45%] object-contain object-bottom drop-shadow-[0_10px_24px_rgba(0,0,0,0.45)] z-10 select-none transition-[height] duration-200"
                   />
                 ) : (
                   speakerCutin.charId &&
@@ -9024,6 +9045,36 @@ const unsubChars = onSnapshot(
 
                   <div className="flex items-center gap-2 shrink-0">
                     <span className="hidden sm:inline-block w-10 h-2 blueprint-stripes opacity-70" />
+                    <div
+                      title="스탠딩 크기 (내 화면에만 적용, 이 기기에 저장)"
+                      className="flex items-center border border-white/20 text-[10px] font-mono font-black"
+                    >
+                      <span className="hidden sm:inline px-1.5 text-slate-400">스탠딩</span>
+                      <button
+                        type="button"
+                        onClick={() => changeStandingViewScale(standingViewScale - 0.1)}
+                        title="스탠딩 작게"
+                        className="px-1.5 py-0.5 hover:bg-white/15 text-slate-200"
+                      >
+                        −
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => changeStandingViewScale(standingViewScale > 0 ? 0 : 1)}
+                        title={standingViewScale > 0 ? '스탠딩 숨기기' : '스탠딩 다시 보이기 (100%)'}
+                        className="w-11 py-0.5 hover:bg-white/15 text-sky-300 text-center"
+                      >
+                        {standingViewScale > 0 ? `${Math.round(standingViewScale * 100)}%` : '숨김'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => changeStandingViewScale((standingViewScale || 0) + 0.1)}
+                        title="스탠딩 크게"
+                        className="px-1.5 py-0.5 hover:bg-white/15 text-slate-200"
+                      >
+                        +
+                      </button>
+                    </div>
                     <button
                       type="button"
                       onClick={() => setDialogueCollapsed((v) => !v)}
