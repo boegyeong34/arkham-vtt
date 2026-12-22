@@ -43,6 +43,12 @@ import {
   AlignRight,
   Quote,
   Minus,
+  ChevronUp,
+  ChevronDown,
+  List as ListIcon,
+  Search,
+  Save,
+  Copy,
 } from 'lucide-react';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
@@ -1446,26 +1452,120 @@ function extractYoutubeVideoId(urlOrId) {
   return m ? m[1] : '';
 }
 
-function splitScenarioLines(src, mode = 'line') {
-  const text = String(src || '');
-  if (mode === 'sentence') {
-    const chunks = [];
-    text.split('\n').forEach((para) => {
-      const cleanPara = para.trim();
-      if (!cleanPara) return;
-      const sentences = cleanPara.match(/[^.!?]+[.!?]*/g) || [cleanPara];
-      sentences.forEach((s) => {
-        const t = s.trim();
-        if (t) chunks.push(t);
-      });
-    });
-    return chunks;
-  }
-  return text
+/* ============================================================================
+   ★ v10: 시나리오 대본 읽기 — 장(#), 명령([...]), 대사(이름: 말), GM 메모(//)
+   ============================================================================ */
+const SCENARIO_SAMPLE = `# 1장. 저택 도착
+// GM 메모: 이 줄은 채팅에 보내지 않아요.
+[BGM: 저택]
+육중한 참나무 문이 낮은 신음 소리를 내며 열립니다.
+[효과음: 문 열리는 소리]
+어두운 복도 너머로 희미한 촛불 그림자가 일렁입니다.
+집사: **어서 오십시오.** 주인님께서 기다리고 계십니다.
+[조사: 조사 지점 1]
+[멈춤]
+
+# 2장. 서재
+[장면: 서재]
+책장 사이로 오래된 종이 냄새가 풍깁니다.
+[핸드아웃: 낡은 일기장]`;
+
+function parseScenarioScript(text) {
+  const rows = [];
+  const chapters = [];
+  String(text || '')
     .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
+    .forEach((rawLine, i) => {
+      const raw = rawLine.replace(/\s+$/, '');
+      const t = raw.trim();
+      let row;
+      if (!t) row = { kind: 'blank' };
+      else if (/^\/\//.test(t)) row = { kind: 'comment', text: t.replace(/^\/\/\s?/, '') };
+      else if (/^#{1,3}\s*/.test(t) || /^■\s*/.test(t)) {
+        const title = t.replace(/^#{1,3}\s*|^■\s*/, '').trim() || `장 ${chapters.length + 1}`;
+        row = { kind: 'heading', text: title };
+        chapters.push({ row: i, title });
+      } else {
+        const dm = t.match(/^\[\s*([^:\]：]+?)\s*(?:[:：]\s*([^\]]*))?\]$/);
+        if (dm) row = { kind: 'directive', cmd: dm[1].trim(), arg: (dm[2] || '').trim(), text: t };
+        else {
+          const sm = t.match(/^([^\s:：[\]*]{1,16})\s*[:：]\s+(.+)$/);
+          row = sm ? { kind: 'line', speaker: sm[1], body: sm[2], text: t } : { kind: 'line', text: t };
+        }
+      }
+      rows.push({ ...row, i, raw });
+    });
+  const sendable = rows.filter((r) => r.kind === 'line' || r.kind === 'directive').map((r) => r.i);
+  return { rows, chapters, sendable };
 }
+
+function scenarioChapterAt(chapters, rowIdx) {
+  let idx = -1;
+  chapters.forEach((c, k) => {
+    if (c.row <= rowIdx) idx = k;
+  });
+  return idx;
+}
+
+/* ---- 효과음: 직접 넣은 소리 파일 재생 ---- */
+const playingSfxAudios = new Set();
+function playSfxUrl(url, volume = 0.8) {
+  if (!url) return;
+  try {
+    const a = new Audio(url);
+    a.volume = Math.max(0, Math.min(1, Number(volume) || 0.8));
+    playingSfxAudios.add(a);
+    a.addEventListener('ended', () => playingSfxAudios.delete(a));
+    const pr = a.play();
+    if (pr && pr.catch) pr.catch(() => playingSfxAudios.delete(a));
+  } catch {
+    /* ignore */
+  }
+}
+function stopAllSfx() {
+  playingSfxAudios.forEach((a) => {
+    try {
+      a.pause();
+    } catch {
+      /* ignore */
+    }
+  });
+  playingSfxAudios.clear();
+}
+function playSfxEvent(ev) {
+  if (!ev) return;
+  if (ev.sfxKey === '__stop') return stopAllSfx();
+  if (ev.url) return playSfxUrl(ev.url, ev.volume);
+  playBoardSfx(ev.sfxKey);
+}
+
+/** 소리 파일을 Storage에 올리고, 안 되면 작은 파일만 문서 안에 넣음 */
+async function storeAudioFile(file, roomId) {
+  if (!file) return { url: '', where: 'none' };
+  if (storage && auth?.currentUser && !storageUnavailableReason) {
+    try {
+      const ext = (String(file.name || '').split('.').pop() || 'mp3').toLowerCase().slice(0, 5);
+      const safeRoom = String(roomId || 'room').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const path = `vtt/${APP_NAMESPACE}/${safeRoom}/sfx/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+      const r = storageRef(storage, path);
+      await withTimeout(uploadBytes(r, file, { contentType: file.type || 'audio/mpeg' }), 30000);
+      const url = await withTimeout(getDownloadURL(r), 15000);
+      return { url, where: 'storage' };
+    } catch (err) {
+      storageUnavailableReason =
+        err?.code === 'storage/unauthorized' ? 'Storage 보안 규칙 권한이 없어요' : err?.message || 'Storage 업로드 실패';
+    }
+  }
+  if (file.size > 300 * 1024) return { url: '', where: 'too-big' };
+  const url = await new Promise((resolve) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result || ''));
+    fr.onerror = () => resolve('');
+    fr.readAsDataURL(file);
+  });
+  return { url, where: 'inline' };
+}
+
 
 /* ============================================================================
    AUTO-CLAMPING FLOATING WINDOW COMPONENT (SWISS-TECH OBSIDIAN & COBALT FRAME)
@@ -2823,7 +2923,7 @@ function buildSessionLogHtml({ title, messages, channels, iconFor }) {
       return `<div class="msg" data-tab="${escapeHtml(m.channelId || 'main')}" style="border-left-color:${color}">
 <div class="ic">${icon ? `<img src="${escapeHtml(icon)}" alt="">` : `<span style="background:${color}">${escapeHtml(String(m.senderName || '?').slice(0, 1))}</span>`}</div>
 <div class="bd"><div class="hd"><span class="tab" style="background:${tabColor(m.channelId)}">${escapeHtml(tabLabel(m.channelId))}</span><b style="color:${color}">${escapeHtml(m.senderName || '')}</b>${m.isSecret ? '<span class="sec">SECRET</span>' : ''}<span class="tm">${escapeHtml(m.time || '')}</span></div>
-<div class="tx">${escapeHtml(m.text || '')}</div>${dice}</div></div>`;
+<div class="tx">${m.diceResult ? escapeHtml(m.text || '') : richTextToHtml(escapeHtml(m.text || ''))}</div>${dice}</div></div>`;
     })
     .join('\n');
   const tabsUsed = Array.from(new Set((messages || []).map((m) => m.channelId || 'main')));
@@ -2849,7 +2949,7 @@ main{max-width:860px;margin:0 auto;padding:16px}
 .bd{flex:1;min-width:0}.hd{display:flex;align-items:center;gap:6px;font-size:13px;flex-wrap:wrap}
 .tab{font-size:10px;color:#fff;padding:1px 6px;border-radius:3px;font-weight:700}
 .sec{font-size:10px;background:#000;color:#fbbf24;padding:1px 5px}.tm{margin-left:auto;font-size:11px;color:#7b8aa3}
-.tx{white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.6;margin-top:3px}
+.tx{white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.6;margin-top:3px}.spoil{background:#334155;color:transparent;cursor:pointer}.spoil.on{background:#e2e8f0;color:inherit}
 .dice{margin-top:6px;display:flex;align-items:center;gap:8px;background:#050811;padding:6px 8px;border-radius:4px;font-size:12px;flex-wrap:wrap}
 .dice .f{color:#7dd3fc;font-family:monospace}.dice .t{font-size:18px;font-weight:900}.dice .b{color:#fff;font-weight:800;padding:2px 6px;border-radius:3px}
 </style></head><body><header><h1>${escapeHtml(title)}</h1><div class="filters">${filterBtns}</div></header><main>
@@ -3108,6 +3208,898 @@ function applyStandingDoc(prev, d, removed) {
 }
 
 /** ★ v9: 코코포리아 입력창의 주사위 모양 아이콘 */
+
+/* ============================================================================
+   ★ v10: 왼쪽 위 탐사자 상태 카드 — 누르면 코코포리아처럼 펼치고 ▲▼로 조절
+   ============================================================================ */
+const QUICK_STATUS_ROWS = [
+  { key: 'hp', maxKey: 'maxHp', label: 'HP', color: '#e11d48' },
+  { key: 'san', maxKey: 'maxSan', label: 'SAN', color: '#0047ff', fallbackMax: 99 },
+  { key: 'mp', maxKey: 'maxMp', label: 'MP', color: '#6366f1' },
+  { key: 'luck', maxKey: null, label: '행운', color: '#059669', fallbackMax: 99 },
+];
+
+const QuickStatusCard = React.memo(function QuickStatusCard({
+  ch,
+  idx,
+  portrait,
+  canEdit,
+  expanded,
+  onToggle,
+  onOpenSheet,
+  onOpenPalette,
+  onAdjust,
+  onSetValue,
+}) {
+  const [editingKey, setEditingKey] = useState(null);
+  const [draft, setDraft] = useState('');
+  const rows = QUICK_STATUS_ROWS.map((r) => {
+    const val = Number(ch[r.key]) || 0;
+    const max = Number(r.maxKey ? ch[r.maxKey] : 0) || r.fallbackMax || Math.max(val, 1);
+    return { ...r, val, max, pct: Math.max(0, Math.min(100, (val / (max || 1)) * 100)) };
+  });
+  const badge = (
+    <div
+      style={{ backgroundColor: ch.color || '#0047ff' }}
+      className={`${expanded ? 'w-10 h-10' : 'w-8 h-8'} text-white font-mono font-black text-xs flex items-center justify-center overflow-hidden shrink-0 border border-[#0a0d14]`}
+    >
+      {portrait ? (
+        <img src={portrait} alt={ch.name} className="w-full h-full object-cover object-top" />
+      ) : (
+        `0${idx + 1}`
+      )}
+    </div>
+  );
+
+  if (!expanded) {
+    const [hp, san, mp, luck] = rows;
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        title="눌러서 펼치기 (HP·SAN·MP·행운 조절)"
+        onClick={onToggle}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onToggle();
+          }
+        }}
+        className="quick-status-card bg-white/95 backdrop-blur-sm border-2 border-[#0a0d14] shadow-[4px_4px_0px_#0047ff] px-2.5 py-1.5 flex items-center gap-2.5 cursor-pointer hover:border-[#0047ff] transition relative overflow-hidden"
+      >
+        {badge}
+        <div className="space-y-1 min-w-[132px]">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-0.5">
+            <span className="text-[10px] font-black text-slate-900 truncate max-w-[92px]">{ch.name}</span>
+            <span className="flex items-center gap-0.5 font-mono text-[9px] font-black text-[#0047ff]">
+              HO{idx + 1}
+              <ChevronDown className="w-3 h-3" />
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-x-2.5 gap-y-0.5 text-[10px] font-bold">
+            {[hp, san].map((r) => (
+              <div key={r.key} className="space-y-0.5">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-slate-500">{r.label}</span>
+                  <span className="font-mono font-black" style={{ color: r.color }}>
+                    {r.val}/{r.max}
+                    {r.key === 'hp' && ch.majorWound ? '⚠' : ''}
+                  </span>
+                </div>
+                <div className="h-1 bg-slate-200 overflow-hidden">
+                  <div style={{ width: `${r.pct}%`, backgroundColor: r.color }} className="h-full" />
+                </div>
+              </div>
+            ))}
+            {[mp, luck].map((r) => (
+              <div key={r.key} className="flex items-center justify-between gap-1">
+                <span className="text-slate-500">{r.label}</span>
+                <span className="font-mono font-black" style={{ color: r.color }}>
+                  {r.val}/{r.max}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="quick-status-card quick-status-card--open bg-[#141a26]/95 backdrop-blur-sm border-2 border-[#0a0d14] shadow-[4px_4px_0px_#0047ff] text-slate-100 w-[260px] overflow-hidden">
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={onToggle}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') onToggle();
+        }}
+        title="눌러서 접기"
+        className="flex items-center gap-2 px-2 py-1.5 bg-black/30 cursor-pointer"
+      >
+        {badge}
+        <div className="flex-1 min-w-0">
+          <div className="text-[13px] font-black truncate">{ch.name}</div>
+          <div className="text-[9px] font-mono font-bold text-sky-300">
+            HO{idx + 1}
+            {ch.occupation ? ` · ${ch.occupation}` : ''}
+          </div>
+        </div>
+        {canEdit && (
+          <button
+            type="button"
+            title="채팅 팔레트"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenPalette();
+            }}
+            className="p-1 text-slate-300 hover:text-white hover:bg-white/10"
+          >
+            <ListIcon className="w-4 h-4" />
+          </button>
+        )}
+        <button
+          type="button"
+          title={canEdit ? '시트 열기 · 수정' : '시트 보기'}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenSheet();
+          }}
+          className="p-1 text-slate-300 hover:text-white hover:bg-white/10"
+        >
+          <Edit3 className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          title="접기"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggle();
+          }}
+          className="p-1 text-slate-300 hover:text-white hover:bg-white/10"
+        >
+          <ChevronUp className="w-4 h-4" />
+        </button>
+      </div>
+      <div className="px-2.5 py-2 space-y-1.5">
+        {rows.map((r) => (
+          <div key={r.key} className="flex items-center gap-2 text-[12px] font-bold">
+            <span className="w-9 shrink-0 text-slate-300 truncate">{r.label}</span>
+            <div className="flex-1 h-3.5 bg-white/10 overflow-hidden relative">
+              <div style={{ width: `${r.pct}%`, backgroundColor: r.color }} className="h-full transition-[width] duration-300" />
+            </div>
+            {editingKey === r.key ? (
+              <input
+                autoFocus
+                type="number"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onBlur={() => {
+                  const n = parseInt(draft, 10);
+                  if (!Number.isNaN(n)) onSetValue(r.key, n, r.max);
+                  setEditingKey(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.currentTarget.blur();
+                  if (e.key === 'Escape') setEditingKey(null);
+                }}
+                className="w-12 bg-black/40 border border-sky-400 px-1 text-right font-mono text-[12px] text-white"
+              />
+            ) : (
+              <button
+                type="button"
+                disabled={!canEdit}
+                title={canEdit ? '눌러서 숫자 직접 입력' : undefined}
+                onClick={() => {
+                  setDraft(String(r.val));
+                  setEditingKey(r.key);
+                }}
+                className="w-14 text-right font-mono tabular-nums text-white disabled:cursor-default"
+              >
+                {r.val}
+                <span className="text-slate-400">/{r.max}</span>
+              </button>
+            )}
+            {canEdit && (
+              <span className="flex items-center shrink-0">
+                <button
+                  type="button"
+                  title={`${r.label} +1 (Shift: +5)`}
+                  onClick={(e) => onAdjust(r.key, e.shiftKey ? 5 : 1, r.max)}
+                  className="w-6 h-6 flex items-center justify-center text-slate-200 hover:text-white hover:bg-white/10"
+                >
+                  ▲
+                </button>
+                <button
+                  type="button"
+                  title={`${r.label} -1 (Shift: -5)`}
+                  onClick={(e) => onAdjust(r.key, e.shiftKey ? -5 : -1, r.max)}
+                  className="w-6 h-6 flex items-center justify-center text-slate-200 hover:text-white hover:bg-white/10"
+                >
+                  ▼
+                </button>
+              </span>
+            )}
+          </div>
+        ))}
+        {ch.majorWound && <div className="text-[10px] font-black text-rose-300">⚠ 중상</div>}
+      </div>
+    </div>
+  );
+});
+
+/* ============================================================================
+   ★ v10: 채팅 꾸밈 — **굵게** *기울임* __밑줄__ ~~취소선~~ ||가림|| |글자《루비》
+   ============================================================================ */
+const RICH_TEXT_RE =
+  /\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|~~([\s\S]+?)~~|\|\|([\s\S]+?)\|\||\*(?![\s*])([^*\n]+?)\*|\|([^|《\n]{1,40})《([^》\n]{1,40})》|\[#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})\]([\s\S]+?)\[\/#\]/g;
+
+function SpoilerText({ children }) {
+  const [shown, setShown] = useState(false);
+  return (
+    <span
+      role="button"
+      tabIndex={0}
+      title={shown ? '' : '눌러서 보기'}
+      onClick={() => setShown(true)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') setShown(true);
+      }}
+      className={`rich-spoiler px-0.5 ${shown ? 'bg-slate-200/60' : 'bg-slate-700 text-transparent cursor-pointer select-none'}`}
+    >
+      {children}
+    </span>
+  );
+}
+
+function renderRichText(text, depth = 0) {
+  const src = String(text ?? '');
+  if (!src || depth > 4 || !/[*_~|《[]/.test(src)) return src;
+  const out = [];
+  let last = 0;
+  let k = 0;
+  RICH_TEXT_RE.lastIndex = 0;
+  const re = new RegExp(RICH_TEXT_RE.source, 'g');
+  let m;
+  while ((m = re.exec(src))) {
+    if (m.index > last) out.push(src.slice(last, m.index));
+    const key = `rt${depth}-${k++}`;
+    if (m[1] !== undefined) out.push(<strong key={key} className="font-black">{renderRichText(m[1], depth + 1)}</strong>);
+    else if (m[2] !== undefined) out.push(<u key={key}>{renderRichText(m[2], depth + 1)}</u>);
+    else if (m[3] !== undefined) out.push(<s key={key} className="opacity-70">{renderRichText(m[3], depth + 1)}</s>);
+    else if (m[4] !== undefined) out.push(<SpoilerText key={key}>{renderRichText(m[4], depth + 1)}</SpoilerText>);
+    else if (m[5] !== undefined) out.push(<em key={key} className="italic">{renderRichText(m[5], depth + 1)}</em>);
+    else if (m[6] !== undefined)
+      out.push(
+        <ruby key={key}>
+          {m[6]}
+          <rp>(</rp>
+          <rt className="text-[0.6em]">{m[7]}</rt>
+          <rp>)</rp>
+        </ruby>
+      );
+    else if (m[8] !== undefined)
+      out.push(
+        <span key={key} style={{ color: `#${m[8]}` }}>
+          {renderRichText(m[9], depth + 1)}
+        </span>
+      );
+    last = re.lastIndex;
+  }
+  if (!out.length) return src;
+  if (last < src.length) out.push(src.slice(last));
+  return out;
+}
+
+function RichText({ text }) {
+  return <>{renderRichText(text)}</>;
+}
+
+/** 로그 저장용: 이미 escape된 문자열에 같은 꾸밈을 HTML로 */
+function richTextToHtml(escaped, depth = 0) {
+  if (!escaped || depth > 4) return escaped || '';
+  const re = new RegExp(RICH_TEXT_RE.source, 'g');
+  return String(escaped).replace(re, (all, b, u, st, sp, it, rb, rt, col, colTx) => {
+    if (b !== undefined) return `<b>${richTextToHtml(b, depth + 1)}</b>`;
+    if (u !== undefined) return `<u>${richTextToHtml(u, depth + 1)}</u>`;
+    if (st !== undefined) return `<s>${richTextToHtml(st, depth + 1)}</s>`;
+    if (sp !== undefined) return `<span class="spoil" onclick="this.classList.add('on')">${richTextToHtml(sp, depth + 1)}</span>`;
+    if (it !== undefined) return `<i>${richTextToHtml(it, depth + 1)}</i>`;
+    if (rb !== undefined) return `<ruby>${rb}<rp>(</rp><rt>${rt}</rt><rp>)</rp></ruby>`;
+    if (col !== undefined) return `<span style="color:#${col}">${richTextToHtml(colTx, depth + 1)}</span>`;
+    return all;
+  });
+}
+
+/** 입력칸에서 고른 글자를 꾸밈 기호로 감싸기 */
+function wrapTextareaSelection(el, before, after, setValue) {
+  if (!el) return;
+  const { selectionStart: a, selectionEnd: b, value } = el;
+  const picked = value.slice(a, b);
+  const next = value.slice(0, a) + before + picked + after + value.slice(b);
+  setValue(next);
+  requestAnimationFrame(() => {
+    try {
+      el.focus();
+      el.setSelectionRange(a + before.length, a + before.length + picked.length);
+    } catch {
+      /* ignore */
+    }
+  });
+}
+
+/* ============================================================================
+   ★ v10: 장면 전환 연출
+   ============================================================================ */
+const SCENE_TRANSITIONS = [
+  { id: 'none', label: '바로 바꾸기' },
+  { id: 'fade', label: '검게 어두워졌다 밝아짐' },
+  { id: 'white', label: '하얗게 번쩍' },
+  { id: 'wipe', label: '옆으로 닦아내기' },
+  { id: 'shutter', label: '위아래 셔터' },
+  { id: 'iris', label: '원으로 닫혔다 열림' },
+  { id: 'blur', label: '흐려졌다 선명해짐' },
+];
+
+const SCENE_FX_CSS = `
+@keyframes sfx-cover{0%{opacity:0}42%{opacity:1}58%{opacity:1}100%{opacity:0}}
+@keyframes sfx-wipe{0%{transform:translateX(-102%)}42%{transform:translateX(0)}58%{transform:translateX(0)}100%{transform:translateX(102%)}}
+@keyframes sfx-shut-t{0%{transform:translateY(-101%)}42%,58%{transform:translateY(0)}100%{transform:translateY(-101%)}}
+@keyframes sfx-shut-b{0%{transform:translateY(101%)}42%,58%{transform:translateY(0)}100%{transform:translateY(101%)}}
+@keyframes sfx-iris{0%{clip-path:circle(0% at 50% 50%)}42%,58%{clip-path:circle(75% at 50% 50%)}100%{clip-path:circle(0% at 50% 50%)}}
+@keyframes sfx-blur{0%{backdrop-filter:blur(0);background:rgba(10,13,20,0)}42%,58%{backdrop-filter:blur(18px);background:rgba(10,13,20,.55)}100%{backdrop-filter:blur(0);background:rgba(10,13,20,0)}}
+@keyframes sfx-title{0%,30%{opacity:0;transform:translateY(8px)}45%,62%{opacity:1;transform:none}80%,100%{opacity:0}}
+@keyframes spot-pulse{0%{transform:scale(.7);opacity:.9}100%{transform:scale(2.1);opacity:0}}
+@keyframes spot-flash{0%,100%{box-shadow:0 0 0 0 rgba(251,191,36,0)}50%{box-shadow:0 0 0 14px rgba(251,191,36,.55)}}
+`;
+
+function SceneTransitionOverlay({ fx }) {
+  const ms = Math.max(300, Number(fx?.ms) || 1200);
+  const anim = (name) => `${name} ${ms}ms cubic-bezier(.65,0,.35,1) forwards`;
+  const type = fx?.type || 'fade';
+  return (
+    <div className="absolute inset-0 z-[66] pointer-events-none overflow-hidden scene-fx">
+      <style>{SCENE_FX_CSS}</style>
+      {type === 'fade' && <div className="absolute inset-0 bg-black" style={{ animation: anim('sfx-cover') }} />}
+      {type === 'white' && <div className="absolute inset-0 bg-white" style={{ animation: anim('sfx-cover') }} />}
+      {type === 'wipe' && <div className="absolute inset-0 bg-[#05070c]" style={{ animation: anim('sfx-wipe') }} />}
+      {type === 'shutter' && (
+        <>
+          <div className="absolute inset-x-0 top-0 h-1/2 bg-[#05070c] border-b-2 border-[#0047ff]" style={{ animation: anim('sfx-shut-t') }} />
+          <div className="absolute inset-x-0 bottom-0 h-1/2 bg-[#05070c] border-t-2 border-[#0047ff]" style={{ animation: anim('sfx-shut-b') }} />
+        </>
+      )}
+      {type === 'iris' && <div className="absolute inset-0 bg-black" style={{ animation: anim('sfx-iris') }} />}
+      {type === 'blur' && <div className="absolute inset-0" style={{ animation: anim('sfx-blur') }} />}
+      {fx?.showTitle && fx?.sceneName && (
+        <div className="absolute inset-0 flex items-center justify-center">
+          <div
+            style={{ animation: anim('sfx-title') }}
+            className={`px-6 py-2 text-2xl sm:text-3xl font-black tracking-widest ${
+              type === 'white' ? 'text-slate-900' : 'text-white'
+            } drop-shadow-[0_2px_8px_rgba(0,0,0,.8)]`}
+          >
+            {fx.sceneName}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ============================================================================
+   ★ v10: 조사 지점 — 맵 위에 확실히 보이는 표시
+   ============================================================================ */
+const InvestigationSpotsLayer = React.memo(function InvestigationSpotsLayer({
+  spots,
+  isGm,
+  boardZoom,
+  flashing,
+  openId,
+  onToggle,
+  onMove,
+}) {
+  if (!spots?.length) return null;
+  return (
+    <div className="absolute inset-0 pointer-events-none" style={{ zIndex: 4 }}>
+      <style>{SCENE_FX_CSS}</style>
+      {spots.map((sp) => {
+        if (sp.state === 'hidden' && !isGm) return null;
+        const sz = Math.round(44 * (Number(sp.size) || 1));
+        const hidden = sp.state === 'hidden';
+        const done = sp.state === 'done';
+        const ring = done ? '#10b981' : hidden ? '#94a3b8' : '#f59e0b';
+        return (
+          <div
+            key={sp.id}
+            data-spot-id={sp.id}
+            className="investigation-spot token-item absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center"
+            style={{ left: sp.x, top: sp.y, pointerEvents: 'auto', opacity: hidden ? 0.6 : 1 }}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              if (e.button === 2) return;
+              const sx = e.clientX;
+              const sy = e.clientY;
+              let moved = false;
+              const el = e.currentTarget;
+              const mv = (ev) => {
+                if (!isGm) return;
+                const dx = (ev.clientX - sx) / boardZoom;
+                const dy = (ev.clientY - sy) / boardZoom;
+                if (!moved && Math.hypot(dx, dy) < 4) return;
+                moved = true;
+                el.style.left = `${sp.x + dx}px`;
+                el.style.top = `${sp.y + dy}px`;
+              };
+              const up = (ev) => {
+                window.removeEventListener('pointermove', mv);
+                window.removeEventListener('pointerup', up);
+                if (moved) {
+                  onMove(sp.id, Math.round(sp.x + (ev.clientX - sx) / boardZoom), Math.round(sp.y + (ev.clientY - sy) / boardZoom));
+                } else {
+                  onToggle(sp.id);
+                }
+              };
+              window.addEventListener('pointermove', mv);
+              window.addEventListener('pointerup', up);
+            }}
+          >
+            <div
+              className={`relative rounded-full flex items-center justify-center cursor-pointer ${openId === sp.id ? 'ring-4 ring-sky-400' : ''}`}
+              style={{
+                width: sz,
+                height: sz,
+                background: done ? 'rgba(16,185,129,.85)' : hidden ? 'rgba(71,85,105,.75)' : 'rgba(245,158,11,.92)',
+                border: `3px ${hidden ? 'dashed' : 'solid'} ${done ? '#d1fae5' : '#fff'}`,
+                boxShadow: `0 0 0 2px ${ring}, 0 4px 14px rgba(0,0,0,.45)`,
+                animation: flashing && !hidden && !done ? 'spot-flash 0.6s ease-in-out infinite' : undefined,
+              }}
+            >
+              {!hidden && !done && (
+                <>
+                  <span
+                    className="absolute inset-0 rounded-full border-4"
+                    style={{ borderColor: ring, animation: 'spot-pulse 1.6s ease-out infinite' }}
+                  />
+                  <span
+                    className="absolute inset-0 rounded-full border-4"
+                    style={{ borderColor: ring, animation: 'spot-pulse 1.6s ease-out .8s infinite' }}
+                  />
+                </>
+              )}
+              {done ? (
+                <span className="text-white font-black" style={{ fontSize: sz * 0.45 }}>✓</span>
+              ) : hidden ? (
+                <EyeOff className="text-white" style={{ width: sz * 0.45, height: sz * 0.45 }} />
+              ) : (
+                <Search className="text-white" style={{ width: sz * 0.48, height: sz * 0.48 }} strokeWidth={3} />
+              )}
+            </div>
+            <div
+              className={`mt-1 px-2 py-0.5 text-[11px] font-black whitespace-nowrap shadow ${
+                done ? 'bg-emerald-900/85 text-emerald-100' : hidden ? 'bg-slate-800/85 text-slate-300' : 'bg-[#0a0d14]/90 text-amber-200'
+              }`}
+            >
+              {hidden ? '(숨김) ' : ''}
+              {sp.label || '조사 지점'}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+});
+
+function SpotPopover({ spot, isGm, boardZoom, handouts, canInvestigate, onPatch, onDelete, onClose, onInvestigate, onReveal, onOpenHandout, canSeeHandout }) {
+  const [label, setLabel] = useState(spot.label || '');
+  const [hint, setHint] = useState(spot.hint || '');
+  const [skill, setSkill] = useState(spot.skill || '');
+  useEffect(() => {
+    setLabel(spot.label || '');
+    setHint(spot.hint || '');
+    setSkill(spot.skill || '');
+  }, [spot.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const linked = handouts.find((h) => h.id === spot.handoutId);
+  return (
+    <div
+      className="no-board-zoom absolute"
+      style={{ left: spot.x + 30, top: spot.y - 20, transform: `scale(${1 / boardZoom})`, transformOrigin: '0 0', zIndex: 200 }}
+      onPointerDown={(e) => e.stopPropagation()}
+      onWheel={(e) => e.stopPropagation()}
+    >
+      <div className="w-64 bg-[#0a0d14] border-2 border-amber-400 shadow-2xl text-slate-100 text-[11px]">
+        <div className="flex items-center justify-between px-2 py-1 bg-amber-500/20 border-b border-amber-400/40">
+          <span className="font-black text-amber-200 flex items-center gap-1">
+            <Search className="w-3.5 h-3.5" /> 조사 지점
+          </span>
+          <button type="button" onClick={onClose} className="p-0.5 hover:bg-white/10">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+        {isGm ? (
+          <div className="p-2 space-y-1.5">
+            <input
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              onBlur={() => label !== spot.label && onPatch({ label })}
+              placeholder="이름 (예: 책상 서랍)"
+              className="w-full bg-black/40 border border-white/15 px-2 py-1 font-bold"
+            />
+            <textarea
+              rows={2}
+              value={hint}
+              onChange={(e) => setHint(e.target.value)}
+              onBlur={() => hint !== (spot.hint || '') && onPatch({ hint })}
+              placeholder="플레이어에게 보일 설명 (예: 먼지가 쌓인 서랍)"
+              className="w-full bg-black/40 border border-white/15 px-2 py-1"
+            />
+            <div className="flex items-center gap-1">
+              <span className="text-slate-400 shrink-0">판정</span>
+              <input
+                list="spot-skill-list"
+                value={skill}
+                onChange={(e) => setSkill(e.target.value)}
+                onBlur={() => skill !== (spot.skill || '') && onPatch({ skill: skill.trim() })}
+                placeholder="없음 (말로만)"
+                className="flex-1 min-w-0 bg-black/40 border border-white/15 px-2 py-1"
+              />
+              <datalist id="spot-skill-list">
+                {['관찰력', '도서관 이용', '듣기', '심리학', '자물쇠 따기', '의학', '오컬트', '크툴루 신화', '행운', '아이디어', '지식'].map((x) => (
+                  <option key={x} value={x} />
+                ))}
+              </datalist>
+            </div>
+            <select
+              value={spot.handoutId || ''}
+              onChange={(e) => onPatch({ handoutId: e.target.value })}
+              className="w-full bg-black/40 border border-white/15 px-1 py-1"
+            >
+              <option value="">연결된 핸드아웃 없음</option>
+              {handouts.map((h) => (
+                <option key={h.id} value={h.id}>
+                  📄 {h.title}
+                </option>
+              ))}
+            </select>
+            <div className="grid grid-cols-3 gap-1">
+              {[
+                ['hidden', '숨김'],
+                ['open', '조사 가능'],
+                ['done', '조사 끝'],
+              ].map(([st, lb]) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => onPatch({ state: st })}
+                  className={`py-1 font-black border ${
+                    (spot.state || 'open') === st ? 'bg-amber-400 text-slate-900 border-amber-300' : 'border-white/15 hover:bg-white/10'
+                  }`}
+                >
+                  {lb}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1">
+              <span className="text-slate-400">크기</span>
+              {[0.75, 1, 1.5, 2].map((z) => (
+                <button
+                  key={z}
+                  type="button"
+                  onClick={() => onPatch({ size: z })}
+                  className={`px-1.5 py-0.5 border font-mono ${
+                    (Number(spot.size) || 1) === z ? 'bg-white text-slate-900' : 'border-white/15'
+                  }`}
+                >
+                  {z}×
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1 pt-1 border-t border-white/10">
+              {linked && (
+                <button type="button" onClick={onReveal} className="flex-1 py-1 bg-[#0047ff] font-black">
+                  핸드아웃 공개하고 띄우기
+                </button>
+              )}
+              <button type="button" onClick={onDelete} className="px-2 py-1 bg-rose-700 font-black">
+                삭제
+              </button>
+            </div>
+            <div className="text-[9px] text-slate-500">끌어서 옮길 수 있어요. 숨김은 GM에게만 보여요.</div>
+          </div>
+        ) : (
+          <div className="p-2 space-y-2">
+            <div className="text-[13px] font-black text-amber-100">{spot.label || '조사 지점'}</div>
+            {spot.hint && <div className="text-slate-300 whitespace-pre-wrap leading-relaxed">{spot.hint}</div>}
+            {spot.state === 'done' ? (
+              <div className="text-emerald-300 font-bold">✓ 조사를 마친 곳이에요.</div>
+            ) : (
+              <button
+                type="button"
+                disabled={!canInvestigate}
+                onClick={onInvestigate}
+                className="w-full py-1.5 bg-amber-400 text-slate-900 font-black disabled:opacity-40"
+              >
+                {spot.skill ? `조사하기 (${spot.skill} 판정)` : '조사하기'}
+              </button>
+            )}
+            {linked && canSeeHandout(linked) && (
+              <button type="button" onClick={() => onOpenHandout(linked.id)} className="w-full py-1 border border-white/20 font-bold">
+                📄 {linked.title} 보기
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================================
+   ★ v10: 이미지함 — 패널 · 스크린 · 스탠딩 · 토큰 · 장면 · 내 이미지 한눈에
+   ============================================================================ */
+const ASSET_TABS = [
+  ['all', '전체'],
+  ['screen', '스크린'],
+  ['panel', '패널'],
+  ['scene', '장면 배경'],
+  ['standing', '스탠딩'],
+  ['token', '말(토큰)'],
+  ['mine', '내 이미지'],
+];
+
+function AssetLibraryWindow({
+  isGm,
+  scenes,
+  panels,
+  characters,
+  standings,
+  personal,
+  canEditChar,
+  onClose,
+  onPlace,
+  onSetScene,
+  onNewScene,
+  onZoom,
+  onUploadPersonal,
+  onRemovePersonal,
+  onOpenStanding,
+  hint,
+}) {
+  const [tab, setTab] = useState('all');
+  const [q, setQ] = useState('');
+  const [picked, setPicked] = useState(null);
+  const [thumb, setThumb] = useState(() => {
+    try {
+      return Number(localStorage.getItem('arkham_vtt_asset_thumb_v1')) || 92;
+    } catch {
+      return 92;
+    }
+  });
+  const items = useMemo(() => {
+    const out = [];
+    const seen = new Set();
+    const push = (it) => {
+      if (!it.url) return;
+      const key = `${it.kind}|${it.url.length}|${it.url.slice(0, 80)}|${it.url.slice(-40)}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(it);
+    };
+    const sceneName = (id) => scenes.find((x) => x.id === id)?.name || '';
+    panels.forEach((p) =>
+      push({
+        id: `p-${p.id}`,
+        url: p.imageUrl,
+        label: p.title || (p.layer === 'front' ? '스크린' : '패널'),
+        sub: sceneName(p.sceneId),
+        kind: p.layer === 'front' ? 'screen' : 'panel',
+      })
+    );
+    scenes.forEach((sc) => {
+      push({ id: `sb-${sc.id}`, url: sc.bgImageUrl, label: sc.name, sub: '배경', kind: 'scene' });
+      push({ id: `sf-${sc.id}`, url: sc.fgImageUrl, label: sc.name, sub: '전경 맵', kind: 'scene' });
+    });
+    Object.values(characters).forEach((ch) => {
+      const m = standings[ch.id] || {};
+      const exprs = ch.expressions?.length ? ch.expressions : [{ id: 'normal', label: '기본' }];
+      exprs.forEach((ex) =>
+        push({ id: `st-${ch.id}-${ex.id}`, url: m[ex.id], label: ch.name, sub: ex.label, kind: 'standing', charId: ch.id })
+      );
+      Object.entries(m).forEach(([k, url]) => {
+        if (k === '__token') push({ id: `tk-${ch.id}`, url, label: ch.name, sub: '말', kind: 'token', charId: ch.id });
+        else if (!exprs.some((e) => e.id === k)) push({ id: `st-${ch.id}-${k}`, url, label: ch.name, sub: k, kind: 'standing', charId: ch.id });
+      });
+    });
+    (personal || []).forEach((it) => push({ id: `my-${it.id}`, url: it.url, label: it.label, sub: it.tag || '내 이미지', kind: 'mine', myId: it.id }));
+    return out;
+  }, [scenes, panels, characters, standings, personal]);
+  const shown = items.filter(
+    (it) => (tab === 'all' || it.kind === tab) && (!q.trim() || `${it.label} ${it.sub}`.toLowerCase().includes(q.trim().toLowerCase()))
+  );
+  const counts = useMemo(() => {
+    const c = { all: items.length };
+    items.forEach((it) => (c[it.kind] = (c[it.kind] || 0) + 1));
+    return c;
+  }, [items]);
+  const pick = picked && items.find((x) => x.id === picked);
+  const kindLabel = { screen: '스크린', panel: '패널', scene: '장면', standing: '스탠딩', token: '말', mine: '내 이미지' };
+
+  return (
+    <MapFloatingWindow
+      title="이미지함"
+      icon={<ImageIcon className="w-3.5 h-3.5 text-sky-400" />}
+      initialPos={{ x: 260, y: 64 }}
+      initialWidth={640}
+      initialHeight={600}
+      minWidth={380}
+      bodyClassName="p-0"
+      onClose={onClose}
+      headerExtra={
+        <label className="px-2 py-0.5 bg-[#0047ff] hover:bg-blue-500 text-white font-bold text-[10px] cursor-pointer">
+          + 내 이미지 올리기
+          <input
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              const files = Array.from(e.target.files || []);
+              e.target.value = '';
+              if (files.length) onUploadPersonal(files);
+            }}
+          />
+        </label>
+      }
+    >
+      <div className="asset-library flex flex-col h-full min-h-0 text-[11px]">
+        <div className="px-2 pt-2 pb-1.5 space-y-1.5 border-b border-slate-200">
+          <div className="flex flex-wrap gap-1">
+            {ASSET_TABS.map(([id, lb]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setTab(id)}
+                className={`px-2 py-1 font-black border ${
+                  tab === id ? 'bg-[#0047ff] text-white border-[#0047ff]' : 'bg-white text-slate-700 border-slate-300 hover:border-[#0047ff]'
+                }`}
+              >
+                {lb}
+                <span className="ml-1 font-mono text-[9px] opacity-70">{counts[id] || 0}</span>
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="flex-1 flex items-center gap-1 bg-white border border-slate-300 px-2">
+              <Search className="w-3.5 h-3.5 text-slate-400" />
+              <input
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="이름으로 찾기"
+                className="flex-1 min-w-0 py-1 bg-transparent focus:outline-none"
+              />
+            </div>
+            <span className="text-slate-500">크기</span>
+            <input
+              type="range"
+              min={64}
+              max={160}
+              step={8}
+              value={thumb}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setThumb(v);
+                try {
+                  localStorage.setItem('arkham_vtt_asset_thumb_v1', String(v));
+                } catch {
+                  /* ignore */
+                }
+              }}
+              className="w-20"
+            />
+          </div>
+          {hint && <div className="text-[10px] text-[#0047ff] font-bold">{hint}</div>}
+        </div>
+        <div className="flex-1 min-h-0 overflow-y-auto p-2">
+          {shown.length === 0 ? (
+            <div className="py-10 text-center text-slate-500">
+              {tab === 'mine' ? '위의 + 내 이미지 올리기로 자주 쓰는 그림을 모아 둘 수 있어요.' : '아직 이미지가 없어요.'}
+            </div>
+          ) : (
+            <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${thumb}px, 1fr))` }}>
+              {shown.map((it) => (
+                <button
+                  key={it.id}
+                  type="button"
+                  draggable
+                  onDragStart={(e) => {
+                    try {
+                      e.dataTransfer.setData('text/x-vtt-image', JSON.stringify({ url: it.url, label: it.label, kind: it.kind }));
+                      e.dataTransfer.effectAllowed = 'copy';
+                    } catch {
+                      /* ignore */
+                    }
+                  }}
+                  onClick={() => setPicked(it.id)}
+                  onDoubleClick={() => onZoom(it.url)}
+                  title={`${it.label} · ${it.sub}\n한 번: 고르기 · 두 번: 크게 보기${isGm ? ' · 맵으로 끌어서 놓기' : ''}`}
+                  className={`asset-thumb text-left border-2 bg-white ${picked === it.id ? 'border-[#0047ff]' : 'border-slate-200 hover:border-slate-400'}`}
+                >
+                  <div
+                    className="w-full aspect-square overflow-hidden flex items-center justify-center"
+                    style={{
+                      backgroundImage:
+                        'linear-gradient(45deg,#e2e8f0 25%,transparent 25%),linear-gradient(-45deg,#e2e8f0 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#e2e8f0 75%),linear-gradient(-45deg,transparent 75%,#e2e8f0 75%)',
+                      backgroundSize: '12px 12px',
+                      backgroundPosition: '0 0,0 6px,6px -6px,-6px 0',
+                    }}
+                  >
+                    <img src={it.url} alt="" loading="lazy" draggable={false} className="max-w-full max-h-full object-contain" />
+                  </div>
+                  <div className="px-1 pt-0.5 font-black truncate">{it.label}</div>
+                  <div className="px-1 pb-0.5 text-[9px] text-slate-500 truncate">
+                    {kindLabel[it.kind]} · {it.sub}
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        {pick && (
+          <div className="border-t-2 border-[#0a0d14] bg-slate-50 p-2 flex gap-2 items-start">
+            <img src={pick.url} alt="" className="w-16 h-16 object-contain bg-white border border-slate-200 shrink-0" />
+            <div className="flex-1 min-w-0 space-y-1">
+              <div className="font-black truncate">
+                {pick.label} <span className="text-slate-500 font-bold">· {kindLabel[pick.kind]} · {pick.sub}</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {isGm && (
+                  <>
+                    <button type="button" onClick={() => onPlace(pick.url, 'back', pick.label)} className="px-2 py-1 bg-[#0047ff] text-white font-black">
+                      패널로 맵에 놓기
+                    </button>
+                    <button type="button" onClick={() => onPlace(pick.url, 'front', pick.label)} className="px-2 py-1 bg-[#0a0d14] text-white font-black">
+                      스크린(맨 앞)으로 놓기
+                    </button>
+                    <button type="button" onClick={() => onSetScene(pick.url, 'bgImageUrl')} className="px-2 py-1 bg-white border border-slate-300 font-bold">
+                      지금 장면 배경으로
+                    </button>
+                    <button type="button" onClick={() => onSetScene(pick.url, 'fgImageUrl')} className="px-2 py-1 bg-white border border-slate-300 font-bold">
+                      지금 장면 전경 맵으로
+                    </button>
+                    <button type="button" onClick={() => onNewScene(pick.url, pick.label)} className="px-2 py-1 bg-white border border-slate-300 font-bold">
+                      이 그림으로 새 장면
+                    </button>
+                  </>
+                )}
+                {pick.charId && canEditChar(pick.charId) && (
+                  <button type="button" onClick={() => onOpenStanding(pick.charId)} className="px-2 py-1 bg-white border border-slate-300 font-bold">
+                    표정 관리
+                  </button>
+                )}
+                <button type="button" onClick={() => onZoom(pick.url)} className="px-2 py-1 bg-white border border-slate-300 font-bold">
+                  크게 보기
+                </button>
+                {pick.kind === 'mine' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onRemovePersonal(pick.myId);
+                      setPicked(null);
+                    }}
+                    className="px-2 py-1 bg-rose-600 text-white font-bold"
+                  >
+                    내 이미지에서 빼기
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </MapFloatingWindow>
+  );
+}
+
 function DieShapeIcon({ sides }) {
   const common = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinejoin: 'round' };
   const shapes = {
@@ -3339,7 +4331,6 @@ function CocSheetWindow({
   onRemoveStanding,
   onUploadToken,
   onRemoveToken,
-  onAddChar,
   onDeleteChar,
   onImportCcfolia,
   showToast,
@@ -3395,16 +4386,6 @@ function CocSheetWindow({
               </option>
             ))}
           </select>
-          {isGm && (
-            <button
-              type="button"
-              onClick={onAddChar}
-              title="새 캐릭터 추가"
-              className="p-1 bg-[#0047ff] text-white"
-            >
-              <UserPlus className="w-3 h-3" />
-            </button>
-          )}
         </div>
       }
     >
@@ -4526,6 +5507,7 @@ const MapPanelsLayer = React.memo(function MapPanelsLayer({
 
   const startDrag = (e, p, mode) => {
     e.stopPropagation();
+    if (e.button === 2) return;
     e.preventDefault();
     onSelect(p.id);
     const sx = e.clientX;
@@ -4574,6 +5556,7 @@ const MapPanelsLayer = React.memo(function MapPanelsLayer({
         return (
           <div
             key={p.id}
+            data-panel-id={p.id}
             onPointerDown={interactive ? (e) => startDrag(e, p, 'move') : undefined}
             onDoubleClick={interactive ? () => onOpenManager(p.id) : undefined}
             style={{
@@ -5245,6 +6228,7 @@ export default function App() {
   const [previewSceneId, setPreviewSceneId] = useState(null);
   const [dialogueCollapsed, setDialogueCollapsed] = useState(false);
   const [exprPickerOpen, setExprPickerOpen] = useState(false);
+  const chatTextareaRef = useRef(null);
   const [composerHelpOpen, setComposerHelpOpen] = useState(false);
   // ★ v8: 대사창 스탠딩 크기 (내 화면 설정, 이 기기에 저장) — 0이면 숨김
   const [standingViewScale, setStandingViewScale] = useState(() => {
@@ -5270,6 +6254,7 @@ export default function App() {
 
   // Personal Vault (Isolated per user in IndexedDB)
   const [personalStandings, setPersonalStandings] = useState({});
+  const [personalAssets, setPersonalAssets] = useState([]);
   const [personalUiTheme, setPersonalUiTheme] = useState({});
   // ★ v9: 방 전체 기본 디자인 (GM 저장) + 디자인 편집 창
   const [roomTheme, setRoomTheme] = useState(() => {
@@ -5280,15 +6265,71 @@ export default function App() {
     }
   });
   const [designEditorOpen, setDesignEditorOpen] = useState(false);
-  const [assetVaultOpen, setAssetVaultOpen] = useState(false);
   const [uiEditMode, setUiEditMode] = useState(false);
-  const [uiSkinModalKey, setUiSkinModalKey] = useState(null);
 
   // Docks & Layout State
   const [leftDockOpen, setLeftDockOpen] = useState(true);
   const [leftDockWidth] = useState(288);
   const [rightChatOpen, setRightChatOpen] = useState(true);
   const [topHudOpen, setTopHudOpen] = useState(true);
+  const [boardMenu, setBoardMenu] = useState(null);
+  const applyCinemaFocusLocalRef = useRef(() => {});
+  const playSfxEventResolvedRef = useRef(playSfxEvent);
+  const pushHandoutToAllRef = useRef(() => {});
+  const [sceneFx, setSceneFx] = useState(null);
+  const lastSceneFxIdRef = useRef(null);
+  const [spotPopId, setSpotPopId] = useState(null);
+  const [spotFlashUntil, setSpotFlashUntil] = useState(0);
+  const lastSpotFlashTsRef = useRef(0);
+  const playSceneFx = useCallback((fx) => {
+    if (!fx) return;
+    setSceneFx(fx);
+    const ms = Math.max(300, Number(fx.ms) || 1200);
+    setTimeout(() => setSceneFx((cur) => (cur && cur.id === fx.id ? null : cur)), ms + 120);
+  }, []);
+  useEffect(() => {
+    if (!spotFlashUntil) return;
+    const t = setTimeout(() => setSpotFlashUntil(0), Math.max(0, spotFlashUntil - Date.now()) + 50);
+    return () => clearTimeout(t);
+  }, [spotFlashUntil]);
+  useEffect(() => {
+    if (!boardMenu) return;
+    const onKey = (e) => {
+      if (e.key === 'Escape') setBoardMenu(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [boardMenu]);
+  const receiveSceneSwitchRef = useRef(() => {});
+  receiveSceneSwitchRef.current = (sceneId, tr) => {
+    const fresh =
+      tr && tr.id && tr.sceneId === sceneId && Date.now() - Number(tr.ts || 0) < 8000;
+    if (fresh && tr.id !== lastSceneFxIdRef.current) {
+      lastSceneFxIdRef.current = tr.id;
+      playSceneFx(tr);
+      setTimeout(() => setActiveSceneId(sceneId), Math.max(300, Number(tr.ms) || 1200) * 0.45);
+      return;
+    }
+    if (fresh && tr.id === lastSceneFxIdRef.current && Date.now() - Number(tr.ts || 0) < (Number(tr.ms) || 1200)) return;
+    setActiveSceneId(sceneId);
+  };
+  const boardPanelFileRef = useRef(null);
+  const boardDropPosRef = useRef(null);
+  const [assetLibraryOpen, setAssetLibraryOpen] = useState(false);
+  const [hudExpanded, setHudExpanded] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('arkham_vtt_hud_expanded_v1') || '{}') || {};
+    } catch {
+      return {};
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('arkham_vtt_hud_expanded_v1', JSON.stringify(hudExpanded));
+    } catch {
+      /* ignore */
+    }
+  }, [hudExpanded]);
   const [bottomDockOpen, setBottomDockOpen] = useState(true);
   // ★ v9: 하단 툴바가 두 줄로 접혀도 대사창이 그 위에 오도록 높이 측정
   const bottomToolbarRef = useRef(null);
@@ -5435,17 +6476,21 @@ export default function App() {
   // GM Scenario Auto-Direction Controller State
   const [scenarioWindowOpen, setScenarioWindowOpen] = useState(false);
   const [scenarioTab, setScenarioTab] = useState('stream');
-  const [scenarioDocUrl, setScenarioDocUrl] = useState('');
-  const [scenarioText, setScenarioText] = useState(
-    '육중한 참나무 문이 낮은 신음 소리를 내며 열립니다.\n[효과음: 문 열리는 소리]\n어두운 복도 너머로 희미한 촛불 그림자가 일렁입니다.'
-  );
-  const [scenarioSelectedText, setScenarioSelectedText] = useState('');
-  const [scenarioSplitMode, setScenarioSplitMode] = useState('line');
+  const [scenarioText, setScenarioText] = useState(SCENARIO_SAMPLE);
+  const [scenarioEditMode, setScenarioEditMode] = useState(false);
+  const [scenarioPos, setScenarioPos] = useState(0);
   const [scenarioSpeakerMode, setScenarioSpeakerMode] = useState('narration');
-  const [streamIntervalSec, setStreamIntervalSec] = useState(3);
+  const [streamIntervalSec, setStreamIntervalSec] = useState(4);
   const [streamStatus, setStreamStatus] = useState('idle');
-  const [streamQueue, setStreamQueue] = useState([]);
-  const [streamIndex, setStreamIndex] = useState(0);
+  const [scenarioProgressPublic, setScenarioProgressPublic] = useState(false);
+  const [scenarioProgressView, setScenarioProgressView] = useState(null);
+  const [sfxLibrary, setSfxLibrary] = useState({ list: [], hiddenBuiltins: [] });
+  const [newSfxLabel, setNewSfxLabel] = useState('');
+  const [newSfxUrl, setNewSfxUrl] = useState('');
+  const scenarioEditorRef = useRef(null);
+  const scenarioLoadedRef = useRef('');
+  const sfxLibraryRef = useRef(sfxLibrary);
+  sfxLibraryRef.current = sfxLibrary;
   const [sceneBgmMap, setSceneBgmMap] = useState({});
   const [autoSceneBgm, setAutoSceneBgm] = useState(true);
   const [gmSecretNotes, setGmSecretNotes] = useState(
@@ -5510,6 +6555,8 @@ export default function App() {
       if (savedStandings) setPersonalStandings(savedStandings);
       const savedTheme = await idbGet('personalUiTheme');
       if (savedTheme) setPersonalUiTheme(savedTheme);
+      const savedAssets = await idbGet('personalAssetLibrary');
+      if (Array.isArray(savedAssets)) setPersonalAssets(savedAssets);
     })();
   }, []);
 
@@ -5724,13 +6771,17 @@ export default function App() {
             payload.cinemaFocusTs > lastCinemaFocusTsRef.current
           ) {
             lastCinemaFocusTsRef.current = payload.cinemaFocusTs;
-            const focused = Boolean(payload.cinemaFocusMode);
-            setCinemaFocusMode(focused);
-            setLeftDockOpen(!focused);
-            setTopHudOpen(!focused);
-            setBottomDockOpen(!focused);
+            applyCinemaFocusLocalRef.current(
+              Boolean(payload.cinemaFocusMode),
+              payload.cinemaFocusChat === 'close'
+            );
           }
-          if (payload.activeSceneId) setActiveSceneId(payload.activeSceneId);
+          if (payload.activeSceneId)
+            receiveSceneSwitchRef.current(payload.activeSceneId, payload.sceneTransition);
+          if (payload.spotFlashTs && payload.spotFlashTs > lastSpotFlashTsRef.current) {
+            lastSpotFlashTsRef.current = payload.spotFlashTs;
+            if (Date.now() - payload.spotFlashTs < 8000) setSpotFlashUntil(Date.now() + 3600);
+          }
           if (payload.roundCount !== undefined)
             setRoundCount(payload.roundCount);
           if (payload.channels) setChannels(payload.channels);
@@ -5742,8 +6793,10 @@ export default function App() {
             Date.now() - Number(payload.sfxEvent.ts || 0) < 6000
           ) {
             lastPlayedSfxIdRef.current = payload.sfxEvent.id;
-            playBoardSfx(payload.sfxEvent.sfxKey);
+            playSfxEventResolvedRef.current(payload.sfxEvent);
           }
+          if (payload.sfxLibrary) setSfxLibrary(payload.sfxLibrary);
+          if (payload.scenarioProgress !== undefined) setScenarioProgressView(payload.scenarioProgress);
           if (
             payload.mapPing &&
             payload.mapPing.id &&
@@ -6167,7 +7220,12 @@ const unsubChars = onSnapshot(
             setLoggedInSeats(data.loggedInSeats);
           }
           if (docId === 'stage') {
-            if (data.activeSceneId) setActiveSceneId(data.activeSceneId);
+            if (data.activeSceneId)
+              receiveSceneSwitchRef.current(data.activeSceneId, data.sceneTransition);
+            if (data.spotFlashTs && data.spotFlashTs > lastSpotFlashTsRef.current) {
+              lastSpotFlashTsRef.current = data.spotFlashTs;
+              if (Date.now() - data.spotFlashTs < 8000) setSpotFlashUntil(Date.now() + 3600);
+            }
             if (data.roundCount !== undefined) setRoundCount(data.roundCount);
             if (data.channels) setChannels(data.channels);
             if (data.gmPasscodeHash) setGmPasscode(data.gmPasscodeHash);
@@ -6180,11 +7238,10 @@ const unsubChars = onSnapshot(
               data.cinemaFocusTs > lastCinemaFocusTsRef.current
             ) {
               lastCinemaFocusTsRef.current = data.cinemaFocusTs;
-              const focused = Boolean(data.cinemaFocusMode);
-              setCinemaFocusMode(focused);
-              setLeftDockOpen(!focused);
-              setTopHudOpen(!focused);
-              setBottomDockOpen(!focused);
+              applyCinemaFocusLocalRef.current(
+                Boolean(data.cinemaFocusMode),
+                data.cinemaFocusChat === 'close'
+              );
             }
           }
           if (docId === 'theme' && data.roomTheme) {
@@ -6192,6 +7249,12 @@ const unsubChars = onSnapshot(
           }
           if (docId === 'handout_push' && data.handoutPush) {
             receiveHandoutPushRef.current(data.handoutPush);
+          }
+          if (docId === 'sfx' && data.sfxLibrary) {
+            setSfxLibrary(data.sfxLibrary);
+          }
+          if (docId === 'stage' && data.scenarioProgress !== undefined) {
+            setScenarioProgressView(data.scenarioProgress);
           }
           if (docId === 'cutin_presets' && data.cutinPresets) {
             setCutinPresets(data.cutinPresets);
@@ -6277,7 +7340,7 @@ const unsubChars = onSnapshot(
               Date.now() - Number(data.sfxEvent.ts || 0) < 6000
             ) {
               lastPlayedSfxIdRef.current = data.sfxEvent.id;
-              playBoardSfx(data.sfxEvent.sfxKey);
+              playSfxEventResolvedRef.current(data.sfxEvent);
             }
             if (data.youtubeBgmSync) {
               const syncInfo = data.youtubeBgmSync;
@@ -6347,15 +7410,49 @@ const unsubChars = onSnapshot(
 
   // Trigger Synced Sound Effect across Room
   const triggerSyncedSfx = useCallback(
-    (sfxKey) => {
+    (sfxKey, extra = null) => {
       const ev = {
         id: `sfx-${Date.now()}-${Math.random()}`,
         sfxKey,
         ts: Date.now(),
+        ...(extra?.url && !String(extra.url).startsWith('data:') ? { url: extra.url, volume: extra.volume ?? 0.8 } : {}),
       };
       lastPlayedSfxIdRef.current = ev.id;
-      playBoardSfx(sfxKey);
+      if (extra?.url) playSfxUrl(extra.url, extra.volume);
+      else playSfxEvent(ev);
+      // 문서 안에 넣은 작은 소리 파일은 주소가 길어서 id만 보내고, 받는 쪽이 목록에서 찾음
       syncMetaDoc('bgm', { sfxEvent: ev });
+    },
+    [syncMetaDoc]
+  );
+
+  /* ---- ★ v10: 효과음 목록 (기본 + 직접 넣은 소리) ---- */
+  const allSfx = useMemo(() => {
+    const hidden = new Set(sfxLibrary.hiddenBuiltins || []);
+    const builtins = SCENARIO_SFX_LIST.filter((x) => !hidden.has(x.id)).map((x) => ({ ...x, builtin: true }));
+    return [...builtins, ...(sfxLibrary.list || [])];
+  }, [sfxLibrary]);
+  const allSfxRef = useRef(allSfx);
+  allSfxRef.current = allSfx;
+  playSfxEventResolvedRef.current = (ev) => {
+    if (ev && !ev.url && ev.sfxKey && ev.sfxKey !== '__stop') {
+      const item = (sfxLibraryRef.current.list || []).find((x) => x.id === ev.sfxKey);
+      if (item) return playSfxUrl(item.url, item.volume);
+    }
+    playSfxEvent(ev);
+  };
+  const playSfxItem = useCallback(
+    (item) => {
+      if (!item) return;
+      if (item.builtin) triggerSyncedSfx(item.id);
+      else triggerSyncedSfx(item.id, { url: item.url, volume: item.volume });
+    },
+    [triggerSyncedSfx]
+  );
+  const saveSfxLibrary = useCallback(
+    (next) => {
+      setSfxLibrary(next);
+      syncMetaDoc('sfx', { sfxLibrary: next });
     },
     [syncMetaDoc]
   );
@@ -6365,9 +7462,29 @@ const unsubChars = onSnapshot(
     (targetSceneId) => {
       const targetSc = scenes.find((s) => s.id === targetSceneId);
       if (!targetSc) return;
-      setActiveSceneId(targetSc.id);
       setPreviewSceneId(null);
-      syncMetaDoc('stage', { activeSceneId: targetSc.id });
+      // ★ v10: 장면 전환 연출 (모두의 화면에서 같이)
+      const trType = targetSc.transition?.type || 'none';
+      const tr =
+        trType !== 'none'
+          ? {
+              id: `stx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              type: trType,
+              ms: Math.max(300, Math.min(4000, Number(targetSc.transition?.ms) || 1200)),
+              showTitle: Boolean(targetSc.transition?.showTitle),
+              sceneName: targetSc.name,
+              sceneId: targetSc.id,
+              ts: Date.now(),
+            }
+          : null;
+      if (tr) {
+        lastSceneFxIdRef.current = tr.id;
+        playSceneFx(tr);
+        setTimeout(() => setActiveSceneId(targetSc.id), tr.ms * 0.45);
+      } else {
+        setActiveSceneId(targetSc.id);
+      }
+      syncMetaDoc('stage', { activeSceneId: targetSc.id, sceneTransition: tr });
       // ★ v7 장면 묶음: 저장된 말 배치 적용
       if (targetSc.layout && typeof targetSc.layout === 'object') {
         const changed = [];
@@ -6426,6 +7543,7 @@ const unsubChars = onSnapshot(
       syncMetaDoc,
       syncCharacterDoc,
       showToast,
+      playSceneFx,
     ]
   );
 
@@ -6700,39 +7818,96 @@ const unsubChars = onSnapshot(
     ]
   );
 
-  // Refs for Scenario Auto-Streamer (Prevents Timer Reset During Token Dragging)
-  const executeChatRef = useRef(executeChatOrCommand);
-  const processDirectiveRef = useRef(processScenarioLineDirectives);
-  const scenarioSpeakerModeRef = useRef(scenarioSpeakerMode);
-  useEffect(() => {
-    executeChatRef.current = executeChatOrCommand;
-  }, [executeChatOrCommand]);
-  useEffect(() => {
-    processDirectiveRef.current = processScenarioLineDirectives;
-  }, [processScenarioLineDirectives]);
-  useEffect(() => {
-    scenarioSpeakerModeRef.current = scenarioSpeakerMode;
-  }, [scenarioSpeakerMode]);
-
-  // GM Scenario Auto-Streamer Interval
+  // ★ v10: 시나리오 자동 진행 (현재 줄부터 장 끝 또는 [멈춤]까지)
+  const runScenarioRowRef = useRef(() => ({}));
+  const scenarioParsed = useMemo(() => parseScenarioScript(scenarioText), [scenarioText]);
+  const scenarioNextIdx = useMemo(
+    () => scenarioParsed.sendable.find((i) => i >= scenarioPos),
+    [scenarioParsed, scenarioPos]
+  );
+  const autoChapterRef = useRef(-1);
   useEffect(() => {
     if (streamStatus !== 'running') return;
-    if (streamIndex >= streamQueue.length) {
+    const idx = scenarioNextIdx;
+    if (idx === undefined) {
       setStreamStatus('idle');
-      showToast('선택된 시나리오 구간 자동 송출이 완료되었습니다.');
+      showToast('시나리오 끝까지 보냈어요.');
       return;
     }
+    const ch = scenarioChapterAt(scenarioParsed.chapters, idx);
+    if (autoChapterRef.current !== -2 && ch !== autoChapterRef.current) {
+      setStreamStatus('idle');
+      setScenarioPos(idx);
+      showToast('이번 장이 끝나서 자동 진행을 멈췄어요. 다음 장은 ▶로 이어가요.');
+      return;
+    }
+    const row = scenarioParsed.rows[idx];
+    const delay = row.kind === 'directive' ? 500 : Math.max(1, streamIntervalSec) * 1000;
     const timer = setTimeout(() => {
-      const line = streamQueue[streamIndex];
-      if (line && !processDirectiveRef.current(line)) {
-        executeChatRef.current(line, {
-          isNarration: scenarioSpeakerModeRef.current === 'narration',
-        });
+      const res = runScenarioRowRef.current(row) || {};
+      setScenarioPos(idx + 1);
+      if (res.pause) {
+        setStreamStatus('paused');
+        showToast('[멈춤]에서 자동 진행을 쉬어요. ▶ 이어서 진행으로 계속해요.');
       }
-      setStreamIndex((i) => i + 1);
-    }, Math.max(1, streamIntervalSec) * 1000);
+    }, delay);
     return () => clearTimeout(timer);
-  }, [streamStatus, streamIndex, streamQueue, streamIntervalSec, showToast]);
+  }, [streamStatus, scenarioNextIdx, scenarioParsed, streamIntervalSec, showToast]);
+
+  // ★ v10: 연출 집중 — 채팅까지 닫을지 고를 수 있게
+  const [focusCloseChat, setFocusCloseChat] = useState(() => {
+    try {
+      return localStorage.getItem('arkham_vtt_focus_chat_v1') === 'close';
+    } catch {
+      return false;
+    }
+  });
+  const [focusMenuOpen, setFocusMenuOpen] = useState(false);
+  const focusChatClosedRef = useRef(false);
+  const applyCinemaFocusLocal = useCallback((focused, closeChat) => {
+    setCinemaFocusMode(focused);
+    setLeftDockOpen(!focused);
+    setTopHudOpen(!focused);
+    setBottomDockOpen(!focused);
+    if (focused && closeChat) {
+      setRightChatOpen(false);
+      focusChatClosedRef.current = true;
+    } else if (focusChatClosedRef.current) {
+      setRightChatOpen(true);
+      focusChatClosedRef.current = false;
+    }
+  }, []);
+  applyCinemaFocusLocalRef.current = applyCinemaFocusLocal;
+  useEffect(() => {
+    if (!focusMenuOpen) return;
+    const close = () => setFocusMenuOpen(false);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [focusMenuOpen]);
+  const toggleCinemaFocus = useCallback(
+    (forceNext, closeChatOpt) => {
+      const next = typeof forceNext === 'boolean' ? forceNext : !cinemaFocusMode;
+      const closeChat = typeof closeChatOpt === 'boolean' ? closeChatOpt : focusCloseChat;
+      if (typeof closeChatOpt === 'boolean') {
+        setFocusCloseChat(closeChatOpt);
+        try {
+          localStorage.setItem('arkham_vtt_focus_chat_v1', closeChatOpt ? 'close' : 'keep');
+        } catch {
+          /* ignore */
+        }
+      }
+      const ts = Date.now();
+      lastCinemaFocusTsRef.current = ts;
+      applyCinemaFocusLocal(next, closeChat);
+      syncMetaDoc('stage', {
+        cinemaFocusMode: next,
+        cinemaFocusChat: closeChat ? 'close' : 'keep',
+        cinemaFocusTs: ts,
+      });
+      setFocusMenuOpen(false);
+    },
+    [cinemaFocusMode, focusCloseChat, applyCinemaFocusLocal, syncMetaDoc]
+  );
 
   // Keyboard Shortcuts (Tab for GM Cinema Focus Mode, Arrow Keys for Owned Token)
   useEffect(() => {
@@ -6741,14 +7916,7 @@ const unsubChars = onSnapshot(
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
       if (e.key === 'Tab' && isGm) {
         e.preventDefault();
-        const next = !cinemaFocusMode;
-        const ts = Date.now();
-        lastCinemaFocusTsRef.current = ts;
-        setCinemaFocusMode(next);
-        setLeftDockOpen(!next);
-        setTopHudOpen(!next);
-        setBottomDockOpen(!next);
-        syncMetaDoc('stage', { cinemaFocusMode: next, cinemaFocusTs: ts });
+        toggleCinemaFocus();
         return;
       }
       if (
@@ -6772,7 +7940,7 @@ const unsubChars = onSnapshot(
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     isGm,
-    cinemaFocusMode,
+    toggleCinemaFocus,
     selectedTokenId,
     characters,
     userRole,
@@ -6840,6 +8008,283 @@ const unsubChars = onSnapshot(
     showToast(`격자를 ${updated.gridVisible ? '켰' : '껐'}습니다. 모두에게 적용돼요.`);
   }, [isGm, viewScene, syncSceneDoc, showToast]);
 
+  /* ---- ★ v10: 조사 지점 (장면마다 저장) ---- */
+  const patchSceneSpots = useCallback(
+    (sceneId, updater) => {
+      const sc = scenes.find((x) => x.id === sceneId);
+      if (!sc || !isGm) return;
+      const updated = { ...sc, spots: updater(Array.isArray(sc.spots) ? sc.spots : []) };
+      setScenes((prev) => prev.map((x) => (x.id === sceneId ? updated : x)));
+      syncSceneDoc(updated);
+    },
+    [scenes, isGm, syncSceneDoc]
+  );
+  const addInvestigationSpot = useCallback(
+    (x, y) => {
+      if (!viewScene) return;
+      const id = `spot-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      const n = (viewScene.spots || []).length + 1;
+      patchSceneSpots(viewScene.id, (list) => [
+        ...list,
+        { id, x, y, label: `조사 지점 ${n}`, hint: '', skill: '관찰력', handoutId: '', state: 'open', size: 1 },
+      ]);
+      setSpotPopId(id);
+    },
+    [viewScene, patchSceneSpots]
+  );
+  const updateSpot = useCallback(
+    (spotId, patch) => {
+      if (!viewScene) return;
+      patchSceneSpots(viewScene.id, (list) => list.map((sp) => (sp.id === spotId ? { ...sp, ...patch } : sp)));
+    },
+    [viewScene, patchSceneSpots]
+  );
+  const deleteSpot = useCallback(
+    (spotId) => {
+      if (!viewScene) return;
+      patchSceneSpots(viewScene.id, (list) => list.filter((sp) => sp.id !== spotId));
+      setSpotPopId(null);
+    },
+    [viewScene, patchSceneSpots]
+  );
+  const flashSpotsForAll = useCallback(() => {
+    const ts = Date.now();
+    lastSpotFlashTsRef.current = ts;
+    setSpotFlashUntil(ts + 3600);
+    syncMetaDoc('stage', { spotFlashTs: ts });
+  }, [syncMetaDoc]);
+  const investigateSpot = useCallback(
+    (sp) => {
+      const label = sp.label || '조사 지점';
+      if (sp.skill && activeChar) {
+        executeChatOrCommand(`@${sp.skill} 【${label}】 조사`);
+      } else {
+        executeChatOrCommand(`【${label}】을(를) 조사합니다.`);
+      }
+      const pingObj = { id: `ping-${Date.now()}`, x: sp.x, y: sp.y, color: '#f59e0b', ts: Date.now() };
+      lastPingIdRef.current = pingObj.id;
+      setMapPings((prev) => [...prev, pingObj]);
+      syncMetaDoc('ping', { mapPing: pingObj });
+      setTimeout(() => setMapPings((prev) => prev.filter((p) => p.id !== pingObj.id)), 2400);
+      setSpotPopId(null);
+    },
+    [activeChar, executeChatOrCommand, syncMetaDoc]
+  );
+  const revealSpotHandout = useCallback(
+    (sp) => {
+      const ho = handouts.find((h) => h.id === sp.handoutId);
+      if (!ho) return;
+      const vis = Array.isArray(ho.visibility) ? ho.visibility : [];
+      const updated = vis.includes('all') ? ho : { ...ho, visibility: ['all'] };
+      if (updated !== ho) {
+        setHandouts((prev) => prev.map((h) => (h.id === ho.id ? updated : h)));
+        syncHandoutDoc(updated);
+      }
+      updateSpot(sp.id, { state: 'done' });
+      setTimeout(() => pushHandoutToAllRef.current(updated), 250);
+    },
+    [handouts, syncHandoutDoc, updateSpot]
+  );
+
+  /* ---- ★ v10: 지금 맵을 새 장면으로 저장 (배경 · 패널 · 말 위치 · 조사 지점) ---- */
+  const saveCurrentMapAsScene = useCallback(() => {
+    if (!isGm || !viewScene) return;
+    const newId = `scene-${Date.now()}`;
+    const layout = {};
+    Object.values(characters).forEach((c) => {
+      layout[c.id] = { x: c.x, y: c.y, hideToken: Boolean(c.hideToken) };
+    });
+    const now = new Date();
+    const stamp = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const created = {
+      ...viewScene,
+      id: newId,
+      name: `${viewScene.name} · 저장 ${stamp}`,
+      layout,
+      spots: (viewScene.spots || []).map((sp, i) => ({ ...sp, id: `spot-${Date.now()}-${i}` })),
+    };
+    setScenes((prev) => [...prev, created]);
+    syncSceneDoc(created);
+    const copies = panels
+      .filter((p) => p.sceneId === viewScene.id)
+      .map((p, i) => ({ ...p, id: `panel-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`, sceneId: newId, ts: Date.now() }));
+    const okCopies = copies.filter((p) => safeWrite('panels', p.id, p, '패널', 'UPSERT_PANEL'));
+    if (okCopies.length) setPanels((prev) => [...prev, ...okCopies]);
+    showToast(`'${created.name}' 장면으로 저장했어요. 패널 ${okCopies.length}개, 말 ${Object.keys(layout).length}개 위치 포함.`);
+  }, [isGm, viewScene, characters, panels, syncSceneDoc, safeWrite, showToast]);
+
+  /* ---- ★ v10: 시나리오 한 줄 실행 ---- */
+  const runScenarioRow = useCallback(
+    (row) => {
+      if (!row) return {};
+      if (row.kind === 'directive') {
+        const cmd = row.cmd.replace(/\s+/g, '').toLowerCase();
+        const arg = row.arg || '';
+        const q = arg.toLowerCase();
+        if (['멈춤', '대기', 'pause', 'stop', '정지'].includes(cmd)) return { pause: true };
+        if (['효과음', 'se', 'sfx', '소리'].includes(cmd)) {
+          const item = allSfx.find((x) => x.id === arg || String(x.label).toLowerCase().includes(q));
+          if (!item) showToast(`⚠️ 효과음 목록에 '${arg}'이(가) 없어요.`);
+          else playSfxItem(item);
+          return {};
+        }
+        if (['핸드아웃', '단서', 'handout'].includes(cmd)) {
+          const ho = handouts.find((h) => String(h.title || '').toLowerCase().includes(q));
+          if (!ho) {
+            showToast(`⚠️ 핸드아웃 '${arg}'을(를) 찾지 못했어요.`);
+            return {};
+          }
+          const vis = Array.isArray(ho.visibility) ? ho.visibility : [];
+          const updated = vis.includes('all') ? ho : { ...ho, visibility: ['all'] };
+          if (updated !== ho) {
+            setHandouts((prev) => prev.map((h) => (h.id === ho.id ? updated : h)));
+            syncHandoutDoc(updated);
+          }
+          setTimeout(() => pushHandoutToAllRef.current(updated), 250);
+          return {};
+        }
+        if (['조사', '조사지점', 'spot'].includes(cmd)) {
+          const sc = scenes.find((x) => x.id === activeSceneId);
+          const sp = (sc?.spots || []).find((x) => String(x.label || '').toLowerCase().includes(q));
+          if (!sc || !sp) {
+            showToast(`⚠️ 지금 장면에서 조사 지점 '${arg}'을(를) 찾지 못했어요.`);
+            return {};
+          }
+          patchSceneSpots(sc.id, (list) => list.map((x) => (x.id === sp.id ? { ...x, state: 'open' } : x)));
+          flashSpotsForAll();
+          return {};
+        }
+        if (['장면', '전환', 'scene'].includes(cmd)) {
+          const sc = scenes.find((x) => String(x.name || '').toLowerCase().includes(q));
+          if (!sc) showToast(`⚠️ 장면 '${arg}'을(를) 찾지 못했어요.`);
+          else switchActiveScene(sc.id);
+          return {};
+        }
+        if (!processScenarioLineDirectives(`[${row.cmd}: ${arg}]`)) {
+          showToast(`⚠️ 모르는 명령이에요: ${row.text}`);
+        }
+        return {};
+      }
+      if (row.kind === 'line') {
+        if (row.speaker) {
+          const npc = Object.values(characters).find(
+            (c) => String(c.name || '').trim() === row.speaker || String(c.name || '').split(/\s+/)[0] === row.speaker
+          );
+          if (npc) {
+            executeChatOrCommand(row.body, { speakerId: npc.id });
+            return {};
+          }
+          if (/^(나레이션|내레이션|narration|gm|키퍼)$/i.test(row.speaker)) {
+            executeChatOrCommand(row.body, { isNarration: true });
+            return {};
+          }
+        }
+        executeChatOrCommand(row.text, { isNarration: scenarioSpeakerMode === 'narration' });
+      }
+      return {};
+    },
+    [
+      allSfx,
+      playSfxItem,
+      handouts,
+      syncHandoutDoc,
+      scenes,
+      activeSceneId,
+      patchSceneSpots,
+      flashSpotsForAll,
+      switchActiveScene,
+      processScenarioLineDirectives,
+      executeChatOrCommand,
+      scenarioSpeakerMode,
+      characters,
+      showToast,
+    ]
+  );
+  runScenarioRowRef.current = runScenarioRow;
+  const scenarioSendNext = useCallback(() => {
+    const idx = scenarioParsed.sendable.find((i) => i >= scenarioPos);
+    if (idx === undefined) {
+      showToast('시나리오 끝이에요.');
+      return;
+    }
+    runScenarioRow(scenarioParsed.rows[idx]);
+    setScenarioPos(idx + 1);
+  }, [scenarioParsed, scenarioPos, runScenarioRow, showToast]);
+  const scenarioStepBack = useCallback(() => {
+    const prev = [...scenarioParsed.sendable].reverse().find((i) => i < scenarioPos);
+    setScenarioPos(prev === undefined ? 0 : prev);
+  }, [scenarioParsed, scenarioPos]);
+  const scenarioProgress = useMemo(() => {
+    const total = scenarioParsed.sendable.length;
+    const done = scenarioParsed.sendable.filter((i) => i < scenarioPos).length;
+    const nextIdx = scenarioParsed.sendable.find((i) => i >= scenarioPos);
+    const chIdx = scenarioChapterAt(scenarioParsed.chapters, nextIdx === undefined ? scenarioParsed.rows.length : nextIdx);
+    return {
+      total,
+      done,
+      pct: total ? Math.round((done / total) * 100) : 0,
+      chapterIdx: chIdx,
+      chapterTotal: scenarioParsed.chapters.length,
+      chapterTitle: chIdx >= 0 ? scenarioParsed.chapters[chIdx].title : '',
+    };
+  }, [scenarioParsed, scenarioPos]);
+
+  // 플레이어에게 진척도 보이기 (GM이 켰을 때만)
+  const lastProgressSentRef = useRef('');
+  useEffect(() => {
+    if (!isGm) return;
+    const t = setTimeout(() => {
+      const payload = scenarioProgressPublic
+        ? {
+            pct: scenarioProgress.pct,
+            chapterIdx: scenarioProgress.chapterIdx,
+            chapterTotal: scenarioProgress.chapterTotal,
+            chapterTitle: scenarioProgress.chapterTitle,
+          }
+        : null;
+      const sig = JSON.stringify(payload);
+      if (sig === lastProgressSentRef.current) return;
+      lastProgressSentRef.current = sig;
+      setScenarioProgressView(payload);
+      syncMetaDoc('stage', { scenarioProgress: payload });
+    }, 900);
+    return () => clearTimeout(t);
+  }, [isGm, scenarioProgressPublic, scenarioProgress, syncMetaDoc]);
+
+  // GM 시나리오 · 메모를 이 기기에 방별로 저장
+  useEffect(() => {
+    if (!isGm || !roomId) return;
+    const key = `scenario_v2_${roomId}`;
+    if (scenarioLoadedRef.current === key) return;
+    scenarioLoadedRef.current = key;
+    (async () => {
+      const saved = await idbGet(key);
+      if (!saved) return;
+      if (typeof saved.text === 'string') setScenarioText(saved.text);
+      if (Number.isFinite(saved.pos)) setScenarioPos(saved.pos);
+      if (typeof saved.notes === 'string') setGmSecretNotes(saved.notes);
+      if (Array.isArray(saved.checklist)) setGmChecklist(saved.checklist);
+      if (saved.interval) setStreamIntervalSec(saved.interval);
+      if (saved.speaker) setScenarioSpeakerMode(saved.speaker);
+      if (typeof saved.progressPublic === 'boolean') setScenarioProgressPublic(saved.progressPublic);
+    })();
+  }, [isGm, roomId]);
+  useEffect(() => {
+    if (!isGm || !roomId || scenarioLoadedRef.current !== `scenario_v2_${roomId}`) return;
+    const t = setTimeout(() => {
+      idbSet(`scenario_v2_${roomId}`, {
+        text: scenarioText,
+        pos: scenarioPos,
+        notes: gmSecretNotes,
+        checklist: gmChecklist,
+        interval: streamIntervalSec,
+        speaker: scenarioSpeakerMode,
+        progressPublic: scenarioProgressPublic,
+      });
+    }, 800);
+    return () => clearTimeout(t);
+  }, [isGm, roomId, scenarioText, scenarioPos, gmSecretNotes, gmChecklist, streamIntervalSec, scenarioSpeakerMode, scenarioProgressPublic]);
+
   // 공유 스탠딩이 우선, 없으면 예전 개인 이미지함(personalStandings) 사용
   const mergedStandings = useMemo(() => {
     const out = {};
@@ -6852,6 +8297,8 @@ const unsubChars = onSnapshot(
     });
     return out;
   }, [personalStandings, sharedStandings]);
+  const mergedStandingsRef = useRef(mergedStandings);
+  mergedStandingsRef.current = mergedStandings;
 
   const getStandingUrl = useCallback(
     (charId, exprId, exact = false) => {
@@ -7045,26 +8492,64 @@ const unsubChars = onSnapshot(
     [patchCharacter, syncCharacterDoc, userRole, showToast]
   );
 
-  const addBlankCharacter = useCallback(() => {
-    const newId = `char-${Date.now()}`;
-    const created = {
-      ...INITIAL_CHARACTERS['char-ho1'],
-      id: newId,
-      ownerSeat: 'gm',
-      name: `NPC #${Object.keys(charactersRef.current).length + 1}`,
-      occupation: '',
-      expression: 'normal',
-      expressions: [{ id: 'normal', label: '기본' }],
-      x: 520,
-      y: 310,
-    };
-    setCharacters((prev) => ({ ...prev, [newId]: created }));
-    charactersRef.current = { ...charactersRef.current, [newId]: created };
-    syncCharacterDoc(created, true);
-    setActiveCharId(newId);
-    setSheetCharId(newId);
-    showToast('새 캐릭터 시트를 추가했어요.');
-  }, [syncCharacterDoc, showToast]);
+  const addBlankCharacter = useCallback(
+    (opts = {}) => {
+      const newId = `char-${Date.now()}`;
+      const mine = !isGm && /^ho\d/.test(String(userRole || ''));
+      const count = Object.keys(charactersRef.current).length + 1;
+      const created = {
+        ...INITIAL_CHARACTERS['char-ho1'],
+        id: newId,
+        ownerSeat: mine ? userRole : 'gm',
+        name: opts.name || (mine ? '새 탐사자' : `NPC #${count}`),
+        occupation: '',
+        expression: 'normal',
+        expressions: [{ id: 'normal', label: '기본' }],
+        hideToken: false,
+        x: Number.isFinite(opts.x) ? opts.x : 520,
+        y: Number.isFinite(opts.y) ? opts.y : 310,
+      };
+      setCharacters((prev) => ({ ...prev, [newId]: created }));
+      charactersRef.current = { ...charactersRef.current, [newId]: created };
+      syncCharacterDoc(created, true);
+      setActiveCharId(newId);
+      setSheetCharId(newId);
+      setSheetInitialTab('main');
+      setSheetOpenNonce((n) => n + 1);
+      setSheetWindowOpen(true);
+      showToast(mine ? '새 탐사자를 만들었어요. 시트에서 이름과 능력치를 채워 주세요.' : '새 캐릭터를 만들었어요.');
+      return newId;
+    },
+    [syncCharacterDoc, showToast, isGm, userRole]
+  );
+
+  const duplicateCharacter = useCallback(
+    (srcId) => {
+      const src = charactersRef.current[srcId];
+      if (!src) return;
+      const newId = `char-${Date.now()}`;
+      const created = {
+        ...src,
+        id: newId,
+        name: `${src.name} (복사)`,
+        ownerSeat: isGm ? src.ownerSeat : userRole,
+        x: (Number(src.x) || 0) + 40,
+        y: (Number(src.y) || 0) + 20,
+      };
+      setCharacters((prev) => ({ ...prev, [newId]: created }));
+      charactersRef.current = { ...charactersRef.current, [newId]: created };
+      syncCharacterDoc(created, true);
+      // 스탠딩·토큰 이미지도 같이 복사
+      const imgs = mergedStandingsRef.current[srcId] || {};
+      Object.entries(imgs).forEach(([exprId, url]) => {
+        if (!url) return;
+        const docObj = { id: `${newId}__${exprId}`, charId: newId, exprId, url, ts: Date.now() };
+        if (syncStandingDoc(docObj)) setSharedStandings((prev) => applyStandingDoc(prev, docObj, false));
+      });
+      showToast(`'${src.name}'을(를) 복사했어요.`);
+    },
+    [isGm, userRole, syncCharacterDoc, syncStandingDoc, showToast]
+  );
 
   const deleteCharacter = useCallback(
     (delId) => {
@@ -7133,13 +8618,13 @@ const unsubChars = onSnapshot(
     [broadcastEvent, roomId, handleFirestoreWriteError]
   );
   const createPanel = useCallback(
-    async (imageUrl, layer = 'back', title = '') => {
+    async (imageUrl, layer = 'back', title = '', at = null) => {
       const nat = await loadImageSize(imageUrl);
       const scale = Math.min(1, 480 / Math.max(nat.w, nat.h));
       const w = Math.max(40, Math.round(nat.w * scale));
       const h = Math.max(40, Math.round(nat.h * scale));
-      const cx = Math.round((-boardPan.x + 420) / boardZoom);
-      const cy = Math.round((-boardPan.y + 260) / boardZoom);
+      const cx = at ? Math.round(at.x) : Math.round((-boardPan.x + 420) / boardZoom);
+      const cy = at ? Math.round(at.y) : Math.round((-boardPan.y + 260) / boardZoom);
       const maxZ = panelsRef.current.reduce((m, p) => Math.max(m, p.z || 0), 0);
       const panelObj = {
         id: `panel-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -7165,10 +8650,13 @@ const unsubChars = onSnapshot(
     [viewSceneId, boardPan, boardZoom, safeWrite]
   );
   const createPanelsFromFiles = useCallback(
-    async (files, layer) => {
+    async (files, layer, at = null) => {
+      let i = 0;
       for (const f of files) {
         const dataUrl = await storeImage(f, 'panels', [1600, 1600, 0.82, false], 3000);
-        if (dataUrl) await createPanel(dataUrl, layer, String(f.name || '').replace(/\.[^.]+$/, ''));
+        const pos = at ? { x: at.x + i * 30, y: at.y + i * 30 } : null;
+        if (dataUrl) await createPanel(dataUrl, layer, String(f.name || '').replace(/\.[^.]+$/, ''), pos);
+        i += 1;
       }
       showToast(`패널 ${files.length}개를 맵에 놓았어요.`);
     },
@@ -7362,6 +8850,7 @@ const unsubChars = onSnapshot(
     },
     [syncMetaDoc, showToast]
   );
+  pushHandoutToAllRef.current = pushHandoutToAll;
 
   const getCustomBgStyle = (url, fallbackOpacity = 1) =>
     url
@@ -7944,7 +9433,7 @@ const unsubChars = onSnapshot(
           ====================================================================== */}
       <header
         onClick={() => {
-          if (uiEditMode) setUiSkinModalKey('topBarBg');
+          if (uiEditMode) setDesignEditorOpen(true);
         }}
         style={getCustomBgStyle(effectiveSkin.topBarBg, 0.9)}
         className={`h-12 px-2 sm:px-3 bg-[#0a0d14] text-white border-b-2 border-[#0047ff] flex items-center justify-between gap-1.5 shrink-0 z-30 ${
@@ -8509,12 +9998,16 @@ const unsubChars = onSnapshot(
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              setAssetVaultOpen((v) => !v);
+              boardDropPosRef.current = null;
+              setAssetLibraryOpen((v) => !v);
             }}
-            className="hidden md:flex px-2.5 py-1 text-[11px] font-extrabold bg-white/5 hover:bg-white/15 text-slate-200 border border-white/20 items-center gap-1"
+            title="패널 · 스크린 · 스탠딩 · 장면 그림을 한눈에"
+            className={`hidden md:flex px-2.5 py-1 text-[11px] font-extrabold border items-center gap-1 ${
+              assetLibraryOpen ? 'bg-[#0047ff] text-white border-sky-400' : 'bg-white/5 hover:bg-white/15 text-slate-200 border-white/20'
+            }`}
           >
             <ImageIcon className="w-3.5 h-3.5" />
-            <span>개인 이미지함</span>
+            <span>이미지함</span>
           </button>
 
           {/* UI Skin Edit Mode */}
@@ -8571,36 +10064,75 @@ const unsubChars = onSnapshot(
                 <span>시나리오</span>
               </button>
 
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  const next = !cinemaFocusMode;
-                  const ts = Date.now();
-                  lastCinemaFocusTsRef.current = ts;
-                  setCinemaFocusMode(next);
-                  setLeftDockOpen(!next);
-                  setTopHudOpen(!next);
-                  setBottomDockOpen(!next);
-                  syncMetaDoc('stage', {
-                    cinemaFocusMode: next,
-                    cinemaFocusTs: ts,
-                  });
-                }}
-                title="GM 전용 연출 집중 모드 (플레이어 화면 UI도 함께 접힙니다)"
-                className={`px-2 py-1 text-[11px] font-extrabold border flex items-center gap-1 transition ${
-                  cinemaFocusMode
-                    ? 'bg-[#0047ff] text-white border-sky-400'
-                    : 'bg-white/5 hover:bg-white/15 text-slate-200 border-white/20'
-                }`}
-              >
-                {cinemaFocusMode ? (
-                  <Eye className="w-3.5 h-3.5" />
-                ) : (
-                  <EyeOff className="w-3.5 h-3.5" />
+              <div className="relative flex items-stretch">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleCinemaFocus();
+                  }}
+                  title={`연출 집중 모드 (Tab) · 지금 설정: ${focusCloseChat ? '채팅까지 닫기' : '채팅은 남기기'}`}
+                  className={`px-2 py-1 text-[11px] font-extrabold border flex items-center gap-1 transition ${
+                    cinemaFocusMode
+                      ? 'bg-[#0047ff] text-white border-sky-400'
+                      : 'bg-white/5 hover:bg-white/15 text-slate-200 border-white/20'
+                  }`}
+                >
+                  {cinemaFocusMode ? (
+                    <Eye className="w-3.5 h-3.5" />
+                  ) : (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  )}
+                  <span className="hidden sm:inline">연출 집중</span>
+                </button>
+                <button
+                  type="button"
+                  title="연출 집중 방식 고르기"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setFocusMenuOpen((v) => !v);
+                  }}
+                  className="px-1 border border-l-0 border-white/20 bg-white/5 hover:bg-white/15 text-slate-200"
+                >
+                  <ChevronDown className="w-3 h-3" />
+                </button>
+                {focusMenuOpen && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute right-0 top-full mt-1 z-[60] w-56 bg-[#0a0d14] border border-sky-400/60 shadow-2xl p-1.5 space-y-1 text-[11px]"
+                  >
+                    <div className="px-1 text-[10px] font-black text-sky-300">연출 집중을 켤 때</div>
+                    {[
+                      [false, '채팅은 남기고 닫기', '단서함 · 상태 카드 · 툴바만 접어요'],
+                      [true, '채팅까지 모두 닫기', '맵과 스탠딩만 보이게 해요'],
+                    ].map(([closeChat, label, sub]) => (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() => toggleCinemaFocus(true, closeChat)}
+                        className={`w-full text-left px-2 py-1.5 border ${
+                          focusCloseChat === closeChat
+                            ? 'border-sky-400 bg-[#0047ff]/30 text-white'
+                            : 'border-white/10 text-slate-200 hover:bg-white/10'
+                        }`}
+                      >
+                        <div className="font-black">{label}</div>
+                        <div className="text-[9px] text-slate-400">{sub}</div>
+                      </button>
+                    ))}
+                    {cinemaFocusMode && (
+                      <button
+                        type="button"
+                        onClick={() => toggleCinemaFocus(false)}
+                        className="w-full px-2 py-1 bg-white text-slate-900 font-black"
+                      >
+                        연출 집중 끝내기
+                      </button>
+                    )}
+                    <div className="px-1 text-[9px] text-slate-500">Tab 키는 마지막으로 고른 방식으로 켜요. 플레이어 화면도 같이 바뀌어요.</div>
+                  </div>
                 )}
-                <span className="hidden sm:inline">연출 집중</span>
-              </button>
+              </div>
 
               <button
                 type="button"
@@ -8681,7 +10213,7 @@ const unsubChars = onSnapshot(
         {leftDockOpen ? (
           <aside
             onClick={() => {
-              if (uiEditMode) setUiSkinModalKey('handoutDockBg');
+              if (uiEditMode) setDesignEditorOpen(true);
             }}
             style={{
               width: `${leftDockWidth}px`,
@@ -8888,8 +10420,59 @@ const unsubChars = onSnapshot(
               Math.max(0.45, Math.min(2.2, Number((z + delta).toFixed(2))))
             );
           }}
-          onPointerDown={(e) => {
+          onDragOver={(e) => {
+            if (!isGm) return;
+            const types = Array.from(e.dataTransfer?.types || []);
+            if (types.includes('text/x-vtt-image') || types.includes('Files')) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'copy';
+            }
+          }}
+          onDrop={(e) => {
+            if (!isGm) return;
+            const rect = e.currentTarget.getBoundingClientRect();
+            const at = {
+              x: Math.round((e.clientX - rect.left - boardPan.x) / boardZoom),
+              y: Math.round((e.clientY - rect.top - boardPan.y) / boardZoom),
+            };
+            const raw = e.dataTransfer?.getData('text/x-vtt-image');
+            if (raw) {
+              e.preventDefault();
+              try {
+                const it = JSON.parse(raw);
+                if (it?.url) createPanel(it.url, it.kind === 'screen' ? 'front' : 'back', it.label || '', at);
+              } catch {
+                /* ignore */
+              }
+              return;
+            }
+            const files = Array.from(e.dataTransfer?.files || []).filter((f) => /^image\//.test(f.type || ''));
+            if (files.length) {
+              e.preventDefault();
+              createPanelsFromFiles(files, 'back', at);
+            }
+          }}
+          onContextMenu={(e) => {
             if (e.target.closest('.no-board-zoom')) return;
+            if (e.target.closest('input, textarea, select')) return;
+            e.preventDefault();
+            const rect = e.currentTarget.getBoundingClientRect();
+            const tokenEl = e.target.closest('[data-char-id]');
+            const panelEl = e.target.closest('[data-panel-id]');
+            setBoardMenu({
+              left: Math.min(e.clientX - rect.left, rect.width - 220),
+              top: Math.min(e.clientY - rect.top, rect.height - 300),
+              stageX: Math.round((e.clientX - rect.left - boardPan.x) / boardZoom),
+              stageY: Math.round((e.clientY - rect.top - boardPan.y) / boardZoom),
+              charId: tokenEl?.getAttribute('data-char-id') || null,
+              panelId: panelEl?.getAttribute('data-panel-id') || null,
+            });
+          }}
+          onPointerDown={(e) => {
+            if (e.button === 2) return;
+            if (boardMenu) setBoardMenu(null);
+            if (e.target.closest('.no-board-zoom')) return;
+            if (spotPopId) setSpotPopId(null);
             if (e.target.closest('.token-item')) return;
             const rect = e.currentTarget.getBoundingClientRect();
             const stageX = Math.round(
@@ -8921,13 +10504,30 @@ const unsubChars = onSnapshot(
             const startX = e.clientX;
             const startY = e.clientY;
             const origPan = { ...boardPan };
+            // ★ v10: 터치로 길게 누르면 우클릭 메뉴
+            const lpRect = rect;
+            const longPress =
+              e.pointerType === 'touch'
+                ? setTimeout(() => {
+                    setBoardMenu({
+                      left: Math.min(startX - lpRect.left, lpRect.width - 220),
+                      top: Math.min(startY - lpRect.top, lpRect.height - 300),
+                      stageX,
+                      stageY,
+                      charId: null,
+                      panelId: null,
+                    });
+                  }, 600)
+                : null;
             const onMove = (mv) => {
+              if (longPress && Math.hypot(mv.clientX - startX, mv.clientY - startY) > 8) clearTimeout(longPress);
               setBoardPan({
                 x: origPan.x + (mv.clientX - startX),
                 y: origPan.y + (mv.clientY - startY),
               });
             };
             const onUp = () => {
+              if (longPress) clearTimeout(longPress);
               window.removeEventListener('pointermove', onMove);
               window.removeEventListener('pointerup', onUp);
             };
@@ -8968,103 +10568,61 @@ const unsubChars = onSnapshot(
             </div>
           </div>
 
-          {/* Top-Left Investigator Quick Status HUD (When Turn Tracker HUD is OFF) */}
+          {/* Top-Left Investigator Quick Status HUD — ★ v10: 눌러서 펼치고 ▲▼ 조절 */}
           {topHudOpen && !turnTrackerActive && (
             <div
               onPointerDown={(e) => e.stopPropagation()}
-              className="no-board-zoom absolute top-3 left-3 z-20 flex flex-col gap-1.5"
+              onWheel={(e) => e.stopPropagation()}
+              className="no-board-zoom absolute top-3 left-3 z-20 flex flex-col gap-1.5 max-h-[calc(100%-5rem)] overflow-y-auto pr-1"
             >
+              {(() => {
+                const list = Object.values(characters).filter((c) => c.ownerSeat !== 'gm');
+                if (list.length < 2) return null;
+                const allOpen = list.every((c) => hudExpanded[c.id]);
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = {};
+                      if (!allOpen) list.forEach((c) => (next[c.id] = true));
+                      setHudExpanded(next);
+                    }}
+                    className="self-start px-2 py-0.5 bg-[#0a0d14]/80 text-white text-[9px] font-black border border-white/20 hover:bg-[#0047ff]"
+                  >
+                    {allOpen ? '▴ 모두 접기' : '▾ 모두 펼치기'}
+                  </button>
+                );
+              })()}
               {Object.values(characters)
                 .filter((c) => c.ownerSeat !== 'gm')
-                .map((ch, idx) => {
-                  const portrait =
-                    getTokenUrl(ch.id) || getStandingUrl(ch.id, ch.expression || 'normal');
-                  const canEditThis = isGm || ch.ownerSeat === userRole;
-                  const hpPct = Math.max(
-                    0,
-                    Math.min(100, ((Number(ch.hp) || 0) / (Number(ch.maxHp) || 1)) * 100)
-                  );
-                  const sanPct = Math.max(
-                    0,
-                    Math.min(100, ((Number(ch.san) || 0) / (Number(ch.maxSan) || 99)) * 100)
-                  );
-                  return (
-                    <div
-                      key={ch.id}
-                      title={canEditThis ? '시트 열기 · 수정' : '시트 보기'}
-                      onClick={() => openSheetFor(ch.id)}
-                      className="bg-white/95 backdrop-blur-sm border-2 border-[#0a0d14] shadow-[4px_4px_0px_#0047ff] blueprint-cut-br px-2.5 py-1.5 flex items-center gap-2.5 cursor-pointer hover:border-[#0047ff] transition relative overflow-hidden"
-                    >
-                      <div
-                        style={{ backgroundColor: ch.color || '#0047ff' }}
-                        className="w-8 h-8 text-white font-mono font-black text-xs flex items-center justify-center overflow-hidden shrink-0 border border-[#0a0d14]"
-                      >
-                        {portrait ? (
-                          <img
-                            src={portrait}
-                            alt={ch.name}
-                            className="w-full h-full object-cover object-top"
-                          />
-                        ) : (
-                          `0${idx + 1}`
-                        )}
-                      </div>
-                      <div className="space-y-1 min-w-[132px]">
-                        <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-0.5">
-                          <span className="text-[10px] font-black text-slate-900 truncate max-w-[92px]">
-                            {ch.name}
-                          </span>
-                          <span className="font-mono text-[9px] font-black text-[#0047ff]">
-                            HO{idx + 1}
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-2 gap-x-2.5 gap-y-0.5 text-[10px] font-bold">
-                          <div className="space-y-0.5">
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="text-slate-500">HP</span>
-                              <span className="font-mono text-rose-600 font-black">
-                                {ch.hp}/{ch.maxHp}
-                                {ch.majorWound ? '⚠' : ''}
-                              </span>
-                            </div>
-                            <div className="h-1 bg-slate-200 overflow-hidden">
-                              <div
-                                style={{ width: `${hpPct}%` }}
-                                className="h-full bg-rose-600"
-                              />
-                            </div>
-                          </div>
-                          <div className="space-y-0.5">
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="text-slate-500">SAN</span>
-                              <span className="font-mono text-[#0047ff] font-black">
-                                {ch.san}/{ch.maxSan}
-                              </span>
-                            </div>
-                            <div className="h-1 bg-slate-200 overflow-hidden">
-                              <div
-                                style={{ width: `${sanPct}%` }}
-                                className="h-full bg-[#0047ff]"
-                              />
-                            </div>
-                          </div>
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-slate-500">MP</span>
-                            <span className="font-mono text-indigo-600 font-black">
-                              {ch.mp}/{ch.maxMp}
-                            </span>
-                          </div>
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-slate-500">행운</span>
-                            <span className="font-mono text-emerald-700 font-black">
-                              {ch.luck}/99
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
+                .map((ch, idx) => (
+                  <QuickStatusCard
+                    key={ch.id}
+                    ch={ch}
+                    idx={idx}
+                    portrait={getTokenUrl(ch.id) || getStandingUrl(ch.id, ch.expression || 'normal')}
+                    canEdit={isGm || ch.ownerSeat === userRole}
+                    expanded={Boolean(hudExpanded[ch.id])}
+                    onToggle={() =>
+                      setHudExpanded((prev) => ({ ...prev, [ch.id]: !prev[ch.id] }))
+                    }
+                    onOpenSheet={() => openSheetFor(ch.id)}
+                    onOpenPalette={() => {
+                      setActiveCharId(ch.id);
+                      setRightChatOpen(true);
+                      setPaletteOpen(true);
+                    }}
+                    onAdjust={(key, delta, max) => {
+                      const cur = Number(charactersRef.current[ch.id]?.[key]) || 0;
+                      const nextVal = Math.max(0, Math.min(Math.max(max, cur), cur + delta));
+                      if (nextVal !== cur) patchCharacter(ch.id, { [key]: nextVal });
+                    }}
+                    onSetValue={(key, val, max) => {
+                      const nextVal = Math.max(0, Math.min(Math.max(max, 999), val));
+                      patchCharacter(ch.id, { [key]: nextVal }, true);
+                    }}
+                  />
+                ))}
             </div>
           )}
 
@@ -9200,6 +10758,146 @@ const unsubChars = onSnapshot(
             );
           })()}
 
+          {sceneFx && <SceneTransitionOverlay key={sceneFx.id} fx={sceneFx} />}
+          {scenarioProgressView && (
+            <div className="no-board-zoom scenario-progress-chip absolute top-3 left-1/2 -translate-x-1/2 z-20 pointer-events-none">
+              <div className="flex items-center gap-2 px-3 py-1 bg-[#0a0d14]/85 border border-white/15 text-white text-[11px] font-black shadow-lg">
+                <BookOpen className="w-3.5 h-3.5 text-sky-300" />
+                <span className="max-w-[220px] truncate">
+                  {scenarioProgressView.chapterTotal > 0
+                    ? `${Math.max(1, (scenarioProgressView.chapterIdx ?? 0) + 1)}장 / ${scenarioProgressView.chapterTotal} · ${scenarioProgressView.chapterTitle || ''}`
+                    : '진행도'}
+                </span>
+                <span className="w-24 h-1.5 bg-white/15 overflow-hidden">
+                  <span className="block h-full bg-sky-400" style={{ width: `${scenarioProgressView.pct || 0}%` }} />
+                </span>
+                <span className="font-mono text-sky-300">{scenarioProgressView.pct || 0}%</span>
+              </div>
+            </div>
+          )}
+          {/* ★ v10: 맵 우클릭 메뉴 */}
+          {boardMenu && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              onContextMenu={(e) => e.preventDefault()}
+              style={{ left: Math.max(4, boardMenu.left), top: Math.max(4, boardMenu.top) }}
+              className="no-board-zoom board-context-menu absolute z-[70] w-52 bg-[#0a0d14] border border-sky-400/60 shadow-2xl py-1 text-[12px] text-slate-100"
+            >
+              {(() => {
+                const ch = boardMenu.charId ? characters[boardMenu.charId] : null;
+                const canEditCh = ch && (isGm || ch.ownerSeat === userRole);
+                const canCreate = isGm || /^ho\d/.test(String(userRole || ''));
+                const item = (label, onClick, opts = {}) => (
+                  <button
+                    key={label}
+                    type="button"
+                    disabled={opts.disabled}
+                    onClick={() => {
+                      setBoardMenu(null);
+                      onClick();
+                    }}
+                    className={`w-full text-left px-3 py-1.5 flex items-center gap-2 hover:bg-[#0047ff] disabled:opacity-40 ${
+                      opts.danger ? 'text-rose-300' : ''
+                    }`}
+                  >
+                    {opts.icon}
+                    <span className="truncate">{label}</span>
+                  </button>
+                );
+                const sep = (k) => <div key={k} className="my-1 border-t border-white/10" />;
+                const out = [];
+                if (ch) {
+                  out.push(
+                    <div key="ch-h" className="px-3 pt-1 pb-0.5 text-[10px] font-black text-sky-300 truncate">
+                      {ch.name}
+                    </div>
+                  );
+                  out.push(item(canEditCh ? '시트 열기 · 수정' : '시트 보기', () => openSheetFor(ch.id), { icon: <Edit3 className="w-3.5 h-3.5" /> }));
+                  if (canEditCh) {
+                    out.push(item('표정 · 스탠딩 관리', () => openSheetFor(ch.id, 'standing'), { icon: <ImageIcon className="w-3.5 h-3.5" /> }));
+                    out.push(item('이 캐릭터 복사', () => duplicateCharacter(ch.id), { icon: <Copy className="w-3.5 h-3.5" /> }));
+                  }
+                  if (isGm) {
+                    out.push(
+                      item(ch.hideToken ? '말 보이기' : '말 숨기기 (GM만 보임)', () => patchCharacter(ch.id, { hideToken: !ch.hideToken }, true), {
+                        icon: ch.hideToken ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />,
+                      })
+                    );
+                  }
+                  out.push(sep('s1'));
+                }
+                if (canCreate) {
+                  out.push(
+                    item('새 캐릭터 만들기', () => addBlankCharacter({ x: boardMenu.stageX, y: boardMenu.stageY }), {
+                      icon: <UserPlus className="w-3.5 h-3.5" />,
+                    })
+                  );
+                }
+                out.push(
+                  item('여기 핑 찍기', () => {
+                    const pingObj = {
+                      id: `ping-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                      x: boardMenu.stageX,
+                      y: boardMenu.stageY,
+                      color: '#0047ff',
+                      ts: Date.now(),
+                    };
+                    lastPingIdRef.current = pingObj.id;
+                    setMapPings((prev) => [...prev, pingObj]);
+                    syncMetaDoc('ping', { mapPing: pingObj });
+                    setTimeout(() => setMapPings((prev) => prev.filter((p) => p.id !== pingObj.id)), 2400);
+                  }, { icon: <Crosshair className="w-3.5 h-3.5" /> })
+                );
+                if (isGm) {
+                  out.push(sep('s2'));
+                  out.push(
+                    item('여기 조사 지점 놓기', () => addInvestigationSpot(boardMenu.stageX, boardMenu.stageY), {
+                      icon: <Search className="w-3.5 h-3.5" />,
+                    })
+                  );
+                  out.push(
+                    item('여기 패널 놓기 (이미지 파일)', () => {
+                      boardDropPosRef.current = { x: boardMenu.stageX, y: boardMenu.stageY, layer: 'back' };
+                      boardPanelFileRef.current?.click();
+                    }, { icon: <Layers className="w-3.5 h-3.5" /> })
+                  );
+                  out.push(
+                    item('이미지함에서 고르기', () => {
+                      boardDropPosRef.current = { x: boardMenu.stageX, y: boardMenu.stageY, layer: 'back' };
+                      setAssetLibraryOpen(true);
+                    }, { icon: <FolderUp className="w-3.5 h-3.5" /> })
+                  );
+                  if (boardMenu.panelId) {
+                    out.push(item('패널 설정 열기', () => handleOpenPanelManager(boardMenu.panelId), { icon: <Edit3 className="w-3.5 h-3.5" /> }));
+                  }
+                  out.push(sep('s3'));
+                  out.push(item('지금 맵을 새 장면으로 저장', () => saveCurrentMapAsScene(), { icon: <Save className="w-3.5 h-3.5" /> }));
+                  out.push(item(showGrid ? '격자 끄기' : '격자 켜기', () => toggleSceneGrid(), { icon: <Grid className="w-3.5 h-3.5" /> }));
+                }
+                out.push(
+                  item('시점 처음으로', () => {
+                    setBoardPan({ x: 0, y: 0 });
+                    setBoardZoom(1);
+                  }, { icon: <RotateCcw className="w-3.5 h-3.5" /> })
+                );
+                return out;
+              })()}
+            </div>
+          )}
+          <input
+            ref={boardPanelFileRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              const files = Array.from(e.target.files || []);
+              e.target.value = '';
+              const pos = boardDropPosRef.current;
+              if (files.length) createPanelsFromFiles(files, pos?.layer || 'back', pos);
+            }}
+          />
+
           {/* PAN & ZOOM STAGE LAYER */}
           <div
             style={{
@@ -9253,6 +10951,41 @@ const unsubChars = onSnapshot(
               />
             ))}
 
+            {/* ★ v10: 조사 지점 */}
+            <InvestigationSpotsLayer
+              spots={viewScene?.spots || []}
+              isGm={isGm}
+              boardZoom={boardZoom}
+              flashing={spotFlashUntil > Date.now()}
+              openId={spotPopId}
+              onToggle={(id) => setSpotPopId((cur) => (cur === id ? null : id))}
+              onMove={(id, x, y) => updateSpot(id, { x, y })}
+            />
+            {spotPopId &&
+              (() => {
+                const sp = (viewScene?.spots || []).find((x) => x.id === spotPopId);
+                if (!sp || (sp.state === 'hidden' && !isGm)) return null;
+                return (
+                  <SpotPopover
+                    spot={sp}
+                    isGm={isGm}
+                    boardZoom={boardZoom}
+                    handouts={handouts}
+                    canSeeHandout={canSeeHandout}
+                    canInvestigate={Boolean(activeChar) && (isGm || activeChar?.ownerSeat === userRole)}
+                    onPatch={(patch) => updateSpot(sp.id, patch)}
+                    onDelete={() => deleteSpot(sp.id)}
+                    onClose={() => setSpotPopId(null)}
+                    onInvestigate={() => investigateSpot(sp)}
+                    onReveal={() => revealSpotHandout(sp)}
+                    onOpenHandout={(hid) => {
+                      setActiveHandoutId(hid);
+                      setSpotPopId(null);
+                    }}
+                  />
+                );
+              })()}
+
             {/* Character Map Tokens (★ v5: 토큰 이미지 · 스탠딩 얼굴 표시, 드래그 최적화) */}
             <div className="absolute inset-0 pointer-events-none" style={{ zIndex: 3 }}>
               {Object.values(characters).map((ch) => {
@@ -9281,8 +11014,10 @@ const unsubChars = onSnapshot(
                         ? 'none'
                         : 'left 260ms cubic-bezier(0.22, 1, 0.36, 1), top 260ms cubic-bezier(0.22, 1, 0.36, 1)',
                     }}
+                    data-char-id={ch.id}
                     onPointerDown={(e) => {
                       e.stopPropagation();
+                      if (e.button === 2) return;
                       setSelectedTokenId(ch.id);
                       setSelectedPanelId(null);
                       const startX = e.clientX;
@@ -9505,7 +11240,7 @@ const unsubChars = onSnapshot(
 
               <div
                 onClick={() => {
-                  if (uiEditMode) setUiSkinModalKey('dialogueBoxBg');
+                  if (uiEditMode) setDesignEditorOpen(true);
                 }}
                 style={getCustomBgStyle(effectiveSkin.dialogueBoxBg, 0.94)}
                 className={`relative z-20 pointer-events-auto w-full ${dialogueCollapsed ? 'dlg-collapsed' : 'h-[clamp(140px,26vh,225px)]'} bg-white/95 backdrop-blur-md border-2 border-[#0a0d14] shadow-[8px_8px_0px_#0047ff] blueprint-cut-br flex flex-col justify-between overflow-hidden ${
@@ -9601,7 +11336,7 @@ const unsubChars = onSnapshot(
 
                 {!dialogueCollapsed && (
                 <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-2.5 sm:py-3 text-sm sm:text-[15px] leading-relaxed text-slate-900 font-semibold whitespace-pre-wrap select-text relative">
-                  {speakerCutin.text}
+                  <RichText text={speakerCutin.text} />
                 </div>
                 )}
 
@@ -9758,7 +11493,7 @@ const unsubChars = onSnapshot(
             <div
               onPointerDown={(e) => e.stopPropagation()}
               onClick={() => {
-                if (uiEditMode) setUiSkinModalKey('bottomBarBg');
+                if (uiEditMode) setDesignEditorOpen(true);
               }}
               style={getCustomBgStyle(effectiveSkin.bottomBarBg, 0.94)}
               ref={bottomToolbarRef}
@@ -10267,7 +12002,18 @@ const unsubChars = onSnapshot(
               onClose={() => setScenesWindowOpen(false)}
             >
               <div className="space-y-2.5">
-                <div className="space-y-2 max-h-64 overflow-y-auto">
+                <div className="flex items-center gap-1.5 text-[10px]">
+                  <button
+                    type="button"
+                    onClick={saveCurrentMapAsScene}
+                    title="지금 보이는 맵(배경 · 패널 · 말 위치 · 조사 지점)을 새 장면으로 복사해 저장"
+                    className="px-2 py-1 bg-[#0047ff] text-white font-extrabold flex items-center gap-1"
+                  >
+                    <Save className="w-3 h-3" /> 지금 맵을 새 장면으로 저장
+                  </button>
+                  <span className="text-slate-500">패널 · 조사 지점은 장면마다 따로 저장돼요.</span>
+                </div>
+                <div className="space-y-2 max-h-[52vh] overflow-y-auto">
                   {scenes.map((sc) => {
                     const isCurrent = sc.id === activeSceneId;
                     return (
@@ -10443,7 +12189,77 @@ const unsubChars = onSnapshot(
                             {sc.bgmTrackId ? '♪ ' : ''}
                             {sc.layout ? `말 ${Object.keys(sc.layout).length} · ` : ''}
                             패널 {panels.filter((p) => p.sceneId === sc.id).length}
+                            {sc.spots?.length ? ` · 조사 ${sc.spots.length}` : ''}
                           </span>
+                        </div>
+                        {/* ★ v10: 이 장면으로 넘어올 때의 전환 연출 */}
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                          <span className="font-black text-slate-500">들어올 때</span>
+                          <select
+                            value={sc.transition?.type || 'none'}
+                            onChange={(e) => {
+                              const updated = {
+                                ...sc,
+                                transition: { ms: 1200, showTitle: false, ...(sc.transition || {}), type: e.target.value },
+                              };
+                              setScenes((prev) => prev.map((x) => (x.id === sc.id ? updated : x)));
+                              syncSceneDoc(updated);
+                            }}
+                            className="bg-white border border-slate-300 px-1 py-0.5 font-bold"
+                          >
+                            {SCENE_TRANSITIONS.map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.label}
+                              </option>
+                            ))}
+                          </select>
+                          {(sc.transition?.type || 'none') !== 'none' && (
+                            <>
+                              <select
+                                value={sc.transition?.ms || 1200}
+                                onChange={(e) => {
+                                  const updated = { ...sc, transition: { ...sc.transition, ms: Number(e.target.value) } };
+                                  setScenes((prev) => prev.map((x) => (x.id === sc.id ? updated : x)));
+                                  syncSceneDoc(updated);
+                                }}
+                                className="bg-white border border-slate-300 px-1 py-0.5 font-mono"
+                              >
+                                {[600, 1200, 2000, 3000].map((ms) => (
+                                  <option key={ms} value={ms}>
+                                    {ms / 1000}초
+                                  </option>
+                                ))}
+                              </select>
+                              <label className="flex items-center gap-1 font-bold text-slate-600">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(sc.transition?.showTitle)}
+                                  onChange={(e) => {
+                                    const updated = { ...sc, transition: { ...sc.transition, showTitle: e.target.checked } };
+                                    setScenes((prev) => prev.map((x) => (x.id === sc.id ? updated : x)));
+                                    syncSceneDoc(updated);
+                                  }}
+                                />
+                                장면 이름 띄우기
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  playSceneFx({
+                                    id: `stx-test-${Date.now()}`,
+                                    type: sc.transition.type,
+                                    ms: sc.transition.ms || 1200,
+                                    showTitle: sc.transition.showTitle,
+                                    sceneName: sc.name,
+                                  })
+                                }
+                                title="내 화면에서만 연출 확인"
+                                className="px-1.5 py-0.5 bg-white border border-slate-300 font-bold hover:border-[#0047ff]"
+                              >
+                                ▶ 연출 보기
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
                     );
@@ -10699,13 +12515,15 @@ const unsubChars = onSnapshot(
             </MapFloatingWindow>
           )}
 
-          {/* 4. GM SCENARIO AUTO-DIRECTION CONTROLLER */}
+          {/* 4. GM SCENARIO AUTO-DIRECTION CONTROLLER — ★ v10: 대본 · 진척도 · 효과음 · 조사 지점 */}
           {scenarioWindowOpen && isGm && (
             <MapFloatingWindow
-              title="GM 시나리오 자동 연출 컨트롤러"
+              title="GM 시나리오 진행"
               icon={<FileText className="w-3.5 h-3.5 text-sky-400" />}
-              initialPos={{ x: 310, y: 72 }}
-              initialWidth={460}
+              initialPos={{ x: 310, y: 64 }}
+              initialWidth={500}
+              initialHeight={620}
+              minWidth={380}
               onClose={() => setScenarioWindowOpen(false)}
               headerExtra={
                 <label
@@ -10719,11 +12537,14 @@ const unsubChars = onSnapshot(
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
+                      e.target.value = '';
                       if (!f) return;
                       const reader = new FileReader();
                       reader.onload = () => {
                         setScenarioText(String(reader.result || ''));
-                        showToast(`'${f.name}' 시나리오 파일을 불러왔습니다.`);
+                        setScenarioPos(0);
+                        setStreamStatus('idle');
+                        showToast(`'${f.name}' 시나리오를 불러왔어요.`);
                       };
                       reader.readAsText(f, 'utf-8');
                     }}
@@ -10731,12 +12552,65 @@ const unsubChars = onSnapshot(
                 </label>
               }
             >
-              <div className="space-y-2.5">
+              <div className="space-y-2.5 text-[11px]">
+                {/* 진척도 */}
+                <div className="scenario-progress p-2 bg-[#0a0d14] text-white space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 font-black">
+                    <span className="truncate">
+                      {scenarioProgress.chapterTotal > 0
+                        ? `${Math.max(1, scenarioProgress.chapterIdx + 1)}장 / ${scenarioProgress.chapterTotal}장 · ${scenarioProgress.chapterTitle || '도입'}`
+                        : '장 구분 없음 (# 제목으로 장을 나눠요)'}
+                    </span>
+                    <span className="font-mono text-sky-300 shrink-0">
+                      {scenarioProgress.pct}% · {scenarioProgress.done}/{scenarioProgress.total}
+                    </span>
+                  </div>
+                  <div className="h-2 bg-white/10 overflow-hidden">
+                    <div className="h-full bg-sky-400 transition-[width] duration-500" style={{ width: `${scenarioProgress.pct}%` }} />
+                  </div>
+                  {scenarioParsed.chapters.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {scenarioParsed.chapters.map((c, k) => {
+                        const state = k < scenarioProgress.chapterIdx ? 'done' : k === scenarioProgress.chapterIdx ? 'now' : 'todo';
+                        return (
+                          <button
+                            key={c.row}
+                            type="button"
+                            title={`${c.title}부터 시작하게 옮기기`}
+                            onClick={() => {
+                              setStreamStatus('idle');
+                              setScenarioPos(c.row);
+                            }}
+                            className={`px-1.5 py-0.5 text-[10px] font-black border max-w-[140px] truncate ${
+                              state === 'done'
+                                ? 'bg-emerald-700/60 border-emerald-500 text-emerald-50'
+                                : state === 'now'
+                                ? 'bg-[#0047ff] border-sky-300'
+                                : 'border-white/20 text-slate-300 hover:bg-white/10'
+                            }`}
+                          >
+                            {state === 'done' ? '✓ ' : ''}
+                            {k + 1}. {c.title}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <label className="flex items-center gap-1.5 text-[10px] text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={scenarioProgressPublic}
+                      onChange={(e) => setScenarioProgressPublic(e.target.checked)}
+                    />
+                    플레이어 화면 위쪽에 진척도 보여주기 (장 이름과 %)
+                  </label>
+                </div>
+
                 <div className="grid grid-cols-4 bg-[#0a0d14] p-1 font-extrabold text-[11px]">
                   {[
-                    { id: 'stream', label: '📡 송출' },
-                    { id: 'sound', label: '🎵 사운드' },
-                    { id: 'direct', label: '🎬 연출' },
+                    { id: 'stream', label: '📖 진행' },
+                    { id: 'sound', label: '🔊 효과음' },
+                    { id: 'direct', label: '🎬 연출·조사' },
                     { id: 'memo', label: '📝 메모' },
                   ].map((t) => (
                     <button
@@ -10744,9 +12618,7 @@ const unsubChars = onSnapshot(
                       type="button"
                       onClick={() => setScenarioTab(t.id)}
                       className={`py-1 transition ${
-                        scenarioTab === t.id
-                          ? 'bg-[#0047ff] text-white'
-                          : 'text-slate-300 hover:text-white'
+                        scenarioTab === t.id ? 'bg-[#0047ff] text-white' : 'text-slate-300 hover:text-white'
                       }`}
                     >
                       {t.label}
@@ -10756,238 +12628,278 @@ const unsubChars = onSnapshot(
 
                 {scenarioTab === 'stream' && (
                   <div className="space-y-2">
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        value={scenarioDocUrl}
-                        onChange={(e) => setScenarioDocUrl(e.target.value)}
-                        placeholder="참고 시나리오 URL 메모..."
-                        className="flex-1 bg-white border border-slate-300 px-2 py-1 text-[11px]"
-                      />
-                      <select
-                        value={scenarioSpeakerMode}
-                        onChange={(e) =>
-                          setScenarioSpeakerMode(e.target.value)
-                        }
-                        className="bg-white border border-slate-300 px-2 py-1 text-[11px] font-bold"
-                      >
-                        <option value="narration">화자: 나레이션</option>
-                        <option value="character">화자: 선택 캐릭터</option>
-                      </select>
-                    </div>
-
-                    <textarea
-                      rows={5}
-                      value={scenarioText}
-                      onChange={(e) => setScenarioText(e.target.value)}
-                      onMouseUp={(e) => {
-                        const el = e.currentTarget;
-                        const sel = el.value
-                          .slice(el.selectionStart, el.selectionEnd)
-                          .trim();
-                        setScenarioSelectedText(sel);
-                      }}
-                      placeholder="시나리오 본문 입력 (명령어: [BGM: 곡명], [효과음: 문 열리는 소리], [컷인: 제목], [장면: 장면명])"
-                      className="w-full bg-white border border-slate-300 p-2 text-xs leading-relaxed select-text"
-                    />
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 bg-white p-2 border border-slate-200 text-[11px]">
-                      <div className="flex items-center gap-1">
-                        <span className="font-bold text-slate-600">단위:</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex border border-slate-300">
                         <button
                           type="button"
-                          onClick={() => setScenarioSplitMode('line')}
-                          className={`px-2 py-0.5 font-bold ${
-                            scenarioSplitMode === 'line'
-                              ? 'bg-[#0047ff] text-white'
-                              : 'bg-slate-100 border border-slate-300 text-slate-700'
-                          }`}
+                          onClick={() => setScenarioEditMode(false)}
+                          className={`px-2 py-1 font-black ${!scenarioEditMode ? 'bg-[#0047ff] text-white' : 'bg-white text-slate-600'}`}
                         >
-                          문단
+                          진행 보기
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setScenarioSplitMode('sentence')}
-                          className={`px-2 py-0.5 font-bold ${
-                            scenarioSplitMode === 'sentence'
-                              ? 'bg-[#0047ff] text-white'
-                              : 'bg-slate-100 border border-slate-300 text-slate-700'
-                          }`}
-                        >
-                          문장
-                        </button>
-                      </div>
-
-                      <div className="flex items-center gap-1">
-                        <span className="font-bold text-slate-600">간격:</span>
-                        {[2, 3, 5].map((sec) => (
-                          <button
-                            key={sec}
-                            type="button"
-                            onClick={() => setStreamIntervalSec(sec)}
-                            className={`px-1.5 py-0.5 font-mono text-[10px] ${
-                              streamIntervalSec === sec
-                                ? 'bg-[#0047ff] text-white font-bold'
-                                : 'bg-slate-100 border border-slate-300 text-slate-700'
-                            }`}
-                          >
-                            {sec}s
-                          </button>
-                        ))}
-                        <input
-                          type="number"
-                          min={1}
-                          max={30}
-                          value={streamIntervalSec}
-                          onChange={(e) =>
-                            setStreamIntervalSec(
-                              parseInt(e.target.value, 10) || 3
-                            )
-                          }
-                          className="w-11 bg-white border border-slate-300 px-1 py-0.5 text-center font-mono"
-                        />
-                      </div>
-                    </div>
-
-                    {streamQueue.length > 0 && (
-                      <div className="space-y-1.5">
-                        <div className="px-2.5 py-1.5 bg-blue-50 border border-[#0047ff] flex items-center justify-between text-[11px] font-bold text-[#0047ff]">
-                          <span>
-                            진행도:{' '}
-                            {Math.min(streamIndex + 1, streamQueue.length)} /{' '}
-                            {streamQueue.length}
-                          </span>
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setStreamIndex((i) => Math.max(0, i - 1))
-                              }
-                              disabled={streamIndex <= 0}
-                              className="px-2 py-0.5 bg-white border border-[#0047ff] disabled:opacity-40 text-[#0047ff] text-[10px]"
-                            >
-                              ⏮ 이전
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const line = streamQueue[streamIndex];
-                                if (!line) return;
-                                if (!processScenarioLineDirectives(line)) {
-                                  executeChatOrCommand(line, {
-                                    isNarration:
-                                      scenarioSpeakerMode === 'narration',
-                                  });
-                                }
-                                setStreamIndex((i) => i + 1);
-                              }}
-                              disabled={
-                                streamStatus === 'running' ||
-                                streamIndex >= streamQueue.length
-                              }
-                              className="px-2 py-0.5 bg-[#0047ff] disabled:bg-slate-300 text-white text-[10px] font-extrabold"
-                            >
-                              ⏭ 즉시 송출
-                            </button>
-                          </div>
-                        </div>
-
-                        <div className="max-h-28 overflow-y-auto border border-slate-200 bg-white divide-y divide-slate-100">
-                          {streamQueue.map((item, idx) => (
-                            <button
-                              key={idx}
-                              type="button"
-                              onClick={() => {
-                                setStreamIndex(idx);
-                                showToast(
-                                  `${idx + 1}번째 구간으로 이동했습니다.`
-                                );
-                              }}
-                              className={`w-full text-left px-2 py-1 text-[11px] truncate flex items-center gap-1.5 ${
-                                idx === streamIndex
-                                  ? 'bg-blue-100 text-[#0047ff] font-extrabold'
-                                  : idx < streamIndex
-                                  ? 'text-slate-400'
-                                  : 'text-slate-700 hover:bg-slate-50'
-                              }`}
-                            >
-                              <span className="font-mono text-[10px] shrink-0">
-                                {idx + 1}.
-                              </span>
-                              <span className="truncate">{item}</span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="flex items-center justify-end gap-1.5 pt-1">
-                      {streamStatus === 'running' ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => setStreamStatus('paused')}
-                            className="px-3 py-1.5 bg-amber-500 text-white font-bold"
-                          >
-                            ⏸ 일시정지
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setStreamStatus('idle');
-                              setStreamQueue([]);
-                              setStreamIndex(0);
-                            }}
-                            className="px-3 py-1.5 bg-rose-600 text-white font-bold"
-                          >
-                            ⏹ 정지
-                          </button>
-                        </>
-                      ) : streamStatus === 'paused' ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => setStreamStatus('running')}
-                            className="px-3 py-1.5 bg-[#0047ff] text-white font-bold"
-                          >
-                            ▶ 이어서 재개
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setStreamStatus('idle');
-                              setStreamQueue([]);
-                              setStreamIndex(0);
-                            }}
-                            className="px-3 py-1.5 bg-rose-600 text-white font-bold"
-                          >
-                            ⏹ 정지
-                          </button>
-                        </>
-                      ) : (
                         <button
                           type="button"
                           onClick={() => {
-                            const src = scenarioSelectedText || scenarioText;
-                            const rawLines = splitScenarioLines(
-                              src,
-                              scenarioSplitMode
-                            );
-                            if (!rawLines.length) return;
-                            setStreamQueue(rawLines);
-                            setStreamIndex(0);
-                            setStreamStatus('running');
-                            setScenarioSelectedText('');
+                            setStreamStatus('idle');
+                            setScenarioEditMode(true);
                           }}
-                          className="px-4 py-1.5 bg-[#0047ff] hover:bg-blue-600 text-white font-extrabold"
+                          className={`px-2 py-1 font-black ${scenarioEditMode ? 'bg-[#0047ff] text-white' : 'bg-white text-slate-600'}`}
                         >
-                          ▶{' '}
-                          {scenarioSelectedText
-                            ? '선택 구간 자동 송출'
-                            : '시나리오 자동 송출 시작'}
+                          대본 편집
                         </button>
-                      )}
+                      </div>
+                      <select
+                        value={scenarioSpeakerMode}
+                        onChange={(e) => setScenarioSpeakerMode(e.target.value)}
+                        title="'이름: 대사' 꼴이 아닌 줄을 누구 이름으로 보낼지"
+                        className="bg-white border border-slate-300 px-1.5 py-1 font-bold"
+                      >
+                        <option value="narration">보통 줄: 나레이션</option>
+                        <option value="character">보통 줄: 고른 캐릭터</option>
+                      </select>
+                      <span className="ml-auto flex items-center gap-1 text-slate-600 font-bold">
+                        자동 간격
+                        <select
+                          value={streamIntervalSec}
+                          onChange={(e) => setStreamIntervalSec(Number(e.target.value))}
+                          className="bg-white border border-slate-300 px-1 py-1 font-mono"
+                        >
+                          {[2, 3, 4, 5, 7, 10].map((x) => (
+                            <option key={x} value={x}>
+                              {x}초
+                            </option>
+                          ))}
+                        </select>
+                      </span>
                     </div>
+
+                    {scenarioEditMode ? (
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap gap-1">
+                          {[
+                            ['# 장 제목', '# '],
+                            ['대사', '이름: '],
+                            ['BGM', '[BGM: ]'],
+                            ['효과음', '[효과음: ]'],
+                            ['컷인', '[컷인: ]'],
+                            ['장면', '[장면: ]'],
+                            ['핸드아웃', '[핸드아웃: ]'],
+                            ['조사 지점', '[조사: ]'],
+                            ['멈춤', '[멈춤]'],
+                            ['GM 메모', '// '],
+                          ].map(([lb, ins]) => (
+                            <button
+                              key={lb}
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => {
+                                const el = scenarioEditorRef.current;
+                                const pos = el ? el.selectionStart : scenarioText.length;
+                                const before = scenarioText.slice(0, pos);
+                                const needNl = before && !before.endsWith('\n') ? '\n' : '';
+                                const next = `${before}${needNl}${ins}${scenarioText.slice(pos)}`;
+                                setScenarioText(next);
+                                const caret = before.length + needNl.length + (ins.endsWith(']') && ins.includes(': ') ? ins.length - 1 : ins.length);
+                                requestAnimationFrame(() => {
+                                  try {
+                                    el?.focus();
+                                    el?.setSelectionRange(caret, caret);
+                                  } catch {
+                                    /* ignore */
+                                  }
+                                });
+                              }}
+                              className="px-1.5 py-0.5 bg-slate-100 border border-slate-300 font-bold hover:border-[#0047ff]"
+                            >
+                              + {lb}
+                            </button>
+                          ))}
+                        </div>
+                        <textarea
+                          ref={scenarioEditorRef}
+                          rows={14}
+                          value={scenarioText}
+                          onChange={(e) => setScenarioText(e.target.value)}
+                          className="w-full bg-white border border-slate-300 p-2 text-xs leading-relaxed font-mono select-text"
+                        />
+                        <div className="text-[10px] text-slate-500 leading-relaxed">
+                          # 제목 = 장 나누기 (진척도 기준) · 이름: 대사 = 그 이름의 캐릭터로 말하기 · [명령: 이름] = 연출 ·
+                          [멈춤] = 자동 진행 쉬기 · // = 보내지 않는 GM 메모. 이 기기에 방별로 저장돼요.
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="scenario-script max-h-[38vh] overflow-y-auto border border-slate-200 bg-white">
+                        {scenarioParsed.rows.map((row) => {
+                          if (row.kind === 'blank') return <div key={row.i} className="h-1.5" />;
+                          const isNext = row.i === scenarioNextIdx;
+                          const isPast = row.i < scenarioPos && row.kind !== 'heading' && row.kind !== 'comment';
+                          if (row.kind === 'heading') {
+                            return (
+                              <div
+                                key={row.i}
+                                className="px-2 py-1 bg-[#0a0d14] text-sky-200 font-black text-[11px] sticky top-0 z-[1]"
+                              >
+                                ▌{row.text}
+                              </div>
+                            );
+                          }
+                          if (row.kind === 'comment') {
+                            return (
+                              <div key={row.i} className="px-2 py-0.5 text-[10px] italic text-amber-700 bg-amber-50">
+                                GM · {row.text}
+                              </div>
+                            );
+                          }
+                          const dirColor =
+                            row.kind === 'directive'
+                              ? /멈춤|대기|pause/i.test(row.cmd)
+                                ? 'bg-rose-100 text-rose-700 border-rose-300'
+                                : /효과음|se|sfx/i.test(row.cmd)
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                                : /bgm|음악/i.test(row.cmd)
+                                ? 'bg-violet-50 text-violet-700 border-violet-300'
+                                : /조사/.test(row.cmd)
+                                ? 'bg-amber-50 text-amber-700 border-amber-300'
+                                : 'bg-sky-50 text-sky-700 border-sky-300'
+                              : '';
+                          return (
+                            <div
+                              key={row.i}
+                              onClick={() => {
+                                setStreamStatus('idle');
+                                setScenarioPos(row.i);
+                              }}
+                              onDoubleClick={() => {
+                                runScenarioRow(row);
+                                setScenarioPos(row.i + 1);
+                              }}
+                              title="한 번: 여기로 옮기기 · 두 번: 이 줄 바로 보내기"
+                              className={`group px-2 py-1 flex items-start gap-1.5 cursor-pointer border-l-4 ${
+                                isNext
+                                  ? 'border-[#0047ff] bg-blue-50'
+                                  : isPast
+                                  ? 'border-transparent text-slate-400'
+                                  : 'border-transparent hover:bg-slate-50 text-slate-800'
+                              }`}
+                            >
+                              <span className={`w-3 shrink-0 font-black ${isNext ? 'text-[#0047ff]' : 'text-transparent'}`}>▶</span>
+                              {row.kind === 'directive' ? (
+                                <span className={`px-1.5 border font-black ${isPast ? 'opacity-50' : ''} ${dirColor}`}>
+                                  {row.cmd}
+                                  {row.arg ? ` · ${row.arg}` : ''}
+                                </span>
+                              ) : (
+                                <span className="flex-1 min-w-0 whitespace-pre-wrap break-words leading-relaxed">
+                                  {row.speaker && (
+                                    <b className={isPast ? '' : 'text-[#0047ff]'}>
+                                      {row.speaker}
+                                      {Object.values(characters).some(
+                                        (c) => c.name === row.speaker || String(c.name || '').split(/\s+/)[0] === row.speaker
+                                      )
+                                        ? ''
+                                        : ' (캐릭터 없음)'}
+                                      :{' '}
+                                    </b>
+                                  )}
+                                  {row.speaker ? row.body : row.text}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                title="이 줄만 바로 보내기"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  runScenarioRow(row);
+                                  setScenarioPos(row.i + 1);
+                                }}
+                                className="ml-auto opacity-0 group-hover:opacity-100 px-1 bg-[#0047ff] text-white text-[9px] font-black shrink-0"
+                              >
+                                보내기
+                              </button>
+                            </div>
+                          );
+                        })}
+                        {scenarioNextIdx === undefined && (
+                          <div className="px-2 py-2 text-center font-black text-emerald-700 bg-emerald-50">■ 시나리오 끝</div>
+                        )}
+                      </div>
+                    )}
+
+                    {!scenarioEditMode && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={scenarioStepBack}
+                          className="px-2 py-1.5 bg-white border border-slate-300 font-black"
+                        >
+                          ⏮ 앞 줄
+                        </button>
+                        <button
+                          type="button"
+                          onClick={scenarioSendNext}
+                          disabled={streamStatus === 'running' || scenarioNextIdx === undefined}
+                          className="px-3 py-1.5 bg-[#0047ff] text-white font-black disabled:bg-slate-300"
+                        >
+                          ▶ 이 줄 보내고 다음
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (scenarioNextIdx !== undefined) setScenarioPos(scenarioNextIdx + 1);
+                          }}
+                          disabled={scenarioNextIdx === undefined}
+                          className="px-2 py-1.5 bg-white border border-slate-300 font-black disabled:opacity-40"
+                        >
+                          ⏭ 건너뛰기
+                        </button>
+                        <span className="ml-auto flex items-center gap-1">
+                          {streamStatus === 'running' ? (
+                            <button
+                              type="button"
+                              onClick={() => setStreamStatus('paused')}
+                              className="px-3 py-1.5 bg-amber-500 text-white font-black"
+                            >
+                              ⏸ 자동 멈춤
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                disabled={scenarioNextIdx === undefined}
+                                onClick={() => {
+                                  autoChapterRef.current = scenarioChapterAt(scenarioParsed.chapters, scenarioNextIdx);
+                                  setStreamStatus('running');
+                                }}
+                                title="지금 줄부터 이번 장 끝(또는 [멈춤])까지 간격대로 보내요"
+                                className="px-3 py-1.5 bg-emerald-600 text-white font-black disabled:bg-slate-300"
+                              >
+                                {streamStatus === 'paused' ? '▶ 이어서 자동' : '⏯ 이 장 자동 진행'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={scenarioNextIdx === undefined}
+                                onClick={() => {
+                                  autoChapterRef.current = -2;
+                                  setStreamStatus('running');
+                                }}
+                                title="장 구분과 상관없이 [멈춤]이나 끝까지"
+                                className="px-2 py-1.5 bg-white border border-emerald-600 text-emerald-700 font-black disabled:opacity-40"
+                              >
+                                끝까지
+                              </button>
+                            </>
+                          )}
+                        </span>
+                      </div>
+                    )}
+                    {!scenarioEditMode && (
+                      <div className="text-[10px] text-slate-500">
+                        줄을 한 번 누르면 거기로 옮기고, 두 번 누르면 바로 보내요. 처음으로:{' '}
+                        <button type="button" className="underline" onClick={() => setScenarioPos(0)}>
+                          맨 위로
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -11039,20 +12951,197 @@ const unsubChars = onSnapshot(
                     </div>
 
                     <div className="p-2.5 bg-white border border-slate-200 space-y-2">
-                      <div className="font-extrabold text-[#0047ff]">
-                        🔊 즉시 효과음 송출 (방 전원 동시 재생)
+                      <div className="flex items-center justify-between">
+                        <span className="font-extrabold text-[#0047ff]">🔊 효과음 (누르면 모두에게 재생)</span>
+                        <button
+                          type="button"
+                          onClick={() => triggerSyncedSfx('__stop')}
+                          className="px-2 py-0.5 bg-slate-800 text-white font-black text-[10px]"
+                        >
+                          ■ 모두 멈춤
+                        </button>
                       </div>
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                        {SCENARIO_SFX_LIST.map((sfx) => (
-                          <button
-                            key={sfx.id}
-                            type="button"
-                            onClick={() => triggerSyncedSfx(sfx.id)}
-                            className="px-2 py-2 bg-slate-50 hover:bg-blue-50 border border-slate-300 hover:border-[#0047ff] text-slate-800 font-extrabold text-[11px] transition"
-                          >
-                            {sfx.label}
-                          </button>
+                        {allSfx.map((sfx) => (
+                          <div key={sfx.id} className="group relative flex">
+                            <button
+                              type="button"
+                              onClick={() => playSfxItem(sfx)}
+                              title={sfx.builtin ? '기본 효과음' : '직접 넣은 효과음'}
+                              className={`flex-1 min-w-0 px-2 py-2 border text-left font-extrabold text-[11px] truncate transition ${
+                                sfx.builtin
+                                  ? 'bg-slate-50 hover:bg-blue-50 border-slate-300 hover:border-[#0047ff] text-slate-800'
+                                  : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-900'
+                              }`}
+                            >
+                              {sfx.builtin ? '' : '♪ '}
+                              {sfx.label}
+                            </button>
+                            <button
+                              type="button"
+                              title={sfx.builtin ? '목록에서 숨기기' : '삭제'}
+                              onClick={() => {
+                                if (sfx.builtin) {
+                                  saveSfxLibrary({
+                                    ...sfxLibrary,
+                                    hiddenBuiltins: [...(sfxLibrary.hiddenBuiltins || []), sfx.id],
+                                  });
+                                } else {
+                                  saveSfxLibrary({
+                                    ...sfxLibrary,
+                                    list: (sfxLibrary.list || []).filter((x) => x.id !== sfx.id),
+                                  });
+                                }
+                              }}
+                              className="absolute -top-1.5 -right-1.5 w-4 h-4 bg-rose-600 text-white text-[9px] font-black hidden group-hover:flex items-center justify-center"
+                            >
+                              ✕
+                            </button>
+                          </div>
                         ))}
+                      </div>
+                      {(sfxLibrary.hiddenBuiltins || []).length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1 text-[10px] text-slate-500">
+                          숨긴 기본 효과음:
+                          {(sfxLibrary.hiddenBuiltins || []).map((id) => {
+                            const b = SCENARIO_SFX_LIST.find((x) => x.id === id);
+                            if (!b) return null;
+                            return (
+                              <button
+                                key={id}
+                                type="button"
+                                onClick={() =>
+                                  saveSfxLibrary({
+                                    ...sfxLibrary,
+                                    hiddenBuiltins: (sfxLibrary.hiddenBuiltins || []).filter((x) => x !== id),
+                                  })
+                                }
+                                className="px-1.5 py-0.5 border border-slate-300 hover:border-[#0047ff]"
+                              >
+                                ↺ {b.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      <div className="pt-2 border-t border-slate-200 space-y-1.5">
+                        <div className="font-black text-slate-700">효과음 넣기</div>
+                        <input
+                          value={newSfxLabel}
+                          onChange={(e) => setNewSfxLabel(e.target.value)}
+                          placeholder="이름 (대본에서 [효과음: 이름]으로 불러요)"
+                          className="w-full bg-white border border-slate-300 px-2 py-1"
+                        />
+                        <div className="flex items-center gap-1">
+                          <input
+                            value={newSfxUrl}
+                            onChange={(e) => setNewSfxUrl(e.target.value)}
+                            placeholder="소리 파일 주소 (https://...mp3)"
+                            className="flex-1 min-w-0 bg-white border border-slate-300 px-2 py-1"
+                          />
+                          <button
+                            type="button"
+                            disabled={!/^https:\/\//i.test(newSfxUrl.trim())}
+                            onClick={() => {
+                              const url = newSfxUrl.trim();
+                              const label = newSfxLabel.trim() || decodeURIComponent(url.split('/').pop() || '효과음').replace(/\.[^.]+$/, '').slice(0, 24);
+                              saveSfxLibrary({
+                                ...sfxLibrary,
+                                list: [...(sfxLibrary.list || []), { id: `sfx-${Date.now()}`, label, url, volume: 0.8 }],
+                              });
+                              setNewSfxLabel('');
+                              setNewSfxUrl('');
+                              showToast(`효과음 '${label}'을(를) 넣었어요.`);
+                            }}
+                            className="px-2 py-1 bg-[#0047ff] text-white font-black disabled:bg-slate-300"
+                          >
+                            주소로 추가
+                          </button>
+                          <label className="px-2 py-1 bg-emerald-600 text-white font-black cursor-pointer">
+                            파일 올리기
+                            <input
+                              type="file"
+                              accept="audio/*"
+                              multiple
+                              className="hidden"
+                              onChange={async (e) => {
+                                const files = Array.from(e.target.files || []);
+                                e.target.value = '';
+                                const added = [];
+                                for (const f of files) {
+                                  const res = await storeAudioFile(f, roomId);
+                                  if (!res.url) {
+                                    showToast(
+                                      res.where === 'too-big'
+                                        ? `'${f.name}'은(는) 300KB보다 커서 Storage 없이는 못 넣어요. 주소로 넣어 주세요.`
+                                        : `'${f.name}'을(를) 읽지 못했어요.`
+                                    );
+                                    continue;
+                                  }
+                                  added.push({
+                                    id: `sfx-${Date.now()}-${added.length}`,
+                                    label:
+                                      (files.length === 1 && newSfxLabel.trim()) ||
+                                      String(f.name || '효과음').replace(/\.[^.]+$/, '').slice(0, 24),
+                                    url: res.url,
+                                    volume: 0.8,
+                                  });
+                                }
+                                if (!added.length) return;
+                                saveSfxLibrary({ ...sfxLibrary, list: [...(sfxLibrary.list || []), ...added] });
+                                setNewSfxLabel('');
+                                showToast(`효과음 ${added.length}개를 넣었어요.`);
+                              }}
+                            />
+                          </label>
+                        </div>
+                        {(sfxLibrary.list || []).length > 0 && (
+                          <div className="space-y-1 max-h-32 overflow-y-auto">
+                            {(sfxLibrary.list || []).map((x) => (
+                              <div key={x.id} className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-1.5 py-1">
+                                <input
+                                  defaultValue={x.label}
+                                  onBlur={(e) => {
+                                    const v = e.target.value.trim();
+                                    if (!v || v === x.label) return;
+                                    saveSfxLibrary({
+                                      ...sfxLibrary,
+                                      list: sfxLibrary.list.map((y) => (y.id === x.id ? { ...y, label: v } : y)),
+                                    });
+                                  }}
+                                  className="flex-1 min-w-0 bg-transparent font-bold"
+                                />
+                                <span className="text-[9px] text-slate-400">소리</span>
+                                <input
+                                  type="range"
+                                  min={0.1}
+                                  max={1}
+                                  step={0.05}
+                                  defaultValue={x.volume ?? 0.8}
+                                  onPointerUp={(e) => {
+                                    const v = Number(e.currentTarget.value);
+                                    saveSfxLibrary({
+                                      ...sfxLibrary,
+                                      list: sfxLibrary.list.map((y) => (y.id === x.id ? { ...y, volume: v } : y)),
+                                    });
+                                  }}
+                                  className="w-16"
+                                />
+                                <button
+                                  type="button"
+                                  title="내 화면에서만 들어보기"
+                                  onClick={() => playSfxUrl(x.url, x.volume)}
+                                  className="px-1 border border-slate-300 font-bold"
+                                >
+                                  🔈
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        <div className="text-[10px] text-slate-500 leading-relaxed">
+                          파일은 Storage가 켜져 있으면 그대로 올리고, 꺼져 있으면 300KB 이하만 넣을 수 있어요. 목록은 방에 저장돼 모두에게 같이 들려요.
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -11060,6 +13149,129 @@ const unsubChars = onSnapshot(
 
                 {scenarioTab === 'direct' && (
                   <div className="space-y-3">
+                    {/* ★ v10: 장면 넘기기 (전환 연출 포함) */}
+                    <div className="p-2.5 bg-white border border-slate-200 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-extrabold text-[#0047ff]">🎞 장면 넘기기</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const i = scenes.findIndex((x) => x.id === activeSceneId);
+                            const nx = scenes[i + 1];
+                            if (nx) switchActiveScene(nx.id);
+                            else showToast('마지막 장면이에요.');
+                          }}
+                          className="px-2 py-0.5 bg-[#0047ff] text-white font-black"
+                        >
+                          다음 장면 ▶
+                        </button>
+                      </div>
+                      <div className="flex gap-1 overflow-x-auto pb-1">
+                        {scenes.map((sc, k) => (
+                          <button
+                            key={sc.id}
+                            type="button"
+                            onClick={() => switchActiveScene(sc.id)}
+                            className={`shrink-0 w-24 border-2 text-left ${
+                              sc.id === activeSceneId ? 'border-[#0047ff]' : 'border-slate-200 hover:border-slate-400'
+                            }`}
+                          >
+                            <div
+                              className="h-12 bg-slate-200 bg-cover bg-center"
+                              style={{
+                                backgroundColor: sc.tint || '#e2e8f0',
+                                backgroundImage: sc.fgImageUrl || sc.bgImageUrl ? `url("${sc.fgImageUrl || sc.bgImageUrl}")` : undefined,
+                              }}
+                            />
+                            <div className="px-1 py-0.5 text-[10px] font-black truncate">
+                              {k + 1}. {sc.name}
+                            </div>
+                            <div className="px-1 pb-0.5 text-[9px] text-slate-500 truncate">
+                              {SCENE_TRANSITIONS.find((t) => t.id === (sc.transition?.type || 'none'))?.label}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                      <div className="text-[10px] text-slate-500">전환 효과는 장면 목록 창의 '들어올 때'에서 정해요.</div>
+                    </div>
+
+                    {/* ★ v10: 조사 지점 */}
+                    <div className="p-2.5 bg-white border border-slate-200 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-extrabold text-[#0047ff]">🔍 조사 지점 · {activeScene?.name}</span>
+                        <span className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              addInvestigationSpot(
+                                Math.round((-boardPan.x + 420) / boardZoom),
+                                Math.round((-boardPan.y + 260) / boardZoom)
+                              )
+                            }
+                            className="px-2 py-0.5 bg-white border border-amber-500 text-amber-700 font-black"
+                          >
+                            + 지점 놓기
+                          </button>
+                          <button
+                            type="button"
+                            onClick={flashSpotsForAll}
+                            title="조사할 수 있는 곳을 모두의 화면에서 몇 초 동안 반짝이게"
+                            className="px-2 py-0.5 bg-amber-400 text-slate-900 font-black"
+                          >
+                            ✦ 반짝이기
+                          </button>
+                        </span>
+                      </div>
+                      {(activeScene?.spots || []).length === 0 ? (
+                        <div className="text-[10px] text-slate-500">
+                          아직 없어요. 맵을 우클릭해서 '여기 조사 지점 놓기'를 고르거나 위 버튼을 눌러요.
+                        </div>
+                      ) : (
+                        <div className="space-y-1 max-h-36 overflow-y-auto">
+                          {(activeScene?.spots || []).map((sp) => (
+                            <div key={sp.id} className="flex items-center gap-1.5 px-1.5 py-1 bg-slate-50 border border-slate-200">
+                              <span
+                                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                                  sp.state === 'done' ? 'bg-emerald-500' : sp.state === 'hidden' ? 'bg-slate-400' : 'bg-amber-500'
+                                }`}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPreviewSceneId(null);
+                                  setSpotPopId(sp.id);
+                                }}
+                                className="flex-1 min-w-0 text-left font-bold truncate hover:text-[#0047ff]"
+                              >
+                                {sp.label}
+                                {sp.skill ? <span className="text-slate-400 font-normal"> · {sp.skill}</span> : null}
+                              </button>
+                              {[
+                                ['hidden', '숨김'],
+                                ['open', '공개'],
+                                ['done', '끝'],
+                              ].map(([st, lb]) => (
+                                <button
+                                  key={st}
+                                  type="button"
+                                  onClick={() =>
+                                    patchSceneSpots(activeScene.id, (list) =>
+                                      list.map((x) => (x.id === sp.id ? { ...x, state: st } : x))
+                                    )
+                                  }
+                                  className={`px-1.5 py-0.5 text-[10px] font-black border ${
+                                    (sp.state || 'open') === st ? 'bg-[#0047ff] text-white border-[#0047ff]' : 'border-slate-300 text-slate-600'
+                                  }`}
+                                >
+                                  {lb}
+                                </button>
+                              ))}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
                     <div className="p-2.5 bg-white border border-slate-200 space-y-2">
                       <div className="font-extrabold text-[#0047ff]">
                         🎭 원클릭 장면 분위기 프리셋
@@ -11287,10 +13499,85 @@ const unsubChars = onSnapshot(
               onRemoveStanding={removeStandingImage}
               onUploadToken={(cid, f) => uploadStandingImage(cid, '__token', f)}
               onRemoveToken={(cid) => removeStandingImage(cid, '__token')}
-              onAddChar={addBlankCharacter}
               onDeleteChar={() => deleteCharacter(sheetChar.id)}
               onImportCcfolia={(text, mode) => importCcfoliaJson(text, mode, sheetChar)}
               showToast={showToast}
+            />
+          )}
+
+          {/* ★ v10: 이미지함 */}
+          {assetLibraryOpen && (
+            <AssetLibraryWindow
+              isGm={isGm}
+              scenes={scenes}
+              panels={panels}
+              characters={characters}
+              standings={mergedStandings}
+              personal={personalAssets}
+              canEditChar={(cid) => isGm || characters[cid]?.ownerSeat === userRole}
+              hint={
+                boardDropPosRef.current && isGm
+                  ? '고른 그림은 우클릭한 자리에 놓여요.'
+                  : isGm
+                  ? '그림을 맵으로 끌어다 놓으면 그 자리에 패널이 생겨요.'
+                  : ''
+              }
+              onClose={() => {
+                boardDropPosRef.current = null;
+                setAssetLibraryOpen(false);
+              }}
+              onPlace={(url, layer, title) => {
+                const pos = boardDropPosRef.current;
+                createPanel(url, layer, title, pos ? { x: pos.x, y: pos.y } : null);
+                boardDropPosRef.current = null;
+                showToast(layer === 'front' ? '스크린으로 맵 맨 앞에 놓았어요.' : '패널로 맵에 놓았어요.');
+              }}
+              onSetScene={(url, field) => {
+                if (!viewScene) return;
+                const updated = { ...viewScene, [field]: url };
+                setScenes((prev) => prev.map((x) => (x.id === viewScene.id ? updated : x)));
+                syncSceneDoc(updated);
+                showToast(field === 'fgImageUrl' ? '지금 장면의 전경 맵을 바꿨어요.' : '지금 장면의 배경을 바꿨어요.');
+              }}
+              onNewScene={(url, label) => {
+                const created = {
+                  id: `scene-${Date.now()}`,
+                  name: label || '새 장면',
+                  tint: '#f4f6fa',
+                  bgBlur: 4,
+                  bgImageUrl: url,
+                  fgImageUrl: '',
+                  transition: { type: 'fade', ms: 1200, showTitle: true },
+                };
+                setScenes((prev) => [...prev, created]);
+                syncSceneDoc(created);
+                showToast(`'${created.name}' 장면을 만들었어요. 장면 목록에서 전환할 수 있어요.`);
+              }}
+              onZoom={(url) => setZoomImageUrl(url)}
+              onOpenStanding={(cid) => openSheetFor(cid, 'standing')}
+              onUploadPersonal={async (files) => {
+                const added = [];
+                for (const f of files) {
+                  const url = await storeImage(f, 'library', [1600, 1600, 0.82, false], 3000);
+                  if (url)
+                    added.push({
+                      id: `my-${Date.now()}-${added.length}`,
+                      url,
+                      label: String(f.name || '이미지').replace(/\.[^.]+$/, '').slice(0, 30),
+                      ts: Date.now(),
+                    });
+                }
+                if (!added.length) return;
+                const next = [...added, ...personalAssets];
+                setPersonalAssets(next);
+                idbSet('personalAssetLibrary', next);
+                showToast(`내 이미지에 ${added.length}장을 넣었어요. 이 기기에만 저장돼요.`);
+              }}
+              onRemovePersonal={(id) => {
+                const next = personalAssets.filter((x) => x.id !== id);
+                setPersonalAssets(next);
+                idbSet('personalAssetLibrary', next);
+              }}
             />
           )}
 
@@ -11550,7 +13837,7 @@ const unsubChars = onSnapshot(
         {rightChatOpen ? (
           <aside
             onClick={() => {
-              if (uiEditMode) setUiSkinModalKey('chatBg');
+              if (uiEditMode) setDesignEditorOpen(true);
             }}
             style={getCustomBgStyle(effectiveSkin.chatBg, 0.94)}
             className={`w-[88vw] sm:w-96 h-full bg-white border-l-2 border-[#0a0d14] flex flex-col shrink-0 z-[80] max-lg:absolute max-lg:right-0 max-lg:top-0 max-lg:shadow-[-8px_0_24px_rgba(0,0,0,0.35)] ${
@@ -11864,7 +14151,7 @@ const unsubChars = onSnapshot(
                       </div>
                     ) : (
                       <div className="text-xs text-slate-800 leading-relaxed whitespace-pre-wrap break-words">
-                        {m.text}
+                        {m.diceResult ? m.text : <RichText text={m.text} />}
                       </div>
                     )}
 
@@ -11924,7 +14211,7 @@ const unsubChars = onSnapshot(
               onClick={(e) => {
                 if (uiEditMode) {
                   e.stopPropagation();
-                  setUiSkinModalKey('composerBg');
+                  setDesignEditorOpen(true);
                 }
               }}
               style={getCustomBgStyle(effectiveSkin.composerBg, 0.94)}
@@ -12020,7 +14307,7 @@ const unsubChars = onSnapshot(
                     onClick={() => setExprPickerOpen((v) => !v)}
                     title="표정 바꾸기"
                     style={{ borderColor: activeChar?.color || '#38bdf8' }}
-                    className="w-9 h-9 shrink-0 rounded-full border-2 bg-slate-800 overflow-hidden flex items-center justify-center hover:brightness-110"
+                    className="w-10 h-10 shrink-0 rounded-[2px] border-2 bg-slate-800 overflow-hidden flex items-center justify-center hover:brightness-110"
                   >
                     {activeChar && getStandingUrl(activeChar.id, activeChar.expression || 'normal') ? (
                       <img
@@ -12148,7 +14435,7 @@ const unsubChars = onSnapshot(
                   )}
                 </div>
 
-                <div className="flex items-center gap-0.5 px-2 pb-1.5">
+                <div className="flex flex-wrap items-center gap-0.5 px-2 pb-1.5">
                   {[4, 6, 8, 10, 12, 20, 100].map((n) => (
                     <button
                       key={n}
@@ -12167,11 +14454,30 @@ const unsubChars = onSnapshot(
                         executeChatOrCommand(`1d${n}`);
                         setChatInput('');
                       }}
-                      className="w-8 h-8 flex items-center justify-center text-slate-300 hover:text-white hover:bg-white/10 transition"
+                      className="w-7 h-8 flex items-center justify-center text-slate-300 hover:text-white hover:bg-white/10 transition"
                     >
                       <DieShapeIcon sides={n} />
                     </button>
                   ))}
+                  <span className="ml-auto flex items-center border-l border-white/10 pl-1">
+                    {[
+                      ['**', '**', <Bold key="b" className="w-3.5 h-3.5" />, '굵게 (Ctrl+B)'],
+                      ['*', '*', <Italic key="i" className="w-3.5 h-3.5" />, '기울임 (Ctrl+I)'],
+                      ['~~', '~~', <Strikethrough key="s" className="w-3.5 h-3.5" />, '취소선'],
+                      ['||', '||', <EyeOff key="h" className="w-3.5 h-3.5" />, '가림 (눌러야 보임)'],
+                    ].map(([a, b, ic, tip]) => (
+                      <button
+                        key={tip}
+                        type="button"
+                        title={tip}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => wrapTextareaSelection(chatTextareaRef.current, a, b, setChatInput)}
+                        className="w-6 h-7 flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10"
+                      >
+                        {ic}
+                      </button>
+                    ))}
+                  </span>
                   <button
                     type="button"
                     onClick={() => {
@@ -12180,7 +14486,7 @@ const unsubChars = onSnapshot(
                       setChatInput('');
                     }}
                     disabled={!chatInput.trim()}
-                    className="ml-auto px-2 py-1 text-[13px] font-black text-white disabled:text-slate-500 hover:text-sky-300"
+                    className="px-2 py-1 text-[13px] font-black text-white disabled:text-slate-500 hover:text-sky-300"
                   >
                     전송
                   </button>
@@ -12200,6 +14506,14 @@ const unsubChars = onSnapshot(
                     <span>/성장 · 성장 판정</span>
                     <span>/opposed 60 vs 50 · 대항</span>
                     <span>/combine 60 50 · 합동</span>
+                    <span className="col-span-2 pt-1 mt-1 border-t border-white/10 text-sky-200">꾸밈</span>
+                    <span>**굵게** · Ctrl+B</span>
+                    <span>*기울임* · Ctrl+I</span>
+                    <span>__밑줄__ · Ctrl+U</span>
+                    <span>~~취소선~~</span>
+                    <span>||가림|| · 눌러야 보임</span>
+                    <span>|漢字《かんじ》 · 루비</span>
+                    <span className="col-span-2">[#e11d48]빨간 글씨[/#] · 글자색</span>
                   </div>
                 )}
 
@@ -12220,8 +14534,18 @@ const unsubChars = onSnapshot(
                       });
                     }
                   }}
+                  ref={chatTextareaRef}
                   onKeyDown={(e) => {
                     if (e.nativeEvent?.isComposing || e.keyCode === 229) return;
+                    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+                      const k = e.key.toLowerCase();
+                      const wrap = k === 'b' ? '**' : k === 'i' ? '*' : k === 'u' ? '__' : null;
+                      if (wrap) {
+                        e.preventDefault();
+                        wrapTextareaSelection(e.currentTarget, wrap, wrap, setChatInput);
+                        return;
+                      }
+                    }
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
                       if (!chatInput.trim()) return;
@@ -12848,100 +15172,6 @@ const unsubChars = onSnapshot(
                   등록하기
                 </button>
               </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Personal Asset Vault & UI Skin Modal */}
-      {(assetVaultOpen || uiSkinModalKey) && (
-        <div
-          onClick={() => {
-            setAssetVaultOpen(false);
-            setUiSkinModalKey(null);
-          }}
-          className="fixed inset-0 z-[9000] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg bg-white border-2 border-[#0a0d14] shadow-[8px_8px_0px_#0047ff] p-4 space-y-3 text-xs"
-          >
-            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-              <span className="font-black text-sm text-[#0047ff]">
-                개인 UI 스킨 · 로컬 보관함 (내 브라우저에만 저장)
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setAssetVaultOpen(false);
-                  setUiSkinModalKey(null);
-                }}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="space-y-2 max-h-80 overflow-y-auto">
-              {Object.entries(UI_SKIN_SPECS).map(([key, spec]) => (
-                <div
-                  key={key}
-                  className={`p-2.5 border flex items-center justify-between gap-2 ${
-                    uiSkinModalKey === key
-                      ? 'bg-blue-50 border-[#0047ff]'
-                      : 'bg-slate-50 border-slate-200'
-                  }`}
-                >
-                  <div>
-                    <div className="font-extrabold text-slate-900">
-                      {spec.label}
-                    </div>
-                    <div className="text-[10px] text-slate-500">
-                      권장 규격: {spec.size} ({spec.tip})
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <label className="px-2.5 py-1 bg-[#0047ff] text-white font-bold text-[10px] cursor-pointer">
-                      스킨 업로드
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={async (e) => {
-                          const f = e.target.files?.[0];
-                          if (!f) return;
-                          const dataUrl = await compressImageFileToDataUrl(
-                            f,
-                            1400,
-                            900,
-                            0.84,
-                            false
-                          );
-                          const nextTheme = {
-                            ...personalUiTheme,
-                            [key]: dataUrl,
-                          };
-                          setPersonalUiTheme(nextTheme);
-                          await idbSet('personalUiTheme', nextTheme);
-                          showToast(`'${spec.label}' 스킨이 적용되었습니다.`);
-                        }}
-                      />
-                    </label>
-                    {personalUiTheme[key] && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const nextTheme = { ...personalUiTheme };
-                          delete nextTheme[key];
-                          setPersonalUiTheme(nextTheme);
-                          await idbSet('personalUiTheme', nextTheme);
-                        }}
-                        className="px-2 py-1 bg-slate-200 text-slate-700 font-bold text-[10px]"
-                      >
-                        초기화
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
             </div>
           </div>
         </div>
