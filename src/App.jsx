@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
-  Send,
   Plus,
   Trash2,
   Edit3,
@@ -1095,7 +1094,7 @@ function rollSimpleDiceExpr(expr) {
   };
 }
 
-function parseAndRollChatCommand(rawInput, activeChar) {
+function parseAndRollChatCommand(rawInput, activeChar, opts = {}) {
   let trimmed = rawInput.trim();
   if (!trimmed) return { isDice: false };
 
@@ -1341,7 +1340,12 @@ function parseAndRollChatCommand(rawInput, activeChar) {
 
     const targetVal = parseInt(ccMatch[2], 10);
     const labelNote = ccMatch[3] ? ` [${ccMatch[3]}]` : '';
-    const { roll, candidates, extraTens } = rollCoc1d100WithBonusPenalty(bp);
+    const rolled = rollCoc1d100WithBonusPenalty(bp);
+    // ★ v9: 연출 테스트용 고정 굴림
+    const forced = Number(opts.forceRoll) || 0;
+    const roll = forced ? forced : rolled.roll;
+    const candidates = forced ? [forced] : rolled.candidates;
+    const extraTens = forced ? [] : rolled.extraTens;
     const ev = evaluateCoc7eThreshold(roll, targetVal);
     const bpText =
       bp > 0
@@ -1466,23 +1470,35 @@ function splitScenarioLines(src, mode = 'line') {
 /* ============================================================================
    AUTO-CLAMPING FLOATING WINDOW COMPONENT (SWISS-TECH OBSIDIAN & COBALT FRAME)
    ============================================================================ */
+let floatingWindowTopZ = 100;
 function MapFloatingWindow({
   title,
   icon,
   initialPos = { x: 320, y: 80 },
   initialWidth = 420,
+  initialHeight = null,
+  resizable = true,
+  minWidth = 300,
+  minHeight = 180,
   onClose,
   headerExtra,
   children,
+  bodyClassName = '',
 }) {
   const [pos, setPos] = useState(initialPos);
+  const [size, setSize] = useState(() => ({ w: initialWidth, h: initialHeight }));
   const [locked, setLocked] = useState(false);
+  const [z, setZ] = useState(() => ++floatingWindowTopZ);
   const winRef = useRef(null);
+
+  const bringToFront = () => {
+    if (z !== floatingWindowTopZ) setZ(++floatingWindowTopZ);
+  };
 
   const clampToViewport = useCallback(() => {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const w = Math.min(initialWidth, vw - 24);
+    const w = Math.min(winRef.current?.offsetWidth || initialWidth, vw - 24);
     const h = winRef.current?.offsetHeight || 360;
     setPos((prev) => ({
       x: Math.max(12, Math.min(prev.x, Math.max(12, vw - w - 12))),
@@ -1496,20 +1512,49 @@ function MapFloatingWindow({
     return () => window.removeEventListener('resize', clampToViewport);
   }, [clampToViewport]);
 
+  const startResize = (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const ow = winRef.current?.offsetWidth || size.w;
+    const oh = winRef.current?.offsetHeight || 400;
+    const onMove = (mv) => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      setSize({
+        w: Math.max(minWidth, Math.min(vw - pos.x - 8, ow + (mv.clientX - sx))),
+        h: Math.max(minHeight, Math.min(vh - pos.y - 8, oh + (mv.clientY - sy))),
+      });
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
   return (
     <div
       ref={winRef}
-      onPointerDown={(e) => e.stopPropagation()}
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        bringToFront();
+      }}
       onClick={(e) => e.stopPropagation()}
       style={{
         left: `${pos.x}px`,
         top: `${pos.y}px`,
-        width: `min(${initialWidth}px, calc(100vw - 24px))`,
+        width: `min(${size.w}px, calc(100vw - 24px))`,
+        height: size.h ? `min(${size.h}px, calc(100vh - 64px))` : undefined,
+        zIndex: z,
       }}
-      className="no-board-zoom fixed z-50 bg-white/95 backdrop-blur-md border-2 border-[#0a0d14] shadow-[6px_6px_0px_#0047ff] blueprint-cut-br flex flex-col overflow-hidden text-xs text-slate-800"
+      className="vtt-window no-board-zoom fixed bg-white/95 backdrop-blur-md border-2 border-[#0a0d14] shadow-[6px_6px_0px_#0047ff] flex flex-col overflow-hidden text-xs text-slate-800"
     >
       <div
         onPointerDown={(e) => {
+          bringToFront();
           if (locked) return;
           e.stopPropagation();
           const startX = e.clientX;
@@ -1537,11 +1582,11 @@ function MapFloatingWindow({
           window.addEventListener('pointermove', onMove);
           window.addEventListener('pointerup', onUp);
         }}
-        className={`px-3 py-2 bg-[#0a0d14] text-white border-b-2 border-[#0047ff] flex items-center justify-between gap-2 select-none ${
+        className={`vtt-window__head px-3 py-2 bg-[#0a0d14] text-white border-b-2 border-[#0047ff] flex items-center justify-between gap-2 select-none shrink-0 ${
           locked ? 'cursor-default' : 'cursor-move'
         }`}
       >
-        <div className="flex items-center gap-1.5 font-black text-white truncate">
+        <div className="flex items-center gap-1.5 font-black text-white truncate min-w-0">
           <span className="px-1 py-0.2 bg-[#0047ff] text-white font-mono text-[9px] font-black shrink-0">
             SYS
           </span>
@@ -1575,7 +1620,24 @@ function MapFloatingWindow({
           </button>
         </div>
       </div>
-      <div className="p-3 max-h-[74vh] overflow-y-auto bg-[#f8fafc]">{children}</div>
+      <div
+        className={`vtt-window__body overflow-y-auto bg-[#f8fafc] ${
+          size.h ? 'flex-1 min-h-0' : 'max-h-[74vh]'
+        } ${bodyClassName || 'p-3'}`}
+      >
+        {children}
+      </div>
+      {resizable && (
+        <div
+          onPointerDown={startResize}
+          title="끌어서 창 크기 조절"
+          className="absolute right-0 bottom-0 w-4 h-4 cursor-nwse-resize z-10"
+          style={{
+            background:
+              'linear-gradient(135deg, transparent 50%, rgba(56,189,248,0.9) 50%, rgba(56,189,248,0.9) 62%, transparent 62%, transparent 74%, rgba(56,189,248,0.9) 74%, rgba(56,189,248,0.9) 86%, transparent 86%)',
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -2033,7 +2095,17 @@ function DiceRoller({
       const polyData = getCachedPolyDiceGeometry(THREE, usePolyKind);
 
       let specs = [];
-      if (usePolyKind !== 'd10') {
+      const singleD10 = sidesNum === 10 && (rollsRef.current || []).length > 0;
+      if (singleD10) {
+        // ★ v9: 1d10 은 십의 자리 없이 d10 하나씩 (10은 0 면)
+        const unitsAll = Array.from({ length: 10 }, (_, i) => `${i}`);
+        specs = (rollsRef.current || []).slice(0, 8).map((val) => ({
+          kind: 'd10',
+          tens: false,
+          desiredLabel: `${(Number(val) || 0) % 10}`,
+          allLabels: unitsAll,
+        }));
+      } else if (usePolyKind !== 'd10') {
         specs = (rollsRef.current || []).slice(0, 8).map((val) => {
           const clamped = Math.max(1, Math.min(sidesNum, Number(val) || 1));
           return {
@@ -2448,7 +2520,7 @@ function DiceRoller({
    GAME THEME CSS + SWISS-TECH BLUEPRINT DESIGN + TURN ORDER HUD (UNCHANGED)
    ============================================================================ */
 const GAME_THEME_CSS = `
-@import url('https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;700&family=Noto+Sans+KR:wght@400;700;900&family=Noto+Serif+KR:wght@400;700&family=Nanum+Pen+Script&display=swap');
 .blueprint-cut-br{clip-path:polygon(0 0,100% 0,100% calc(100% - 14px),calc(100% - 14px) 100%,0 100%)}
 .blueprint-cut-tr{clip-path:polygon(0 0,calc(100% - 14px) 0,100% 14px,100% 100%,0 100%)}
 .blueprint-grid-bg{
@@ -2469,18 +2541,32 @@ const GAME_THEME_CSS = `
 }
 .gamefx{--ac:#38e1ff;--ln:rgba(56,225,255,.32);--bg:rgba(7,14,26,.92);--tx:#e6f4ff;--mu:#8fb3c9;
   font-family:'Rajdhani','Noto Sans KR',sans-serif;color:var(--tx);background:#050811}
-.gamefx main{background:radial-gradient(ellipse at 50% -10%,#0d2b52 0%,#060b16 72%)!important}
+.gamefx main{background:var(--stage-bg, radial-gradient(ellipse at 50% -10%,#0d2b52 0%,#060b16 72%))!important}
 .gamefx :is(.bg-white,.bg-white\\/95,.bg-slate-50,.bg-slate-50\\/60,.bg-slate-50\\/70,.bg-slate-100,.bg-slate-200,.bg-sky-50,.bg-sky-100,.blueprint-grid-bg){background:var(--bg)!important;backdrop-filter:blur(6px)}
 .gamefx :is(.text-slate-900,.text-slate-800,.text-slate-700){color:var(--tx)!important}
 .gamefx :is(.text-slate-600,.text-slate-500,.text-slate-400){color:var(--mu)!important}
 .gamefx :is(.text-sky-700,.text-sky-800,.text-sky-900){color:var(--ac)!important}
 .gamefx :is(.border-slate-100,.border-slate-200,.border-slate-300){border-color:var(--ln)!important}
-.gamefx .bg-sky-600,.gamefx .bg-\\[\\#0047ff\\]{background:linear-gradient(135deg,#0047ff,#0284c7)!important;box-shadow:0 0 12px rgba(0,71,255,.45);color:#fff!important}
+.gamefx .bg-sky-600,.gamefx .bg-\\[\\#0047ff\\]{background:linear-gradient(135deg,var(--btn,#0047ff),color-mix(in srgb,var(--btn,#0047ff) 55%,#0284c7))!important;box-shadow:0 0 12px color-mix(in srgb,var(--btn,#0047ff) 45%,transparent);color:#fff!important}
 .gamefx :is(.hover\\:bg-sky-50:hover,.hover\\:bg-sky-100:hover,.hover\\:bg-slate-200:hover){background:rgba(56,225,255,.16)!important}
 .gamefx :is(input,textarea,select){background:rgba(255,255,255,.07)!important;color:var(--tx)!important;border-color:var(--ln)!important}
 .gamefx option{background:#0a1626}
 .gamefx :is(aside,.no-board-zoom.fixed){box-shadow:0 0 0 1px var(--ln),0 0 26px rgba(0,71,255,.18)!important}
-.gamefx ::-webkit-scrollbar{width:6px}.gamefx ::-webkit-scrollbar-thumb{background:var(--ln);border-radius:3px}
+.gamefx ::-webkit-scrollbar{width:6px}
+/* ★ v9: 창 · 시트도 테마에 맞춤 */
+.gamefx :is(.bg-blue-50,.bg-emerald-50,.bg-rose-50,.bg-slate-200,.bg-white\\/80,.bg-white\\/60,.bg-blue-100,.bg-\\[\\#f4f6fa\\],.bg-\\[\\#f8fafc\\]){background:rgba(255,255,255,.06)!important}
+.gamefx .vtt-window{background:var(--window-bg, var(--bg))!important;border-color:color-mix(in srgb,var(--ac) 70%,#000)!important;box-shadow:0 0 0 1px var(--ln),0 10px 40px rgba(0,0,0,.55),0 0 22px color-mix(in srgb,var(--ac) 22%,transparent)!important}
+.gamefx .vtt-window__head{background:linear-gradient(90deg,rgba(2,6,14,.96),color-mix(in srgb,var(--ac) 14%,rgba(2,6,14,.92)))!important;border-bottom-color:var(--ac)!important}
+.gamefx .vtt-window__body{background:transparent!important}
+.gamefx .coc-sheet-body{background:var(--sheet-bg, transparent)!important}
+.gamefx .sheet-section{background:rgba(3,8,18,.55)!important;border-color:var(--ln)!important;backdrop-filter:blur(4px)}
+.gamefx .sheet-section__head{background:linear-gradient(90deg,color-mix(in srgb,var(--ac) 26%,transparent),transparent 85%)!important;border-bottom:1px solid color-mix(in srgb,var(--ac) 60%,transparent)!important;color:var(--tx)!important}
+.gamefx .sheet-section__head :is(span){color:inherit}
+.gamefx .sheet-num{background:rgba(0,0,0,.35)!important;border-color:color-mix(in srgb,var(--ac) 45%,transparent)!important;color:var(--tx)!important}
+.gamefx .sheet-num:focus{border-color:var(--ac)!important;box-shadow:0 0 0 2px color-mix(in srgb,var(--ac) 25%,transparent)}
+.gamefx .ccf-composer{background:color-mix(in srgb,var(--bg) 92%,#000)!important;border-color:var(--ln)!important}
+.gamefx .ccf-composer .ccf-input{background:transparent!important;border-color:var(--ln)!important}
+.gamefx .chat-msg{background:rgba(255,255,255,.04)!important}.gamefx ::-webkit-scrollbar-thumb{background:var(--ln);border-radius:3px}
 
 /* TURN ORDER HUD (PRESERVED EXACTLY AS REQUESTED) */
 .turn-hud{position:absolute;top:14px;left:0;z-index:30;display:flex;flex-direction:column;gap:4px;width:295px;max-height:calc(100vh - 150px);overflow-y:auto;pointer-events:auto}
@@ -3021,6 +3107,30 @@ function applyStandingDoc(prev, d, removed) {
   return { ...prev, [charId]: cur };
 }
 
+/** ★ v9: 코코포리아 입력창의 주사위 모양 아이콘 */
+function DieShapeIcon({ sides }) {
+  const common = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinejoin: 'round' };
+  const shapes = {
+    4: <path d="M12 3 L21 20 H3 Z M12 3 L12 20" {...common} />,
+    6: <rect x="4.5" y="4.5" width="15" height="15" {...common} />,
+    8: <path d="M12 2.5 L20.5 12 L12 21.5 L3.5 12 Z M3.5 12 H20.5 M12 2.5 L8.5 12 L12 21.5 M12 2.5 L15.5 12 L12 21.5" {...common} />,
+    10: <path d="M12 2.5 L21 10 L12 21.5 L3 10 Z M3 10 L12 13 L21 10 M12 13 V21.5" {...common} />,
+    12: <path d="M12 2.5 L21 9 L17.5 20 H6.5 L3 9 Z M12 6.5 L16.5 10 L14.5 15.5 H9.5 L7.5 10 Z M12 2.5 V6.5 M21 9 L16.5 10 M17.5 20 L14.5 15.5 M6.5 20 L9.5 15.5 M3 9 L7.5 10" {...common} />,
+    20: <path d="M12 2.5 L20.5 7.25 V16.75 L12 21.5 L3.5 16.75 V7.25 Z M12 7 L17 15.5 H7 Z M12 2.5 V7 M20.5 7.25 L17 15.5 M3.5 7.25 L7 15.5 M12 21.5 L17 15.5 M12 21.5 L7 15.5" {...common} />,
+    100: (
+      <g {...common}>
+        <path d="M8 4 L14 9 L8 20 L2 9 Z M2 9 L8 11 L14 9 M8 11 V20" />
+        <path d="M16 4 L22 9 L16 20 L10.5 10" />
+      </g>
+    ),
+  };
+  return (
+    <svg viewBox="0 0 24 24" className="w-[22px] h-[22px]">
+      {shapes[sides] || shapes[6]}
+    </svg>
+  );
+}
+
 /** 숫자 입력: 입력 중 빈 칸/마이너스 허용, 유효한 숫자일 때만 반영 */
 function NumInput({ value, onCommit, disabled, className = '', min, max, title }) {
   const [draft, setDraft] = useState(String(value ?? ''));
@@ -3053,7 +3163,7 @@ function NumInput({ value, onCommit, disabled, className = '', min, max, title }
           onCommit(n);
         }
       }}
-      className={`text-center font-mono font-black bg-slate-50 border border-slate-300 focus:outline-none focus:border-[#0047ff] disabled:opacity-80 ${className}`}
+      className={`sheet-num text-center font-mono font-black bg-slate-50 border border-slate-300 focus:outline-none focus:border-[#0047ff] disabled:opacity-80 ${className}`}
     />
   );
 }
@@ -3110,10 +3220,10 @@ function ResourceGauge({
   const pct = m > 0 ? Math.max(0, Math.min(100, (v / m) * 100)) : 0;
   const clampSet = (n) => onSet(Math.max(0, m > 0 ? Math.min(m, n) : n));
   return (
-    <div className="bg-white border-2 border-slate-300 flex flex-col min-w-0">
+    <div className="sheet-section bg-white border-2 border-slate-300 flex flex-col min-w-0">
       <div
         style={{ borderBottomColor: accent }}
-        className="px-2 py-1 bg-[#0a0d14] text-white border-b-2 flex items-center justify-between gap-1"
+        className="sheet-section__head px-2 py-1 bg-[#0a0d14] text-white border-b-2 flex items-center justify-between gap-1"
       >
         <span className="text-[11px] font-black tracking-tight">{label}</span>
         <span className="text-[9px] font-mono text-slate-400 uppercase">{en}</span>
@@ -3172,8 +3282,8 @@ function ResourceGauge({
 
 function SheetSection({ title, en, right, children, className = '' }) {
   return (
-    <section className={`bg-white border-2 border-slate-300 min-w-0 ${className}`}>
-      <div className="px-2.5 py-1 bg-[#0a0d14] text-white flex items-center justify-between gap-2">
+    <section className={`sheet-section bg-white border-2 border-slate-300 min-w-0 ${className}`}>
+      <div className="sheet-section__head px-2.5 py-1 bg-[#0a0d14] text-white flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="text-[11px] font-black truncate">{title}</span>
           {en && <span className="text-[9px] font-mono text-slate-400 uppercase">{en}</span>}
@@ -3270,6 +3380,7 @@ function CocSheetWindow({
       icon={<FileText className="w-3.5 h-3.5 text-sky-400" />}
       initialPos={{ x: 300, y: 64 }}
       initialWidth={820}
+      bodyClassName="p-3 coc-sheet-body"
       onClose={onClose}
       headerExtra={
         <div className="flex items-center gap-1">
@@ -3625,8 +3736,8 @@ function CocSheetWindow({
                 ['회피', 'Dodge', dodge ? `${dodge.value}%` : `${Math.floor((Number(st.DEX) || 0) / 2)}%`],
                 ['크툴루 신화', 'Mythos', `${mythos}%`],
               ].map(([lb, en, val]) => (
-                <div key={lb} className="bg-white border-2 border-slate-300">
-                  <div className="px-1 py-0.5 bg-[#0a0d14] text-white text-[10px] font-black">
+                <div key={lb} className="sheet-section bg-white border-2 border-slate-300">
+                  <div className="sheet-section__head px-1 py-0.5 bg-[#0a0d14] text-white text-[10px] font-black">
                     {lb} <span className="text-[8px] font-mono text-slate-400">{en}</span>
                   </div>
                   <div className="py-1 font-mono font-black text-sm text-slate-900">{val}</div>
@@ -4743,6 +4854,309 @@ function PanelManagerWindow({
 }
 
 /* ============================================================================
+   ★ v9: UI 디자인 편집 창 (색 · 글꼴 · 영역별 배경 이미지, 내 화면 / 방 전체)
+   ============================================================================ */
+const THEME_DEFAULTS = {
+  ac: '#38e1ff',
+  bg: '#070e1a',
+  bgAlpha: 0.92,
+  tx: '#e6f4ff',
+  mu: '#8fb3c9',
+  ln: '#38e1ff',
+  btn: '#0047ff',
+  font: 'rajdhani',
+  overlay: 0.55,
+};
+const THEME_FONTS = {
+  rajdhani: { label: '기본 (Rajdhani + 고딕)', css: "'Rajdhani','Noto Sans KR',sans-serif" },
+  sans: { label: '고딕 (Noto Sans KR)', css: "'Noto Sans KR',sans-serif" },
+  serif: { label: '명조 (Noto Serif KR)', css: "'Noto Serif KR',serif" },
+  pen: { label: '손글씨 (Nanum Pen Script)', css: "'Nanum Pen Script','Noto Sans KR',cursive" },
+  mono: { label: '고정폭 (D2Coding 느낌)', css: "ui-monospace,'Noto Sans KR',monospace" },
+};
+const THEME_PRESETS = [
+  { name: '네온 시안', vars: { ac: '#38e1ff', bg: '#070e1a', tx: '#e6f4ff', mu: '#8fb3c9', ln: '#38e1ff', btn: '#0047ff' } },
+  { name: '핏빛 저택', vars: { ac: '#ff4d5e', bg: '#140709', tx: '#fbe9ea', mu: '#c79a9e', ln: '#ff4d5e', btn: '#b3122a' } },
+  { name: '고서 · 양피지', vars: { ac: '#d9a441', bg: '#1d150b', tx: '#f5e9d3', mu: '#bfa985', ln: '#d9a441', btn: '#8a5a14' } },
+  { name: '심해 에메랄드', vars: { ac: '#34f5b4', bg: '#04140f', tx: '#e3fff5', mu: '#8cc4b1', ln: '#34f5b4', btn: '#0b7a55' } },
+  { name: '보랏빛 꿈', vars: { ac: '#c08bff', bg: '#100a1c', tx: '#f1e8ff', mu: '#a996c4', ln: '#c08bff', btn: '#6d28d9' } },
+];
+const THEME_IMAGE_AREAS = [
+  ['loginBg', '시작 화면', '1920 × 1080'],
+  ['stageBg', '메인 화면 (맵 바깥 배경)', '1920 × 1080'],
+  ['sheetBg', '탐사자 시트', '820 × 900'],
+  ['windowBg', '창 (핸드아웃 · 목록 등)', '600 × 600'],
+  ['topBarBg', '상단 바', '1920 × 48'],
+  ['handoutDockBg', '왼쪽 단서함', '288 × 900'],
+  ['chatBg', '채팅 로그', '384 × 720'],
+  ['composerBg', '채팅 입력칸', '384 × 210'],
+  ['bottomBarBg', '하단 툴바', '640 × 44'],
+  ['dialogueBoxBg', '대사창', '760 × 225'],
+];
+
+function hexToRgba(hex, a) {
+  const h = String(hex || '').replace('#', '');
+  const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h.padEnd(6, '0');
+  const n = parseInt(full.slice(0, 6), 16) || 0;
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+
+function buildThemeCssVars(t) {
+  const th = { ...THEME_DEFAULTS, ...(t || {}) };
+  return {
+    '--ac': th.ac,
+    '--bg': hexToRgba(th.bg, th.bgAlpha ?? 0.92),
+    '--tx': th.tx,
+    '--mu': th.mu,
+    '--ln': hexToRgba(th.ln, 0.32),
+    '--btn': th.btn,
+    '--ov': String(th.overlay ?? 0.55),
+    '--ov-rgba': hexToRgba(th.bg, th.overlay ?? 0.55),
+    fontFamily: (THEME_FONTS[th.font] || THEME_FONTS.rajdhani).css,
+  };
+}
+
+function DesignEditorWindow({
+  isGm,
+  personalVars,
+  roomVars,
+  personalImages,
+  roomImages,
+  editMode,
+  gameThemeEnabled,
+  onClose,
+  onChangePersonalVars,
+  onResetPersonal,
+  onSaveRoom,
+  onSetImage,
+  onToggleEditMode,
+  onEnableDarkTheme,
+}) {
+  const [scope, setScope] = useState('me');
+  const [tab, setTab] = useState('color');
+  const [roomDraft, setRoomDraft] = useState(() => ({ vars: { ...(roomVars || {}) } }));
+  const [busyKey, setBusyKey] = useState('');
+  const isRoom = scope === 'room' && isGm;
+  const vars = isRoom
+    ? { ...THEME_DEFAULTS, ...roomDraft.vars }
+    : { ...THEME_DEFAULTS, ...(roomVars || {}), ...(personalVars || {}) };
+  const setVar = (k, v) => {
+    if (isRoom) setRoomDraft((d) => ({ ...d, vars: { ...d.vars, [k]: v } }));
+    else onChangePersonalVars({ ...(personalVars || {}), [k]: v });
+  };
+  const applyPreset = (p) => {
+    if (isRoom) setRoomDraft((d) => ({ ...d, vars: { ...d.vars, ...p.vars } }));
+    else onChangePersonalVars({ ...(personalVars || {}), ...p.vars });
+  };
+  const images = isRoom ? roomImages || {} : personalImages || {};
+
+  return (
+    <MapFloatingWindow
+      title="UI 디자인 편집"
+      icon={<Palette className="w-3.5 h-3.5 text-sky-400" />}
+      initialPos={{ x: 360, y: 70 }}
+      initialWidth={460}
+      onClose={onClose}
+    >
+      <div className="space-y-2.5">
+        {!gameThemeEnabled && (
+          <div className="p-2 bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-900 flex items-center justify-between gap-2">
+            <span>색 · 글꼴은 다크 테마에서 적용돼요.</span>
+            <button type="button" onClick={onEnableDarkTheme} className="px-2 py-0.5 bg-amber-400 text-amber-950">
+              다크 테마 켜기
+            </button>
+          </div>
+        )}
+        <div className="flex items-center gap-1 text-[11px] font-extrabold">
+          <span className="text-slate-500 mr-1">적용 범위</span>
+          {[
+            ['me', '내 화면만'],
+            ...(isGm ? [['room', '방 전체 기본값 (GM)']] : []),
+          ].map(([id, lb]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setScope(id)}
+              className={`px-2 py-1 border ${
+                scope === id ? 'bg-[#0047ff] text-white border-[#0047ff]' : 'bg-white text-slate-600 border-slate-300'
+              }`}
+            >
+              {lb}
+            </button>
+          ))}
+        </div>
+        <div className="text-[10px] text-slate-500 leading-snug">
+          {isRoom
+            ? '방에 들어온 모두의 기본 디자인이 돼요. 아래 [방 전체에 저장]을 눌러야 반영돼요. 각자 "내 화면만"으로 바꾼 설정이 더 우선이에요.'
+            : '이 기기(브라우저)에만 저장되고 바로 적용돼요.'}
+        </div>
+
+        <div className="grid grid-cols-2 bg-[#0a0d14] p-1 font-extrabold text-[11px]">
+          {[
+            ['color', '색 · 글꼴'],
+            ['image', '배경 이미지'],
+          ].map(([id, lb]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`py-1 ${tab === id ? 'bg-[#0047ff] text-white' : 'text-slate-300 hover:text-white'}`}
+            >
+              {lb}
+            </button>
+          ))}
+        </div>
+
+        {tab === 'color' && (
+          <div className="space-y-2">
+            <div className="flex flex-wrap gap-1">
+              {THEME_PRESETS.map((p) => (
+                <button
+                  key={p.name}
+                  type="button"
+                  onClick={() => applyPreset(p)}
+                  style={{ background: p.vars.bg, color: p.vars.ac, borderColor: p.vars.ac }}
+                  className="px-2 py-1 border text-[10px] font-black"
+                >
+                  {p.name}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-1.5 text-[11px] font-bold">
+              {[
+                ['ac', '강조색'],
+                ['bg', '패널 색'],
+                ['tx', '글자 색'],
+                ['mu', '보조 글자 색'],
+                ['ln', '테두리 색'],
+                ['btn', '버튼 색'],
+              ].map(([k, lb]) => (
+                <label key={k} className="flex items-center gap-2 bg-white border border-slate-200 px-2 py-1">
+                  <input type="color" value={vars[k]} onChange={(e) => setVar(k, e.target.value)} className="w-7 h-6" />
+                  <span className="text-slate-700">{lb}</span>
+                  <span className="ml-auto font-mono text-[10px] text-slate-400">{vars[k]}</span>
+                </label>
+              ))}
+              <label className="flex items-center gap-2 bg-white border border-slate-200 px-2 py-1 col-span-2">
+                <span className="text-slate-700 w-20">패널 불투명도</span>
+                <input
+                  type="range"
+                  min="0.4"
+                  max="1"
+                  step="0.02"
+                  value={vars.bgAlpha}
+                  onChange={(e) => setVar('bgAlpha', Number(e.target.value))}
+                  className="flex-1"
+                />
+                <span className="font-mono w-10 text-right">{Math.round(vars.bgAlpha * 100)}%</span>
+              </label>
+              <label className="flex items-center gap-2 bg-white border border-slate-200 px-2 py-1 col-span-2">
+                <span className="text-slate-700 w-20">이미지 어둡게</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="0.95"
+                  step="0.05"
+                  value={vars.overlay}
+                  onChange={(e) => setVar('overlay', Number(e.target.value))}
+                  className="flex-1"
+                />
+                <span className="font-mono w-10 text-right">{Math.round(vars.overlay * 100)}%</span>
+              </label>
+              <label className="flex items-center gap-2 bg-white border border-slate-200 px-2 py-1 col-span-2">
+                <span className="text-slate-700 w-20">글꼴</span>
+                <select
+                  value={vars.font}
+                  onChange={(e) => setVar('font', e.target.value)}
+                  className="flex-1 bg-white border border-slate-300 px-1 py-0.5"
+                >
+                  {Object.entries(THEME_FONTS).map(([id, f]) => (
+                    <option key={id} value={id}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </div>
+        )}
+
+        {tab === 'image' && (
+          <div className="space-y-1.5 max-h-[52vh] overflow-y-auto pr-1">
+            {THEME_IMAGE_AREAS.map(([key, lb, size]) => (
+              <div key={key} className="flex items-center gap-2 bg-white border border-slate-200 p-1.5">
+                <div className="w-14 h-9 bg-slate-100 border border-slate-200 overflow-hidden shrink-0">
+                  {images[key] && <img src={images[key]} alt="" className="w-full h-full object-cover" />}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="text-[11px] font-extrabold text-slate-800 truncate">{lb}</div>
+                  <div className="text-[9px] font-mono text-slate-400">권장 {size}</div>
+                </div>
+                <label className="px-2 py-1 bg-[#0047ff] text-white text-[10px] font-extrabold cursor-pointer shrink-0">
+                  {busyKey === key ? '올리는 중' : images[key] ? '교체' : '등록'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!f) return;
+                      setBusyKey(key);
+                      await onSetImage(key, f, isRoom ? 'room' : 'me');
+                      setBusyKey('');
+                    }}
+                  />
+                </label>
+                {images[key] && (
+                  <button
+                    type="button"
+                    onClick={() => onSetImage(key, null, isRoom ? 'room' : 'me')}
+                    className="px-1.5 py-1 text-slate-400 hover:text-rose-600 shrink-0"
+                    title="지우기"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            ))}
+            <button
+              type="button"
+              onClick={onToggleEditMode}
+              className={`w-full py-1.5 text-[11px] font-extrabold border ${
+                editMode ? 'bg-[#0047ff] text-white border-[#0047ff]' : 'bg-white text-slate-700 border-slate-300'
+              }`}
+            >
+              {editMode ? '화면에서 영역 눌러 바꾸기: 켜짐' : '화면에서 영역을 직접 눌러 바꾸기'}
+            </button>
+          </div>
+        )}
+
+        <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200">
+          {isRoom ? (
+            <button
+              type="button"
+              onClick={() => onSaveRoom(roomDraft.vars)}
+              className="flex-1 py-1.5 bg-[#0047ff] text-white font-black text-[11px]"
+            >
+              방 전체에 저장
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onResetPersonal}
+              className="px-3 py-1.5 bg-slate-200 text-slate-700 font-bold text-[11px]"
+            >
+              내 색 · 글꼴 설정 초기화
+            </button>
+          )}
+        </div>
+      </div>
+    </MapFloatingWindow>
+  );
+}
+
+/* ============================================================================
    MAIN APPLICATION COMPONENT
    ============================================================================ */
 export default function App() {
@@ -4830,6 +5244,8 @@ export default function App() {
   // ★ v7: GM 장면 미리보기 (GM 화면에만)
   const [previewSceneId, setPreviewSceneId] = useState(null);
   const [dialogueCollapsed, setDialogueCollapsed] = useState(false);
+  const [exprPickerOpen, setExprPickerOpen] = useState(false);
+  const [composerHelpOpen, setComposerHelpOpen] = useState(false);
   // ★ v8: 대사창 스탠딩 크기 (내 화면 설정, 이 기기에 저장) — 0이면 숨김
   const [standingViewScale, setStandingViewScale] = useState(() => {
     try {
@@ -4855,6 +5271,15 @@ export default function App() {
   // Personal Vault (Isolated per user in IndexedDB)
   const [personalStandings, setPersonalStandings] = useState({});
   const [personalUiTheme, setPersonalUiTheme] = useState({});
+  // ★ v9: 방 전체 기본 디자인 (GM 저장) + 디자인 편집 창
+  const [roomTheme, setRoomTheme] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('arkham_vtt_last_room_theme_v1') || '{}') || {};
+    } catch {
+      return {};
+    }
+  });
+  const [designEditorOpen, setDesignEditorOpen] = useState(false);
   const [assetVaultOpen, setAssetVaultOpen] = useState(false);
   const [uiEditMode, setUiEditMode] = useState(false);
   const [uiSkinModalKey, setUiSkinModalKey] = useState(null);
@@ -4865,6 +5290,17 @@ export default function App() {
   const [rightChatOpen, setRightChatOpen] = useState(true);
   const [topHudOpen, setTopHudOpen] = useState(true);
   const [bottomDockOpen, setBottomDockOpen] = useState(true);
+  // ★ v9: 하단 툴바가 두 줄로 접혀도 대사창이 그 위에 오도록 높이 측정
+  const bottomToolbarRef = useRef(null);
+  const [bottomToolbarH, setBottomToolbarH] = useState(38);
+  useEffect(() => {
+    const el = bottomToolbarRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => setBottomToolbarH(el.offsetHeight || 38));
+    ro.observe(el);
+    setBottomToolbarH(el.offsetHeight || 38);
+    return () => ro.disconnect();
+  }, [bottomDockOpen, currentUser]);
   const [cinemaFocusMode, setCinemaFocusMode] = useState(false);
   const [gameThemeEnabled, setGameThemeEnabled] = useState(true);
 
@@ -5276,6 +5712,7 @@ export default function App() {
           setSharedStandings((prev) => applyStandingDoc(prev, payload, true));
         } else if (type === 'META_PATCH') {
           if (payload.handoutPush) receiveHandoutPushRef.current(payload.handoutPush);
+          if (payload.roomTheme) setRoomTheme(payload.roomTheme);
                     if (payload.loggedInSeats) {
             setLoggedInSeats((prev) => ({ ...prev, ...payload.loggedInSeats }));
           }
@@ -5750,6 +6187,9 @@ const unsubChars = onSnapshot(
               setBottomDockOpen(!focused);
             }
           }
+          if (docId === 'theme' && data.roomTheme) {
+            setRoomTheme(data.roomTheme);
+          }
           if (docId === 'handout_push' && data.handoutPush) {
             receiveHandoutPushRef.current(data.handoutPush);
           }
@@ -6008,7 +6448,10 @@ const unsubChars = onSnapshot(
           characters[activeCharId] ||
           Object.values(characters)[0];
 
-      const evalRes = parseAndRollChatCommand(cleanText, speaker);
+      const evalRes = parseAndRollChatCommand(cleanText, speaker, {
+        forceRoll: options.forceRoll,
+      });
+      const shareOut = !options.localOnly;
       const currentCh = channels.find((c) => c.id === activeChannelId);
       const allowedSeats =
         currentCh && !currentCh.allowedSeats.includes('all')
@@ -6065,7 +6508,8 @@ const unsubChars = onSnapshot(
         senderColor: speaker?.color || '#0047ff',
         authorUserId: currentUser?.id,
         authorUid: auth?.currentUser?.uid || '',
-        text: cleanText,
+        expression: speaker?.expression || 'normal',
+        text: options.localOnly ? `[연출 테스트 · 나만 보기] ${cleanText}` : cleanText,
         time: nowStr,
         isSecret: isSecretRoll,
         allowedSeats: isSecretRoll ? ['gm', userRole] : allowedSeats,
@@ -6073,7 +6517,7 @@ const unsubChars = onSnapshot(
       };
 
  setMessages((prev) => [...prev, msgObj]);
-      syncMessageDoc(msgObj);
+      if (shareOut) syncMessageDoc(msgObj);
 
       if (evalRes.isDice) {
         const bannerObj = {
@@ -6087,7 +6531,7 @@ const unsubChars = onSnapshot(
         lastDiceIdRef.current = bannerObj.id;
         triggerDiceRollOverlay(bannerObj);
         if (!isSecretRoll && !allowedSeats) {
-          syncMetaDoc('dice', { diceRollBanner: bannerObj });
+          if (shareOut) syncMetaDoc('dice', { diceRollBanner: bannerObj });
         }
       } else if (
           !evalRes.isDice &&
@@ -6131,7 +6575,7 @@ const unsubChars = onSnapshot(
           };
           lastCutinBannerIdRef.current = bannerPayload.triggerId;
           setActiveCutinBanner(bannerPayload);
-          syncMetaDoc('cutin', { cutinBanner: bannerPayload });
+          if (shareOut) syncMetaDoc('cutin', { cutinBanner: bannerPayload });
           if (cutinBannerTimerRef.current)
             clearTimeout(cutinBannerTimerRef.current);
           cutinBannerTimerRef.current = setTimeout(
@@ -6442,23 +6886,14 @@ const unsubChars = onSnapshot(
     [syncCharacterDoc]
   );
 
-  const speakerCutinRef = useRef(speakerCutin);
-  speakerCutinRef.current = speakerCutin;
   const setCharExpression = useCallback(
     (charId, exprId) => {
       const ch = charactersRef.current[charId];
       if (!ch || (!isGm && ch.ownerSeat !== userRole)) return;
+      // ★ v9: 이미 보낸 대사·스탠딩은 그대로 두고, 다음에 보낼 대사부터 새 표정 적용
       patchCharacter(charId, { expression: exprId }, true);
-      // 지금 대사창에 떠 있는 캐릭터라면 표정도 바로 바꿔서 모두에게 반영
-      const cur = speakerCutinRef.current;
-      if (cur && cur.charId === charId && cur.expression !== exprId) {
-        const nextCutin = { ...cur, id: `sp-${Date.now()}-ex`, expression: exprId };
-        lastSyncedCutinIdRef.current = nextCutin.id;
-        setSpeakerCutin(nextCutin);
-        syncMetaDoc('cutin', { speakerCutin: nextCutin });
-      }
     },
-    [isGm, userRole, patchCharacter, syncMetaDoc]
+    [isGm, userRole, patchCharacter]
   );
 
   const openSheetFor = useCallback(
@@ -6931,11 +7366,65 @@ const unsubChars = onSnapshot(
   const getCustomBgStyle = (url, fallbackOpacity = 1) =>
     url
       ? {
-          backgroundImage: `linear-gradient(rgba(255,255,255,${fallbackOpacity}), rgba(255,255,255,${fallbackOpacity})), url(${url})`,
+          backgroundImage: gameThemeEnabled
+            ? `linear-gradient(var(--ov-rgba, rgba(7,14,26,0.55)), var(--ov-rgba, rgba(7,14,26,0.55))), url("${url}")`
+            : `linear-gradient(rgba(255,255,255,${fallbackOpacity}), rgba(255,255,255,${fallbackOpacity})), url("${url}")`,
           backgroundSize: 'cover',
           backgroundPosition: 'center',
         }
       : undefined;
+
+  /* ---- ★ v9: 디자인 (방 기본값 + 내 설정) ---- */
+  const effectiveSkin = useMemo(() => {
+    const out = { ...(roomTheme.images || {}) };
+    Object.entries(personalUiTheme || {}).forEach(([k, v]) => {
+      if (k !== 'themeVars' && v) out[k] = v;
+    });
+    return out;
+  }, [roomTheme, personalUiTheme]);
+  const effectiveThemeVars = useMemo(
+    () => ({ ...(roomTheme.vars || {}), ...(personalUiTheme?.themeVars || {}) }),
+    [roomTheme, personalUiTheme]
+  );
+  const themeRootStyle = useMemo(() => {
+    if (!gameThemeEnabled) return undefined;
+    const st = buildThemeCssVars(effectiveThemeVars);
+    const layer = (url) =>
+      url ? `linear-gradient(var(--ov-rgba), var(--ov-rgba)), url("${url}") center / cover no-repeat` : undefined;
+    if (effectiveSkin.stageBg) st['--stage-bg'] = layer(effectiveSkin.stageBg);
+    if (effectiveSkin.sheetBg) st['--sheet-bg'] = layer(effectiveSkin.sheetBg);
+    if (effectiveSkin.windowBg) st['--window-bg'] = layer(effectiveSkin.windowBg);
+    return st;
+  }, [gameThemeEnabled, effectiveThemeVars, effectiveSkin]);
+  const savePersonalTheme = useCallback(async (next) => {
+    setPersonalUiTheme(next);
+    await idbSet('personalUiTheme', next);
+  }, []);
+  const setThemeImage = useCallback(
+    async (key, file, scope) => {
+      if (scope === 'room') {
+        const url = file ? await storeImage(file, 'theme', [1600, 1000, 0.8, true], 2400) : '';
+        const next = { ...roomTheme, images: { ...(roomTheme.images || {}), [key]: url } };
+        if (!url) delete next.images[key];
+        setRoomTheme(next);
+        syncMetaDoc('theme', { roomTheme: next });
+        showToast(file ? '방 전체 디자인 이미지를 바꿨어요.' : '방 전체 디자인 이미지를 지웠어요.');
+        return;
+      }
+      const next = { ...personalUiTheme };
+      if (file) next[key] = await compressImageFileToDataUrl(file, 1920, 1200, 0.84, false);
+      else delete next[key];
+      await savePersonalTheme(next);
+    },
+    [roomTheme, personalUiTheme, storeImage, syncMetaDoc, showToast, savePersonalTheme]
+  );
+  useEffect(() => {
+    try {
+      localStorage.setItem('arkham_vtt_last_room_theme_v1', JSON.stringify(roomTheme || {}));
+    } catch {
+      // 용량 초과 등은 무시 (시작 화면 배경만 못 기억함)
+    }
+  }, [roomTheme]);
 
   // Toggle Synth Ambient BGM
   const toggleSynthBgm = () => {
@@ -7194,6 +7683,16 @@ const unsubChars = onSnapshot(
   if (!currentUser) {
     return (
       <div
+        style={{
+          ...(themeRootStyle || {}),
+          ...(effectiveSkin.loginBg
+            ? {
+                backgroundImage: `linear-gradient(rgba(5,8,17,0.45), rgba(5,8,17,0.45)), url("${effectiveSkin.loginBg}")`,
+                backgroundSize: 'cover',
+                backgroundPosition: 'center',
+              }
+            : {}),
+        }}
         className={`${
           gameThemeEnabled ? 'gamefx ' : ''
         }min-h-screen w-full blueprint-grid-bg flex items-center justify-center p-4 font-sans text-slate-900 relative overflow-hidden`}
@@ -7384,6 +7883,7 @@ const unsubChars = onSnapshot(
      ========================================================================== */
   return (
     <div
+      style={themeRootStyle}
       className={`${
         gameThemeEnabled ? 'gamefx ' : ''
       }h-screen w-screen overflow-hidden flex flex-col blueprint-grid-bg text-slate-900 font-sans select-none`}
@@ -7415,7 +7915,7 @@ const unsubChars = onSnapshot(
 
       {/* Toast Notification Banner */}
       {toastMsg && (
-        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 px-4 py-2 bg-[#0a0d14]/95 text-white text-xs font-extrabold shadow-[4px_4px_0px_#0047ff] border-2 border-[#0047ff] flex items-center gap-2">
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-[9500] px-4 py-2 bg-[#0a0d14]/95 text-white text-xs font-extrabold shadow-[4px_4px_0px_#0047ff] border-2 border-[#0047ff] flex items-center gap-2">
           <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0" />
           <span>{toastMsg}</span>
         </div>
@@ -7446,7 +7946,7 @@ const unsubChars = onSnapshot(
         onClick={() => {
           if (uiEditMode) setUiSkinModalKey('topBarBg');
         }}
-        style={getCustomBgStyle(personalUiTheme.topBarBg, 0.9)}
+        style={getCustomBgStyle(effectiveSkin.topBarBg, 0.9)}
         className={`h-12 px-2 sm:px-3 bg-[#0a0d14] text-white border-b-2 border-[#0047ff] flex items-center justify-between gap-1.5 shrink-0 z-30 ${
           uiEditMode ? 'ring-2 ring-inset ring-sky-400 cursor-pointer' : ''
         }`}
@@ -8022,10 +8522,10 @@ const unsubChars = onSnapshot(
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              setUiEditMode((v) => !v);
+              setDesignEditorOpen((v) => !v);
             }}
             className={`hidden md:flex px-2.5 py-1 text-[11px] font-extrabold border items-center gap-1 ${
-              uiEditMode
+              uiEditMode || designEditorOpen
                 ? 'bg-[#0047ff] text-white border-sky-400'
                 : 'bg-white/5 hover:bg-white/15 text-slate-200 border-white/20'
             }`}
@@ -8185,7 +8685,7 @@ const unsubChars = onSnapshot(
             }}
             style={{
               width: `${leftDockWidth}px`,
-              ...getCustomBgStyle(personalUiTheme.handoutDockBg, 0.92),
+              ...getCustomBgStyle(effectiveSkin.handoutDockBg, 0.92),
             }}
             className={`max-w-[82vw] h-full blueprint-grid-bg border-r-2 border-[#0a0d14] flex flex-col shrink-0 z-20 max-lg:absolute max-lg:left-0 max-lg:top-0 max-lg:z-[70] max-lg:shadow-[8px_0_24px_rgba(0,0,0,0.35)] ${
               uiEditMode ? 'ring-2 ring-inset ring-[#0047ff] cursor-pointer' : ''
@@ -8957,9 +9457,8 @@ const unsubChars = onSnapshot(
               ================================================================== */}
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className={`no-board-zoom pointer-events-none absolute inset-x-2 sm:inset-x-4 ${
-              bottomDockOpen ? 'bottom-14' : 'bottom-3'
-            } z-[35] flex flex-col items-center transition-all`}
+            style={{ bottom: `${bottomDockOpen ? bottomToolbarH + 18 : 12}px` }}
+            className="no-board-zoom pointer-events-none absolute inset-x-2 sm:inset-x-4 z-[35] flex flex-col items-center transition-all"
           >
             <div className="w-full max-w-3xl relative">
               {speakerCutin.showStanding &&
@@ -9008,7 +9507,7 @@ const unsubChars = onSnapshot(
                 onClick={() => {
                   if (uiEditMode) setUiSkinModalKey('dialogueBoxBg');
                 }}
-                style={getCustomBgStyle(personalUiTheme.dialogueBoxBg, 0.94)}
+                style={getCustomBgStyle(effectiveSkin.dialogueBoxBg, 0.94)}
                 className={`relative z-20 pointer-events-auto w-full ${dialogueCollapsed ? 'dlg-collapsed' : 'h-[clamp(140px,26vh,225px)]'} bg-white/95 backdrop-blur-md border-2 border-[#0a0d14] shadow-[8px_8px_0px_#0047ff] blueprint-cut-br flex flex-col justify-between overflow-hidden ${
                   uiEditMode
                     ? 'ring-2 ring-[#0047ff] cursor-pointer hover:ring-sky-400'
@@ -9261,8 +9760,9 @@ const unsubChars = onSnapshot(
               onClick={() => {
                 if (uiEditMode) setUiSkinModalKey('bottomBarBg');
               }}
-              style={getCustomBgStyle(personalUiTheme.bottomBarBg, 0.94)}
-              className={`no-board-zoom absolute bottom-2.5 left-1/2 -translate-x-1/2 z-30 bg-[#0a0d14]/95 text-white backdrop-blur-md border border-[#0047ff] px-2.5 py-1.5 shadow-[4px_4px_0px_#0047ff] flex items-center gap-1.5 text-[11px] font-extrabold max-w-[96vw] overflow-x-auto ${
+              style={getCustomBgStyle(effectiveSkin.bottomBarBg, 0.94)}
+              ref={bottomToolbarRef}
+              className={`bottom-toolbar no-board-zoom absolute bottom-2.5 left-1/2 -translate-x-1/2 z-30 bg-[#0a0d14]/95 text-white backdrop-blur-md border border-[#0047ff] px-2 py-1.5 shadow-[4px_4px_0px_#0047ff] flex flex-wrap items-center justify-center gap-1 text-[11px] font-extrabold w-max max-w-[calc(100%-1rem)] ${
                 uiEditMode ? 'ring-2 ring-[#0047ff] cursor-pointer' : ''
               }`}
             >
@@ -9993,6 +10493,32 @@ const unsubChars = onSnapshot(
               onClose={() => setCutinWindowOpen(false)}
             >
               <div className="space-y-2.5">
+                {/* ★ v9: 대성공 · 대실패 연출 테스트 (내 화면에만) */}
+                <div className="p-2 bg-white border border-slate-200 space-y-1.5">
+                  <div className="text-[10px] font-black text-slate-500">
+                    연출 테스트 · {activeChar?.name || '캐릭터'}(으)로 굴림 · 내 화면에만 보여요
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        executeChatOrCommand('CC<=50 대성공 테스트', { forceRoll: 1, localOnly: true })
+                      }
+                      className="py-1.5 bg-[#0047ff] hover:bg-blue-500 text-white font-black text-[11px]"
+                    >
+                      ★ 대성공 테스트
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        executeChatOrCommand('CC<=50 대실패 테스트', { forceRoll: 100, localOnly: true })
+                      }
+                      className="py-1.5 bg-rose-600 hover:bg-rose-500 text-white font-black text-[11px]"
+                    >
+                      ✕ 대실패 테스트
+                    </button>
+                  </div>
+                </div>
                 <div className="space-y-1.5 max-h-48 overflow-y-auto">
                   {cutinPresets.map((ci) => (
                     <div
@@ -10768,6 +11294,37 @@ const unsubChars = onSnapshot(
             />
           )}
 
+          {/* ★ v9: UI 디자인 편집 창 */}
+          {designEditorOpen && (
+            <DesignEditorWindow
+              isGm={isGm}
+              personalVars={personalUiTheme?.themeVars || {}}
+              roomVars={roomTheme.vars || {}}
+              personalImages={Object.fromEntries(
+                Object.entries(personalUiTheme || {}).filter(([k]) => k !== 'themeVars')
+              )}
+              roomImages={roomTheme.images || {}}
+              editMode={uiEditMode}
+              gameThemeEnabled={gameThemeEnabled}
+              onClose={() => setDesignEditorOpen(false)}
+              onChangePersonalVars={(v) => savePersonalTheme({ ...personalUiTheme, themeVars: v })}
+              onResetPersonal={() => {
+                const next = { ...personalUiTheme };
+                delete next.themeVars;
+                savePersonalTheme(next);
+              }}
+              onSaveRoom={(vars) => {
+                const next = { ...roomTheme, vars };
+                setRoomTheme(next);
+                syncMetaDoc('theme', { roomTheme: next });
+                showToast('방 전체 기본 디자인을 저장했어요.');
+              }}
+              onSetImage={setThemeImage}
+              onToggleEditMode={() => setUiEditMode((v) => !v)}
+              onEnableDarkTheme={() => setGameThemeEnabled(true)}
+            />
+          )}
+
           {/* ★ v5: GM 맵 패널 관리 창 */}
           {panelManagerOpen && isGm && (
             <PanelManagerWindow
@@ -10995,7 +11552,7 @@ const unsubChars = onSnapshot(
             onClick={() => {
               if (uiEditMode) setUiSkinModalKey('chatBg');
             }}
-            style={getCustomBgStyle(personalUiTheme.chatBg, 0.94)}
+            style={getCustomBgStyle(effectiveSkin.chatBg, 0.94)}
             className={`w-[88vw] sm:w-96 h-full bg-white border-l-2 border-[#0a0d14] flex flex-col shrink-0 z-[80] max-lg:absolute max-lg:right-0 max-lg:top-0 max-lg:shadow-[-8px_0_24px_rgba(0,0,0,0.35)] ${
               uiEditMode ? 'ring-2 ring-inset ring-[#0047ff] cursor-pointer' : ''
             }`}
@@ -11176,9 +11733,34 @@ const unsubChars = onSnapshot(
                 return (
                   <div
                     key={m.id}
-                    className="bg-white border border-slate-300 border-l-4 p-2.5 shadow-2xs space-y-1 group"
+                    className="chat-msg bg-white border border-slate-300 border-l-4 p-2 shadow-2xs flex gap-2.5 group"
                     style={{ borderLeftColor: m.senderColor || '#0047ff' }}
                   >
+                    {/* ★ v9: 보낸 순간의 표정 이미지를 정사각형 아이콘으로 */}
+                    {(() => {
+                      const icon =
+                        m.senderId && m.senderId !== 'system'
+                          ? getStandingUrl(m.senderId, m.expression || 'normal') || getTokenUrl(m.senderId)
+                          : '';
+                      return (
+                        <div
+                          style={{ borderColor: m.senderColor || '#0047ff' }}
+                          className="w-11 h-11 shrink-0 border bg-slate-800 overflow-hidden flex items-center justify-center"
+                        >
+                          {icon ? (
+                            <img src={icon} alt="" loading="lazy" className="w-full h-full object-cover object-top" />
+                          ) : (
+                            <span
+                              style={{ color: m.senderColor || '#38bdf8' }}
+                              className="text-base font-black"
+                            >
+                              {String(m.senderName || '?').slice(0, 1)}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
+                    <div className="flex-1 min-w-0 space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span
@@ -11330,6 +11912,7 @@ const unsubChars = onSnapshot(
                           )}
                       </div>
                     ))}
+                    </div>
                   </div>
                 );
               })}
@@ -11344,8 +11927,8 @@ const unsubChars = onSnapshot(
                   setUiSkinModalKey('composerBg');
                 }
               }}
-              style={getCustomBgStyle(personalUiTheme.composerBg, 0.94)}
-              className="p-3 bg-white border-t-2 border-[#0a0d14] space-y-2 relative"
+              style={getCustomBgStyle(effectiveSkin.composerBg, 0.94)}
+              className="p-2 bg-[#0a0d14] border-t-2 border-[#0a0d14] space-y-2 relative"
             >
               {typingAlert && (
                 <div className="text-[10px] font-bold text-[#0047ff] animate-pulse">
@@ -11428,117 +12011,200 @@ const unsubChars = onSnapshot(
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-1.5">
-                <select
-                  value={activeChar?.id || ''}
-                  onChange={(e) => setActiveCharId(e.target.value)}
-                  className="bg-slate-50 border border-slate-300 px-2 py-1 text-xs font-extrabold text-slate-900 max-w-[145px]"
-                >
-                  {ownedCharacters.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-
-                {activeChar && (
+              {/* ★ v9: 코코포리아식 입력창 — 아바타 · 이름 · 아이콘 / 주사위 줄 · 전송 / 입력칸 / 안내 줄 */}
+              <div className="ccf-composer bg-[#0f1625] border border-white/10 text-slate-100">
+                <div className="flex items-center gap-2 px-2.5 pt-2.5 pb-1.5 relative">
                   <button
                     type="button"
-                    onClick={() => openSheetFor(activeChar.id)}
-                    title="내 시트 열기"
-                    className="px-2 py-1 border text-[10px] font-extrabold bg-slate-100 text-slate-700 border-slate-300 hover:border-[#0047ff] flex items-center gap-1"
+                    disabled={!activeChar || !canEditActiveChar}
+                    onClick={() => setExprPickerOpen((v) => !v)}
+                    title="표정 바꾸기"
+                    style={{ borderColor: activeChar?.color || '#38bdf8' }}
+                    className="w-9 h-9 shrink-0 rounded-full border-2 bg-slate-800 overflow-hidden flex items-center justify-center hover:brightness-110"
                   >
-                    <FileText className="w-3 h-3" />
-                    시트
+                    {activeChar && getStandingUrl(activeChar.id, activeChar.expression || 'normal') ? (
+                      <img
+                        src={getStandingUrl(activeChar.id, activeChar.expression || 'normal')}
+                        alt=""
+                        className="w-full h-full object-cover object-top"
+                      />
+                    ) : (
+                      <span className="text-sm font-black" style={{ color: activeChar?.color || '#38bdf8' }}>
+                        {String(activeChar?.name || '?').slice(0, 1)}
+                      </span>
+                    )}
                   </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setSecretDiceMode((v) => !v)}
-                  className={`px-2 py-1 border text-[10px] font-extrabold ${
-                    secretDiceMode
-                      ? 'bg-[#0a0d14] text-amber-300 border-[#0a0d14]'
-                      : 'bg-slate-100 text-slate-600 border-slate-300'
-                  }`}
-                >
-                  시크릿
-                </button>
-              </div>
-
-              {activeChar && canEditActiveChar && (
-                <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
-                  {(activeChar.expressions?.length
-                    ? activeChar.expressions
-                    : [{ id: 'normal', label: '기본' }]
-                  ).map((ex) => {
-                    const url = getStandingUrl(activeChar.id, ex.id, true);
-                    const isCur = (activeChar.expression || 'normal') === ex.id;
-                    return (
-                      <button
-                        key={ex.id}
-                        type="button"
-                        title={`표정: ${ex.label}`}
-                        onClick={() => setCharExpression(activeChar.id, ex.id)}
-                        className={`shrink-0 flex flex-col items-center w-11 border-2 transition ${
-                          isCur
-                            ? 'border-[#0047ff] bg-blue-50'
-                            : 'border-transparent hover:border-slate-300'
-                        }`}
-                      >
-                        <span className="w-9 h-9 bg-slate-100 overflow-hidden flex items-center justify-center">
-                          {url ? (
-                            <img src={url} alt="" className="w-full h-full object-cover object-top" />
-                          ) : (
-                            <span
-                              style={{ color: activeChar.color || '#0047ff' }}
-                              className="text-[10px] font-black"
-                            >
-                              {ex.label.slice(0, 2)}
-                            </span>
-                          )}
-                        </span>
-                        <span className="w-full text-[9px] font-bold text-slate-600 truncate text-center">
-                          {ex.label}
-                        </span>
-                      </button>
-                    );
-                  })}
+                  <select
+                    value={activeChar?.id || ''}
+                    onChange={(e) => {
+                      setActiveCharId(e.target.value);
+                      setExprPickerOpen(false);
+                    }}
+                    className="flex-1 min-w-0 h-9 bg-[#1a2234] border border-white/10 px-2.5 text-[14px] font-black text-white focus:outline-none focus:border-sky-400"
+                  >
+                    {ownedCharacters.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
                   <button
                     type="button"
-                    onClick={() => openSheetFor(activeChar.id, 'standing')}
-                    title="표정 추가 · 이미지 등록"
-                    className="shrink-0 w-9 h-9 border-2 border-dashed border-slate-300 text-slate-400 hover:text-[#0047ff] hover:border-[#0047ff] flex items-center justify-center"
+                    onClick={() => setPaletteOpen((v) => !v)}
+                    title="채팅 팔레트"
+                    className={`p-1.5 shrink-0 ${paletteOpen ? 'text-sky-300 bg-white/10' : 'text-slate-400 hover:text-white'}`}
                   >
-                    <Plus className="w-4 h-4" />
+                    <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.8">
+                      <rect x="3.5" y="3.5" width="17" height="17" rx="1.5" />
+                      <path d="M7 8h2M11 8h6M7 12h2M11 12h6M7 16h2M11 16h6" />
+                    </svg>
+                  </button>
+                  {activeChar && canEditActiveChar && (
+                    <label
+                      title="캐릭터 색 (채팅 이름 색)"
+                      className="p-1.5 shrink-0 cursor-pointer"
+                      style={{ color: activeChar.color || '#f97316' }}
+                    >
+                      <Palette className="w-5 h-5" />
+                      <input
+                        type="color"
+                        value={activeChar.color || '#0047ff'}
+                        onChange={(e) => patchCharacter(activeChar.id, { color: e.target.value })}
+                        className="sr-only"
+                      />
+                    </label>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSecretDiceMode((v) => !v)}
+                    title={secretDiceMode ? '시크릿 판정 켜짐 (GM과 나만 봄)' : '시크릿 판정 끄기 상태'}
+                    className={`p-1.5 shrink-0 ${secretDiceMode ? 'text-amber-300 bg-amber-400/15' : 'text-slate-400 hover:text-white'}`}
+                  >
+                    {secretDiceMode ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setComposerHelpOpen((v) => !v)}
+                    title="명령어 도움말"
+                    className={`w-6 h-6 shrink-0 rounded-full text-[13px] font-black flex items-center justify-center ${
+                      composerHelpOpen ? 'bg-sky-400 text-slate-900' : 'bg-white text-slate-900 hover:bg-sky-200'
+                    }`}
+                  >
+                    ?
+                  </button>
+
+                  {exprPickerOpen && activeChar && canEditActiveChar && (
+                    <div className="absolute left-2 bottom-full mb-1 z-30 w-[min(320px,calc(100%-1rem))] bg-[#0a0d14] border border-sky-400/60 shadow-2xl p-2 space-y-1.5">
+                      <div className="flex items-center justify-between text-[10px] font-black text-sky-300">
+                        <span>표정 · {activeChar.name}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExprPickerOpen(false);
+                            openSheetFor(activeChar.id, 'standing');
+                          }}
+                          className="underline text-slate-300"
+                        >
+                          표정 관리
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-5 gap-1 max-h-52 overflow-y-auto">
+                        {(activeChar.expressions?.length
+                          ? activeChar.expressions
+                          : [{ id: 'normal', label: '기본' }]
+                        ).map((ex) => {
+                          const url = getStandingUrl(activeChar.id, ex.id, true);
+                          const isCur = (activeChar.expression || 'normal') === ex.id;
+                          return (
+                            <button
+                              key={ex.id}
+                              type="button"
+                              title={`표정: ${ex.label}`}
+                              onClick={() => {
+                                setCharExpression(activeChar.id, ex.id);
+                                setExprPickerOpen(false);
+                              }}
+                              className={`flex flex-col items-center border-2 ${
+                                isCur ? 'border-sky-400' : 'border-transparent hover:border-white/30'
+                              }`}
+                            >
+                              <span className="w-full aspect-square bg-slate-800 overflow-hidden flex items-center justify-center">
+                                {url ? (
+                                  <img src={url} alt="" className="w-full h-full object-cover object-top" />
+                                ) : (
+                                  <span className="text-[10px] font-black" style={{ color: activeChar.color || '#38bdf8' }}>
+                                    {ex.label.slice(0, 2)}
+                                  </span>
+                                )}
+                              </span>
+                              <span className="w-full text-[9px] font-bold text-slate-300 truncate text-center">
+                                {ex.label}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-0.5 px-2 pb-1.5">
+                  {[4, 6, 8, 10, 12, 20, 100].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      title={`1d${n} (한 번: 입력칸에 넣기 · 두 번: 바로 굴리기)`}
+                      onClick={(e) => {
+                        if (e.detail > 1) return;
+                        setChatInput((prev) => {
+                          const t = prev.trim();
+                          if (!t) return `1d${n}`;
+                          if (/^(\/r\s+)?[0-9dD+\-]+$/.test(t)) return `${t}+1d${n}`;
+                          return `${prev}${/\s$/.test(prev) ? '' : ' '}1d${n}`;
+                        });
+                      }}
+                      onDoubleClick={() => {
+                        executeChatOrCommand(`1d${n}`);
+                        setChatInput('');
+                      }}
+                      className="w-8 h-8 flex items-center justify-center text-slate-300 hover:text-white hover:bg-white/10 transition"
+                    >
+                      <DieShapeIcon sides={n} />
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!chatInput.trim()) return;
+                      executeChatOrCommand(chatInput);
+                      setChatInput('');
+                    }}
+                    disabled={!chatInput.trim()}
+                    className="ml-auto px-2 py-1 text-[13px] font-black text-white disabled:text-slate-500 hover:text-sky-300"
+                  >
+                    전송
                   </button>
                 </div>
-              )}
 
-              <div className="flex items-center gap-1 overflow-x-auto pb-0.5 text-[10px] font-extrabold">
-                {['/r 1d100', '@관찰력', '@이성', '@운'].map((macro) => (
-                  <button
-                    key={macro}
-                    type="button"
-                    onClick={() => executeChatOrCommand(macro)}
-                    className="px-2 py-0.5 bg-blue-50 hover:bg-blue-100 text-[#0047ff] border border-[#0047ff]/30 shrink-0"
-                  >
-                    {macro}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => setPaletteOpen((v) => !v)}
-                  className="ml-auto px-2 py-0.5 bg-[#0a0d14] hover:bg-slate-800 text-white shrink-0"
-                >
-                  팔레트
-                </button>
-              </div>
+                {composerHelpOpen && (
+                  <div className="mx-2 mb-1.5 p-2 bg-black/40 border border-white/10 text-[10px] leading-relaxed text-slate-300 grid grid-cols-2 gap-x-3 font-mono">
+                    <span>@관찰력 · 기능 판정</span>
+                    <span>CC&lt;=60 · 기준치 판정</span>
+                    <span>CCB&lt;=60 · 보너스</span>
+                    <span>CCP&lt;=60 · 페널티</span>
+                    <span>/san 1/1d6 · 이성 판정</span>
+                    <span>/r 1d3+1d4 · 피해</span>
+                    <span>:HP-1d3 · HP 감소</span>
+                    <span>:SAN-1 · 이성 감소</span>
+                    <span>/luck 5 · 행운 소비</span>
+                    <span>/성장 · 성장 판정</span>
+                    <span>/opposed 60 vs 50 · 대항</span>
+                    <span>/combine 60 50 · 합동</span>
+                  </div>
+                )}
 
-              {/* Message Textarea with Korean IME Composition Guard + Send Button */}
-              <div className="flex items-stretch gap-1.5">
                 <textarea
-                  rows={5}
+                  rows={4}
                   value={chatInput}
                   onChange={(e) => {
                     setChatInput(e.target.value);
@@ -11563,21 +12229,16 @@ const unsubChars = onSnapshot(
                       setChatInput('');
                     }
                   }}
-                  placeholder="대사 또는 판정식 입력 (/r 1d100, @관찰력, /san 1/1d6) · Shift+Enter 줄바꿈"
-                  className="flex-1 min-h-[124px] max-h-[240px] bg-[#f4f6fa] border-2 border-slate-300 px-3 py-2 text-[13px] leading-relaxed text-slate-900 resize-y focus:outline-none focus:border-[#0047ff]"
+                  placeholder="메시지를 입력"
+                  className="ccf-input block w-full min-h-[96px] max-h-[240px] bg-[#0f1625] border-0 border-t border-white/10 px-3 py-2.5 text-[13px] leading-relaxed text-slate-100 placeholder:text-slate-500 placeholder:font-bold resize-y focus:outline-none"
                 />
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!chatInput.trim()) return;
-                    executeChatOrCommand(chatInput);
-                    setChatInput('');
-                  }}
-                  className="px-3.5 py-2.5 bg-[#0047ff] hover:bg-[#0036cc] text-white font-black text-xs border-2 border-[#0a0d14] flex flex-col items-center justify-center gap-1 shadow-[3px_3px_0px_#0a0d14] shrink-0"
-                >
-                  <Send className="w-4 h-4" />
-                  <span>전송</span>
-                </button>
+                <div className="px-3 py-1.5 border-t border-white/10 flex items-center justify-between gap-2 text-[10px] text-slate-500">
+                  <span>
+                    Dicebot engine : <span className="underline">CoC 7th 판정</span>
+                    {secretDiceMode && <span className="ml-1.5 text-amber-300 font-bold">· 시크릿</span>}
+                  </span>
+                  <span className="truncate">Enter 전송 · Shift+Enter 줄바꿈</span>
+                </div>
               </div>
             </div>
           </aside>
@@ -11597,76 +12258,66 @@ const unsubChars = onSnapshot(
           MODALS: HANDOUT DETAIL (WITH HIGHLIGHTER) / EDITOR, SKIN VAULT, RESET
           ====================================================================== */}
 
-      {/* Handout Detail Modal with Clue Highlighter */}
-      {activeHandout && (
-        <div
-          onClick={() => setActiveHandoutId(null)}
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl bg-white border-2 border-[#0a0d14] shadow-[8px_8px_0px_#0047ff] blueprint-cut-br overflow-hidden text-xs"
-          >
-            {(() => {
-              const idx = myHandouts.findIndex((h) => h.id === activeHandout.id);
-              const go = (d) => {
-                const nx = myHandouts[(idx + d + myHandouts.length) % myHandouts.length];
-                if (nx) {
-                  setHandoutSelectionText('');
-                  setActiveHandoutId(nx.id);
-                }
-              };
-              const isPublicHo = (activeHandout.visibility || []).includes('all');
-              return (
-                <div className="px-4 py-3 bg-[#0a0d14] text-white border-b-2 border-[#0047ff] flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-[10px] font-mono font-black text-sky-300">
-                      <span>HANDOUT {String(idx + 1).padStart(2, '0')} / {String(myHandouts.length).padStart(2, '0')}</span>
-                      <span
-                        className={`px-1 ${isPublicHo ? 'bg-[#0047ff] text-white' : 'bg-indigo-600 text-white'}`}
-                      >
-                        {isPublicHo ? '전체 공개' : `비밀 ${(activeHandout.visibility || []).map((v) => v.toUpperCase()).join('/')}`}
-                      </span>
-                    </div>
-                    <div className="font-black text-base truncate">{activeHandout.title}</div>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    {myHandouts.length > 1 && (
-                      <>
-                        <button
-                          type="button"
-                          title="이전 핸드아웃"
-                          onClick={() => go(-1)}
-                          className="p-1.5 hover:bg-white/15 border border-white/20"
-                        >
-                          <ChevronLeft className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          title="다음 핸드아웃"
-                          onClick={() => go(1)}
-                          className="p-1.5 hover:bg-white/15 border border-white/20"
-                        >
-                          <ChevronRight className="w-4 h-4" />
-                        </button>
-                      </>
-                    )}
+      {/* Handout Detail Window (★ v9: 사이트 안 창, 이동 · 크기 조절) */}
+      {activeHandout && (() => {
+        const idx = myHandouts.findIndex((h) => h.id === activeHandout.id);
+        const go = (d) => {
+          const nx = myHandouts[(idx + d + myHandouts.length) % myHandouts.length];
+          if (nx) {
+            setHandoutSelectionText('');
+            setActiveHandoutId(nx.id);
+          }
+        };
+        const isPublicHo = (activeHandout.visibility || []).includes('all');
+        return (
+          <MapFloatingWindow
+            key="handout-window"
+            title={activeHandout.title}
+            icon={<BookOpen className="w-3.5 h-3.5 text-sky-400" />}
+            initialPos={{ x: 300, y: 70 }}
+            initialWidth={620}
+            minWidth={320}
+            bodyClassName="p-0"
+            onClose={() => setActiveHandoutId(null)}
+            headerExtra={
+              <div className="flex items-center gap-1">
+                <span className="hidden sm:inline text-[9px] font-mono font-black text-sky-300">
+                  {String(idx + 1).padStart(2, '0')}/{String(myHandouts.length).padStart(2, '0')}
+                </span>
+                <span
+                  className={`hidden sm:inline px-1 text-[9px] font-black ${isPublicHo ? 'bg-[#0047ff] text-white' : 'bg-indigo-600 text-white'}`}
+                >
+                  {isPublicHo ? '전체 공개' : `비밀 ${(activeHandout.visibility || []).map((v) => v.toUpperCase()).join('/')}`}
+                </span>
+                {myHandouts.length > 1 && (
+                  <>
                     <button
                       type="button"
-                      onClick={() => setActiveHandoutId(null)}
-                      className="p-1.5 hover:bg-white/15"
+                      title="이전 핸드아웃"
+                      onClick={() => go(-1)}
+                      className="p-1 hover:bg-white/15 border border-white/20 text-white"
                     >
-                      <X className="w-4 h-4" />
+                      <ChevronLeft className="w-3.5 h-3.5" />
                     </button>
-                  </div>
-                </div>
-              );
-            })()}
+                    <button
+                      type="button"
+                      title="다음 핸드아웃"
+                      onClick={() => go(1)}
+                      className="p-1 hover:bg-white/15 border border-white/20 text-white"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
+              </div>
+            }
+          >
+            <div className="flex flex-col h-full min-h-0">
             <div
               onClick={(e) => {
                 if (e.target?.tagName === 'IMG' && e.target.src) setZoomImageUrl(e.target.src);
               }}
-              className="p-4 space-y-3 max-h-[72vh] overflow-y-auto select-text"
+              className="handout-body flex-1 min-h-0 p-4 space-y-3 overflow-y-auto select-text"
             >
               {activeHandout.imageUrl && !activeHandout.contentHtml && (
                 <img
@@ -11854,15 +12505,16 @@ const unsubChars = onSnapshot(
                 </div>
               )}
             </div>
-          </div>
-        </div>
-      )}
+            </div>
+          </MapFloatingWindow>
+        );
+      })()}
 
       {/* ★ v5: 이미지 크게 보기 */}
       {zoomImageUrl && (
         <div
           onClick={() => setZoomImageUrl('')}
-          className="fixed inset-0 z-[60] bg-black/85 flex items-center justify-center p-4 cursor-zoom-out"
+          className="fixed inset-0 z-[9999] bg-black/85 flex items-center justify-center p-4 cursor-zoom-out"
         >
           <img src={zoomImageUrl} alt="" className="max-w-full max-h-full object-contain shadow-2xl" />
         </div>
@@ -11872,7 +12524,7 @@ const unsubChars = onSnapshot(
       {handoutEditorOpen && isGm && (
         <div
           onClick={() => setHandoutEditorOpen(false)}
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-[9000] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -12208,7 +12860,7 @@ const unsubChars = onSnapshot(
             setAssetVaultOpen(false);
             setUiSkinModalKey(null);
           }}
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-[9000] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -12299,7 +12951,7 @@ const unsubChars = onSnapshot(
       {resetConfirmOpen && (
         <div
           onClick={() => setResetConfirmOpen(false)}
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-[9000] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
