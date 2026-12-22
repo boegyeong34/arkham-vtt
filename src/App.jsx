@@ -48,6 +48,12 @@ import {
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
 import {
+  getStorage,
+  ref as storageRef,
+  uploadBytes,
+  getDownloadURL,
+} from 'firebase/storage';
+import {
   getFirestore,
   collection,
   doc,
@@ -66,6 +72,7 @@ import {
 let firebaseApp = null;
 let auth = null;
 let db = null;
+let storage = null; // ★ v7: Firebase Storage (이미지 원본 저장)
 let hasFirebaseConfig = false;
 
 // Firebase 콘솔 
@@ -97,6 +104,13 @@ try {
       getApps().length > 0 ? getApp() : initializeApp(parsedCfg);
     auth = getAuth(firebaseApp);
     db = getFirestore(firebaseApp);
+    if (parsedCfg.storageBucket) {
+      try {
+        storage = getStorage(firebaseApp);
+      } catch {
+        storage = null;
+      }
+    }
     hasFirebaseConfig = true;
   }
 } catch {
@@ -264,6 +278,85 @@ function compressImageFileToDataUrl(
     reader.onerror = () => resolve('');
     reader.readAsDataURL(file);
   });
+}
+
+/* ============================================================================
+   ★ v7: FIREBASE STORAGE 이미지 업로드 (실패하면 예전처럼 문서 안에 저장)
+   ============================================================================ */
+let storageUnavailableReason = '';
+
+function resizeImageFileToBlob(file, maxW, maxH, quality = 0.9) {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new window.Image();
+      img.onload = () => {
+        let w = img.width;
+        let h = img.height;
+        if (w > maxW || h > maxH) {
+          const r = Math.min(maxW / w, maxH / h);
+          w = Math.round(w * r);
+          h = Math.round(h * r);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext && canvas.getContext('2d');
+        if (!ctx || !canvas.toBlob) return resolve(file);
+        ctx.drawImage(img, 0, 0, w, h);
+        const keepAlpha = /png|webp|gif/i.test(file.type || '');
+        canvas.toBlob(
+          (blob) => resolve(blob || file),
+          keepAlpha ? 'image/webp' : 'image/jpeg',
+          quality
+        );
+      };
+      img.onerror = () => resolve(file);
+      img.src = String(reader.result || '');
+    };
+    reader.onerror = () => resolve(file);
+    reader.readAsDataURL(file);
+  });
+}
+
+function withTimeout(promise, ms) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), ms)),
+  ]);
+}
+
+/**
+ * 이미지 파일을 Storage에 올리고 주소(https)를 돌려줌.
+ * Storage가 꺼져 있거나 권한이 없으면 inlineOpts 크기로 압축한 data URL을 돌려줌.
+ */
+async function storeImageFile(file, { roomId, kind, inlineOpts = [1024, 1024, 0.8, false], maxEdge = 2400 }) {
+  if (!file) return { url: '', where: 'none' };
+  if (storage && auth?.currentUser && !storageUnavailableReason) {
+    try {
+      const small = file.size <= 3 * 1024 * 1024 && /image\/(png|jpe?g|webp|gif)/i.test(file.type || '');
+      const blob = small ? file : await resizeImageFileToBlob(file, maxEdge, maxEdge, 0.9);
+      const ext = (blob.type || file.type || 'image/png').split('/')[1].replace('jpeg', 'jpg') || 'png';
+      const safeRoom = String(roomId || 'room').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const path = `vtt/${APP_NAMESPACE}/${safeRoom}/${kind}/${Date.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 8)}.${ext}`;
+      const r = storageRef(storage, path);
+      await withTimeout(uploadBytes(r, blob, { contentType: blob.type || file.type || 'image/png' }), 30000);
+      const url = await withTimeout(getDownloadURL(r), 15000);
+      return { url, where: 'storage' };
+    } catch (err) {
+      storageUnavailableReason =
+        err?.code === 'storage/unauthorized'
+          ? 'Storage 보안 규칙 권한이 없어요'
+          : err?.code === 'storage/unknown' || err?.code === 'storage/bucket-not-found' || err?.code === 'storage/project-not-found'
+          ? 'Storage가 아직 켜져 있지 않아요'
+          : err?.message || 'Storage 업로드 실패';
+    }
+  }
+  const [w, h, q, j] = inlineOpts;
+  const url = await compressImageFileToDataUrl(file, w, h, q, j);
+  return { url, where: 'inline' };
 }
 
 /* ============================================================================
@@ -1012,6 +1105,60 @@ function parseAndRollChatCommand(rawInput, activeChar) {
       const v = resolveCharValue(activeChar, key.trim());
       return v === null ? whole : String(v);
     });
+  }
+
+  // 0-b. ★ v7 성장 판정: /성장 (체크된 기능마다 1d100 > 기능치면 +1d10)
+  if (/^\/(성장|growth)$/i.test(trimmed) && activeChar) {
+    const skills = [...(activeChar.skills || [])];
+    const lines = [];
+    let improved = 0;
+    let sanGain = 0;
+    skills.forEach((sk, i) => {
+      if (!sk.checked) return;
+      const cur = Number(sk.value) || 0;
+      const r = Math.floor(Math.random() * 100) + 1;
+      if (r > cur || r > 95) {
+        const gain = Math.floor(Math.random() * 10) + 1;
+        const nv = cur + gain;
+        if (cur < 90 && nv >= 90) {
+          sanGain += Math.floor(Math.random() * 6) + 1 + Math.floor(Math.random() * 6) + 1;
+        }
+        improved += 1;
+        lines.push(`${sk.name} ${cur}→${nv} (1d100=${r}, +${gain})`);
+        skills[i] = { ...sk, value: nv, checked: false };
+      } else {
+        lines.push(`${sk.name} 그대로 ${cur} (1d100=${r})`);
+        skills[i] = { ...sk, checked: false };
+      }
+    });
+    if (!lines.length) {
+      return {
+        isDice: false,
+        diceResult: {
+          formula: '성장 판정',
+          total: 0,
+          tier: '성장 체크된 기능이 없어요',
+          success: false,
+          badgeColor: '#64748b',
+          dieSides: 100,
+        },
+      };
+    }
+    const curSan = Number(activeChar.san) || 0;
+    const maxSan = Number(activeChar.maxSan) || 99;
+    return {
+      isDice: false,
+      skillsPatch: skills,
+      ...(sanGain ? { resourcePatch: { key: 'san', value: Math.min(maxSan, curSan + sanGain), delta: sanGain } } : {}),
+      diceResult: {
+        formula: `성장 판정 · ${lines.join(' / ')}`,
+        total: improved,
+        tier: `${improved}개 성장${sanGain ? ` · 90% 달성 SAN +${sanGain}` : ''}`,
+        success: improved > 0,
+        badgeColor: improved > 0 ? '#16a34a' : '#64748b',
+        dieSides: 100,
+      },
+    };
   }
 
   // 0. 코코포리아식 리소스 명령 (:HP-1d3, :SAN-1, :MP+2, :행운=50)
@@ -2362,6 +2509,13 @@ const GAME_THEME_CSS = `
 .turn-next:hover{opacity:.9}
 
 .dice-result{animation:diceIn .3s ease-out}
+.cutin-standing{animation:cutinStandIn .55s cubic-bezier(.2,1,.3,1) both}
+.cutin-sweep{animation:cutinSweep .5s ease-out both}
+.cutin-text{animation:cutinTextIn .5s .12s cubic-bezier(.2,1,.3,1) both}
+@keyframes cutinStandIn{from{opacity:0;transform:translateX(-18%) scale(1.04)}to{opacity:1;transform:translateX(0) scale(1)}}
+@keyframes cutinSweep{from{opacity:0;transform:translateX(-30%)}to{opacity:1;transform:translateX(0)}}
+@keyframes cutinTextIn{from{opacity:0;transform:translateX(12%)}to{opacity:1;transform:translateX(0)}}
+.dlg-collapsed{height:auto!important}
 @keyframes diceIn{from{opacity:0;transform:translate(-50%,-8px) scale(.94)}to{opacity:1;transform:translate(-50%,0) scale(1)}}
 `;
 
@@ -2554,6 +2708,67 @@ function resolveCharValue(ch, key) {
   const sk = (ch.skills || []).find((x) => x.name === key);
   if (sk) return Number(sk.value) || 0;
   return null;
+}
+
+
+/** ★ v7: 세션 로그 HTML (탭별 색, 화자 아이콘(https 이미지만), 판정 결과 배지) */
+function buildSessionLogHtml({ title, messages, channels, iconFor }) {
+  const tabColors = ['#2563eb', '#64748b', '#7c3aed', '#0d9488', '#db2777', '#ea580c', '#16a34a'];
+  const chList = channels || [];
+  const tabColor = (id) => {
+    const idx = Math.max(0, chList.findIndex((c) => c.id === id));
+    return tabColors[idx % tabColors.length];
+  };
+  const tabLabel = (id) => chList.find((c) => c.id === id)?.label || id || 'main';
+  const safeColor = (c) => (/^#[0-9a-fA-F]{3,8}$/.test(c || '') ? c : '#2563eb');
+  const rows = (messages || [])
+    .map((m) => {
+      const color = safeColor(m.senderColor);
+      const icon = iconFor ? iconFor(m) : '';
+      const dice = m.diceResult
+        ? `<div class="dice"><span class="f">${escapeHtml(m.diceResult.formula || '')}</span><span class="t">${escapeHtml(
+            m.diceResult.total
+          )}</span>${
+            m.diceResult.tier
+              ? `<span class="b" style="background:${safeColor(m.diceResult.badgeColor)}">${escapeHtml(m.diceResult.tier)}</span>`
+              : ''
+          }</div>`
+        : '';
+      return `<div class="msg" data-tab="${escapeHtml(m.channelId || 'main')}" style="border-left-color:${color}">
+<div class="ic">${icon ? `<img src="${escapeHtml(icon)}" alt="">` : `<span style="background:${color}">${escapeHtml(String(m.senderName || '?').slice(0, 1))}</span>`}</div>
+<div class="bd"><div class="hd"><span class="tab" style="background:${tabColor(m.channelId)}">${escapeHtml(tabLabel(m.channelId))}</span><b style="color:${color}">${escapeHtml(m.senderName || '')}</b>${m.isSecret ? '<span class="sec">SECRET</span>' : ''}<span class="tm">${escapeHtml(m.time || '')}</span></div>
+<div class="tx">${escapeHtml(m.text || '')}</div>${dice}</div></div>`;
+    })
+    .join('\n');
+  const tabsUsed = Array.from(new Set((messages || []).map((m) => m.channelId || 'main')));
+  const filterBtns = tabsUsed
+    .map(
+      (id) =>
+        `<label><input type="checkbox" checked onchange="document.querySelectorAll('[data-tab=&quot;${escapeHtml(
+          id
+        )}&quot;]').forEach(e=>e.style.display=this.checked?'':'none')"> <span class="tab" style="background:${tabColor(id)}">${escapeHtml(
+          tabLabel(id)
+        )}</span></label>`
+    )
+    .join(' ');
+  return `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(
+    title
+  )}</title><style>
+body{margin:0;background:#0b1220;color:#e5edf7;font-family:'Noto Sans KR',system-ui,sans-serif}
+header{position:sticky;top:0;background:#0a0d14;border-bottom:2px solid #2563eb;padding:14px 20px;z-index:2}
+h1{margin:0 0 6px;font-size:18px}.filters{font-size:12px;display:flex;gap:10px;flex-wrap:wrap}
+main{max-width:860px;margin:0 auto;padding:16px}
+.msg{display:flex;gap:10px;padding:10px 12px;margin:6px 0;background:#111a2b;border-left:4px solid #2563eb;border-radius:4px}
+.ic img,.ic span{width:40px;height:40px;border-radius:6px;object-fit:cover;object-position:top;display:flex;align-items:center;justify-content:center;font-weight:900;color:#fff}
+.bd{flex:1;min-width:0}.hd{display:flex;align-items:center;gap:6px;font-size:13px;flex-wrap:wrap}
+.tab{font-size:10px;color:#fff;padding:1px 6px;border-radius:3px;font-weight:700}
+.sec{font-size:10px;background:#000;color:#fbbf24;padding:1px 5px}.tm{margin-left:auto;font-size:11px;color:#7b8aa3}
+.tx{white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.6;margin-top:3px}
+.dice{margin-top:6px;display:flex;align-items:center;gap:8px;background:#050811;padding:6px 8px;border-radius:4px;font-size:12px;flex-wrap:wrap}
+.dice .f{color:#7dd3fc;font-family:monospace}.dice .t{font-size:18px;font-weight:900}.dice .b{color:#fff;font-weight:800;padding:2px 6px;border-radius:3px}
+</style></head><body><header><h1>${escapeHtml(title)}</h1><div class="filters">${filterBtns}</div></header><main>
+${rows}
+</main></body></html>`;
 }
 
 /** 1d3+1d4+2 처럼 여러 항이 섞인 주사위 식을 굴림 */
@@ -3496,6 +3711,15 @@ function CocSheetWindow({
                   >
                     가나다순
                   </button>
+                  <button
+                    type="button"
+                    disabled={!(char.skills || []).some((x) => x.checked)}
+                    onClick={() => onRoll('/성장')}
+                    title="체크한 기능마다 1d100을 굴려 기능치보다 높으면 1d10만큼 올리고 체크를 지워요"
+                    className="px-2 py-1 bg-emerald-600 text-white text-[10px] font-extrabold disabled:opacity-40"
+                  >
+                    성장 판정 ({(char.skills || []).filter((x) => x.checked).length})
+                  </button>
                 </>
               )}
             </div>
@@ -3958,18 +4182,60 @@ function CocSheetWindow({
                     <span className="w-10 font-mono">{char.hudOffsetY || 0}px</span>
                   </label>
                   <label className="flex items-center gap-2">
-                    <span className="w-14 text-slate-500">토큰 크기</span>
+                    <span className="w-14 text-slate-500">말 크기</span>
                     <input
                       type="range"
-                      min="0.5"
-                      max="3"
-                      step="0.1"
+                      min="1"
+                      max="10"
+                      step="0.5"
                       disabled={!canEdit}
-                      value={char.tokenScale || 1}
-                      onChange={(e) => onPatch({ tokenScale: Number(e.target.value) })}
+                      value={char.tokenCells || 3}
+                      onChange={(e) => onPatch({ tokenCells: Number(e.target.value) })}
                       className="flex-1"
                     />
-                    <span className="w-10 font-mono">{Math.round((char.tokenScale || 1) * 100)}%</span>
+                    <span className="w-10 font-mono">{char.tokenCells || 3}칸</span>
+                  </label>
+                  <div className="flex flex-wrap gap-x-3 gap-y-1">
+                    <label className="flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={!canEdit}
+                        checked={!char.hideToken}
+                        onChange={(e) => onPatch({ hideToken: !e.target.checked })}
+                      />
+                      맵에 말 놓기
+                    </label>
+                    <label className="flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={!canEdit}
+                        checked={!char.hideTokenName}
+                        onChange={(e) => onPatch({ hideTokenName: !e.target.checked })}
+                      />
+                      이름 표시
+                    </label>
+                    <label className="flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={!canEdit}
+                        checked={Boolean(char.tokenFlip)}
+                        onChange={(e) => onPatch({ tokenFlip: e.target.checked })}
+                      />
+                      좌우 반전
+                    </label>
+                  </div>
+                  <label className="flex items-center gap-2">
+                    <span className="w-14 text-slate-500">상태 막대</span>
+                    <select
+                      disabled={!canEdit}
+                      value={char.tokenBars || 'none'}
+                      onChange={(e) => onPatch({ tokenBars: e.target.value })}
+                      className="flex-1 bg-white border border-slate-300 px-1 py-0.5 text-[11px] font-bold"
+                    >
+                      <option value="none">표시 안 함</option>
+                      <option value="hp">HP만</option>
+                      <option value="hpsan">HP · SAN</option>
+                    </select>
                   </label>
                 </div>
                 <div className="flex items-center gap-2">
@@ -3978,14 +4244,14 @@ function CocSheetWindow({
                       <img src={tokenUrl} alt="token" className="w-full h-full object-cover" />
                     ) : (
                       <span className="text-[9px] text-slate-400 text-center px-1">
-                        토큰 이미지 없음 (스탠딩 얼굴 사용)
+                        말 이미지 없음 (지금 표정 스탠딩 사용)
                       </span>
                     )}
                   </div>
                   {canEdit && (
                     <div className="flex flex-col gap-1">
                       <label className="px-2 py-1 bg-[#0047ff] text-white text-[10px] font-extrabold cursor-pointer">
-                        맵 토큰 이미지 등록
+                        맵 말 이미지 따로 등록
                         <input
                           type="file"
                           accept="image/*"
@@ -4561,6 +4827,9 @@ export default function App() {
   const [chatRenderLimit, setChatRenderLimit] = useState(150);
   const [logExcludeSecret, setLogExcludeSecret] = useState(true);
   const [zoomImageUrl, setZoomImageUrl] = useState('');
+  // ★ v7: GM 장면 미리보기 (GM 화면에만)
+  const [previewSceneId, setPreviewSceneId] = useState(null);
+  const [dialogueCollapsed, setDialogueCollapsed] = useState(false);
   // ★ v5: 핸드아웃 '전원에게 띄우기' 수신 처리 (구독 콜백에서 최신 상태 사용)
   const receiveHandoutPushRef = useRef(() => {});
   const lastHandoutPushIdRef = useRef(null);
@@ -4744,6 +5013,25 @@ export default function App() {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToastMsg(''), 3400);
   }, []);
+
+  // ★ v7: 이미지 저장 (Storage 우선, 안 되면 문서 안에)
+  const storageFallbackWarnedRef = useRef(false);
+  const storeImage = useCallback(
+    async (file, kind, inlineOpts, maxEdge) => {
+      const res = await storeImageFile(file, {
+        roomId,
+        kind,
+        inlineOpts,
+        maxEdge,
+      });
+      if (res.where === 'inline' && storage && storageUnavailableReason && !storageFallbackWarnedRef.current) {
+        storageFallbackWarnedRef.current = true;
+        showToast(`⚠️ ${storageUnavailableReason}. 이번 이미지는 예전 방식(압축 저장)으로 넣었어요.`);
+      }
+      return res.url;
+    },
+    [roomId, showToast]
+  );
 
   // Common Firestore Error Handler
   const handleFirestoreWriteError = useCallback(
@@ -5620,10 +5908,33 @@ const unsubChars = onSnapshot(
       const targetSc = scenes.find((s) => s.id === targetSceneId);
       if (!targetSc) return;
       setActiveSceneId(targetSc.id);
+      setPreviewSceneId(null);
       syncMetaDoc('stage', { activeSceneId: targetSc.id });
-      if (autoSceneBgm && sceneBgmMap[targetSc.id]) {
+      // ★ v7 장면 묶음: 저장된 말 배치 적용
+      if (targetSc.layout && typeof targetSc.layout === 'object') {
+        const changed = [];
+        setCharacters((prev) => {
+          const next = { ...prev };
+          Object.entries(targetSc.layout).forEach(([cid, pos]) => {
+            if (!next[cid] || !pos) return;
+            const upd = {
+              ...next[cid],
+              x: Number(pos.x) || next[cid].x,
+              y: Number(pos.y) || next[cid].y,
+              hideToken: Boolean(pos.hideToken),
+            };
+            next[cid] = upd;
+            changed.push(upd);
+          });
+          return next;
+        });
+        setTimeout(() => changed.forEach((c) => syncCharacterDoc(c, true)), 0);
+      }
+      const linkedTrackId =
+        targetSc.bgmTrackId || (autoSceneBgm ? sceneBgmMap[targetSc.id] : '');
+      if (linkedTrackId) {
         const mappedTrack = bgmPlaylist.find(
-          (t) => t.id === sceneBgmMap[targetSc.id]
+          (t) => t.id === linkedTrackId
         );
         if (mappedTrack) {
           const nowTs = Date.now();
@@ -5655,6 +5966,7 @@ const unsubChars = onSnapshot(
       bgmPlaylist,
       bgmLoop,
       syncMetaDoc,
+      syncCharacterDoc,
       showToast,
     ]
   );
@@ -5701,11 +6013,12 @@ const unsubChars = onSnapshot(
           setCharacters((prev) => ({ ...prev, [speaker.id]: updatedChar }));
           syncCharacterDoc(updatedChar);
         }
-        // ★ v5: :HP-1d3 같은 리소스 명령 반영
-        if (evalRes.resourcePatch) {
-          const { key, value, delta } = evalRes.resourcePatch;
+        // ★ v5: :HP-1d3 같은 리소스 명령 반영 (+ v7 성장 판정 결과)
+        if (evalRes.resourcePatch || evalRes.skillsPatch) {
+          const { key, value, delta } = evalRes.resourcePatch || {};
           const base = characters[speaker.id];
-          const patch = { [key]: value };
+          const patch = key ? { [key]: value } : {};
+          if (evalRes.skillsPatch) patch.skills = evalRes.skillsPatch;
           if (
             key === 'hp' &&
             delta < 0 &&
@@ -5733,6 +6046,7 @@ const unsubChars = onSnapshot(
         senderName: speaker?.name || currentUser?.nickname || '탐사자',
         senderColor: speaker?.color || '#0047ff',
         authorUserId: currentUser?.id,
+        authorUid: auth?.currentUser?.uid || '',
         text: cleanText,
         time: nowStr,
         isSecret: isSecretRoll,
@@ -5787,6 +6101,15 @@ const unsubChars = onSnapshot(
             ...matchedPreset,
             triggerId: `ci-kw-${Date.now()}`,
             ts: Date.now(),
+            // ★ v7: 굴린 캐릭터의 스탠딩을 컷인에 함께 띄움
+            ...(matchedPreset.withStanding !== false && speaker?.id
+              ? {
+                  charId: speaker.id,
+                  charName: speaker.name || '',
+                  expression: speaker.expression || 'normal',
+                  rollTotal: evalRes.diceResult?.total ?? '',
+                }
+              : {}),
           };
           lastCutinBannerIdRef.current = bannerPayload.triggerId;
           setActiveCutinBanner(bannerPayload);
@@ -5999,6 +6322,17 @@ const unsubChars = onSnapshot(
     setChatRenderLimit(150);
   }, [activeChannelId]);
 
+  // ★ v7: 좁은 화면(노트북 1100px 미만)에서는 입장할 때 단서함을 접어 맵을 넓게
+  useEffect(() => {
+    if (!currentUser) return;
+    try {
+      if (window.innerWidth < 1100) setLeftDockOpen(false);
+      if (window.innerWidth < 760) setRightChatOpen(false);
+    } catch {
+      // Ignore
+    }
+  }, [currentUser?.id]);
+
   // Auto-Scroll Chat
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -6030,14 +6364,19 @@ const unsubChars = onSnapshot(
   /* ------------------------------------------------------------------------
      ★ v5 HELPERS: 격자(GM 전용), 공유 스탠딩, 시트 수정, 패널, 핸드아웃 알림
      ------------------------------------------------------------------------ */
-  const showGrid = activeScene?.gridVisible !== false;
+  // ★ v7: GM이 미리보기 중이면 GM 화면에는 그 장면을 그림
+  const viewScene =
+    (isGm && previewSceneId && scenes.find((sc) => sc.id === previewSceneId)) || activeScene;
+  const viewSceneId = viewScene?.id || activeSceneId;
+  const previewLayout = isGm && previewSceneId && viewScene?.layout ? viewScene.layout : null;
+  const showGrid = viewScene?.gridVisible !== false;
   const toggleSceneGrid = useCallback(() => {
-    if (!isGm || !activeScene) return;
-    const updated = { ...activeScene, gridVisible: !(activeScene.gridVisible !== false) };
+    if (!isGm || !viewScene) return;
+    const updated = { ...viewScene, gridVisible: !(viewScene.gridVisible !== false) };
     setScenes((prev) => prev.map((sc) => (sc.id === updated.id ? updated : sc)));
     syncSceneDoc(updated);
     showToast(`격자를 ${updated.gridVisible ? '켰' : '껐'}습니다. 모두에게 적용돼요.`);
-  }, [isGm, activeScene, syncSceneDoc, showToast]);
+  }, [isGm, viewScene, syncSceneDoc, showToast]);
 
   // 공유 스탠딩이 우선, 없으면 예전 개인 이미지함(personalStandings) 사용
   const mergedStandings = useMemo(() => {
@@ -6125,12 +6464,11 @@ const unsubChars = onSnapshot(
   const uploadStandingImage = useCallback(
     async (charId, exprId, file, { silent = false } = {}) => {
       const isToken = exprId === '__token';
-      const dataUrl = await compressImageFileToDataUrl(
+      const dataUrl = await storeImage(
         file,
-        isToken ? 320 : 720,
-        isToken ? 320 : 1080,
-        0.85,
-        false
+        isToken ? 'tokens' : 'standings',
+        [isToken ? 640 : 900, isToken ? 960 : 1350, 0.85, false],
+        isToken ? 1400 : 2000
       );
       if (!dataUrl) {
         showToast('이미지를 읽지 못했어요.');
@@ -6149,7 +6487,7 @@ const unsubChars = onSnapshot(
       if (!silent) showToast(isToken ? '맵 토큰 이미지를 등록했어요.' : '스탠딩 이미지를 등록했어요. 모두에게 보입니다.');
       return true;
     },
-    [syncStandingDoc, showToast]
+    [syncStandingDoc, showToast, storeImage]
   );
 
   const removeStandingImage = useCallback(
@@ -6302,10 +6640,10 @@ const unsubChars = onSnapshot(
     () =>
       panels.filter(
         (p) =>
-          (p.sceneId === '*' || p.sceneId === activeSceneId || (!p.sceneId && activeSceneId === scenes[0]?.id)) &&
+          (p.sceneId === '*' || p.sceneId === viewSceneId || (!p.sceneId && viewSceneId === scenes[0]?.id)) &&
           (isGm || !p.hidden)
       ),
-    [panels, activeSceneId, isGm, scenes]
+    [panels, viewSceneId, isGm, scenes]
   );
   const backPanels = useMemo(
     () => scenePanels.filter((p) => p.layer !== 'front').sort((a, b) => (a.z || 0) - (b.z || 0)),
@@ -6352,7 +6690,7 @@ const unsubChars = onSnapshot(
       const maxZ = panelsRef.current.reduce((m, p) => Math.max(m, p.z || 0), 0);
       const panelObj = {
         id: `panel-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        sceneId: activeSceneId,
+        sceneId: viewSceneId,
         imageUrl,
         title: title || (layer === 'front' ? '스크린' : '패널'),
         x: Math.max(0, cx - Math.round(w / 2)),
@@ -6371,24 +6709,24 @@ const unsubChars = onSnapshot(
       setPanels((prev) => [...prev, panelObj]);
       setSelectedPanelId(panelObj.id);
     },
-    [activeSceneId, boardPan, boardZoom, safeWrite]
+    [viewSceneId, boardPan, boardZoom, safeWrite]
   );
   const createPanelsFromFiles = useCallback(
     async (files, layer) => {
       for (const f of files) {
-        const dataUrl = await compressImageFileToDataUrl(f, 1600, 1600, 0.82, false);
+        const dataUrl = await storeImage(f, 'panels', [1600, 1600, 0.82, false], 3000);
         if (dataUrl) await createPanel(dataUrl, layer, String(f.name || '').replace(/\.[^.]+$/, ''));
       }
       showToast(`패널 ${files.length}개를 맵에 놓았어요.`);
     },
-    [createPanel, showToast]
+    [createPanel, showToast, storeImage]
   );
   const replacePanelImage = useCallback(
     async (panelId, file) => {
-      const dataUrl = await compressImageFileToDataUrl(file, 1600, 1600, 0.82, false);
+      const dataUrl = await storeImage(file, 'panels', [1600, 1600, 0.82, false], 3000);
       if (dataUrl) patchPanel(panelId, { imageUrl: dataUrl });
     },
-    [patchPanel]
+    [patchPanel, storeImage]
   );
   const duplicatePanel = useCallback(
     (p) => {
@@ -6629,6 +6967,7 @@ const unsubChars = onSnapshot(
     let serverSeats = {};
     let serverGmHash = '';
     let serverGmPlain = '';
+    let stageExisted = false;
 
     if (db) {
       try {
@@ -6661,6 +7000,7 @@ const unsubChars = onSnapshot(
           setLoggedInSeats(serverSeats);
         }
         if (stageSnap.exists()) {
+          stageExisted = true;
           const st = stageSnap.data();
           if (st?.gmPasscodeHash) serverGmHash = String(st.gmPasscodeHash);
           if (st?.gmPasscode) serverGmPlain = String(st.gmPasscode);
@@ -6707,6 +7047,28 @@ const unsubChars = onSnapshot(
     }
 
     setAuthError('');
+    // ★ v7: GM 권한 증명 (보안 규칙이 이 문서로 GM을 확인). 규칙을 아직 안 바꿨어도 문제없이 진행.
+    if (selectedSeat === 'gm' && db && auth?.currentUser && computedHash) {
+      const uid = auth.currentUser.uid;
+      const metaBase = ['artifacts', APP_NAMESPACE, 'public', 'data'];
+      const stageRef = doc(db, ...metaBase, `room_${cleanRoom}_meta`, 'stage');
+      const gmAuthRef = doc(db, ...metaBase, `room_${cleanRoom}_gmauth`, uid);
+      try {
+        if (!stageExisted || !serverGmHash) {
+          await setDoc(
+            stageRef,
+            { gmPasscodeHash: computedHash, gmPasscode: deleteField(), gmOwnerUid: gmOwnerUid || uid },
+            { merge: true }
+          );
+        }
+        await setDoc(gmAuthRef, { room: cleanRoom, code: submittedCode, ts: Date.now() });
+      } catch (err) {
+        if (err?.code === 'permission-denied') {
+          showToast('⚠️ 서버에서 GM 권한 확인이 거절됐어요. 장면·패널 저장이 막힐 수 있어요. 보안 규칙 안내를 확인해 주세요.');
+        }
+      }
+    }
+
     const seatMeta = SEAT_LIST.find((s) => s.id === selectedSeat) || SEAT_LIST[1];
     const stableUserId = `uid-${cleanRoom}-${selectedSeat}`;
     const userObj = {
@@ -7807,7 +8169,7 @@ const unsubChars = onSnapshot(
               width: `${leftDockWidth}px`,
               ...getCustomBgStyle(personalUiTheme.handoutDockBg, 0.92),
             }}
-            className={`max-w-[82vw] h-full blueprint-grid-bg border-r-2 border-[#0a0d14] flex flex-col shrink-0 z-20 ${
+            className={`max-w-[82vw] h-full blueprint-grid-bg border-r-2 border-[#0a0d14] flex flex-col shrink-0 z-20 max-lg:absolute max-lg:left-0 max-lg:top-0 max-lg:z-[70] max-lg:shadow-[8px_0_24px_rgba(0,0,0,0.35)] ${
               uiEditMode ? 'ring-2 ring-inset ring-[#0047ff] cursor-pointer' : ''
             }`}
           >
@@ -8055,16 +8417,16 @@ const unsubChars = onSnapshot(
             window.addEventListener('pointerup', onUp);
           }}
           style={{
-            backgroundColor: activeScene?.tint || '#f4f6fa',
+            backgroundColor: viewScene?.tint || '#f4f6fa',
           }}
           className="flex-1 min-w-0 relative overflow-hidden cursor-grab active:cursor-grabbing"
         >
           {/* Scene Blurred Atmospheric Background Layer */}
-          {activeScene?.bgImageUrl && (
+          {viewScene?.bgImageUrl && (
             <div
               style={{
-                backgroundImage: `url(${activeScene.bgImageUrl})`,
-                filter: `blur(${activeScene.bgBlur || 0}px)`,
+                backgroundImage: `url(${viewScene.bgImageUrl})`,
+                filter: `blur(${viewScene.bgBlur || 0}px)`,
               }}
               className="absolute inset-0 bg-cover bg-center opacity-75 pointer-events-none scale-105 transition-all duration-500"
             />
@@ -8076,7 +8438,7 @@ const unsubChars = onSnapshot(
               <div className="w-4 h-4 border-t-2 border-l-2 border-[#0047ff]/40" />
               <div className="hidden sm:flex items-center gap-2 px-2.5 py-0.5 bg-white/75 backdrop-blur-xs border border-[#0047ff]/30 text-[9px] font-mono font-bold text-slate-600">
                 <span className="w-2 h-2 bg-[#0047ff] inline-block" />
-                <span>SCENE // {activeScene?.name || 'STAGE'}</span>
+                <span>SCENE // {viewScene?.name || 'STAGE'}</span>
                 <span className="text-[#0047ff]">|</span>
                 <span>ROUND {String(roundCount).padStart(2, '0')}</span>
               </div>
@@ -8251,46 +8613,74 @@ const unsubChars = onSnapshot(
             </>
           )}
 
-          {/* CUT-IN 연출 OVERLAY (BANNER / CENTER / FLASH) */}
-          {activeCutinBanner && (
-            <div
-              className={`pointer-events-none absolute inset-0 z-[45] flex items-center justify-center ${
-                activeCutinBanner.layout === 'flash'
-                  ? 'bg-slate-950/75 backdrop-blur-xs'
-                  : ''
-              }`}
-            >
+          {/* CUT-IN 연출 OVERLAY (BANNER / CENTER / FLASH) — ★ v7: 캐릭터 스탠딩 컷인 */}
+          {activeCutinBanner && (() => {
+            const ciStanding = activeCutinBanner.charId
+              ? getStandingUrl(activeCutinBanner.charId, activeCutinBanner.expression)
+              : '';
+            const accent = activeCutinBanner.accentColor || '#0047ff';
+            return (
               <div
-                style={{
-                  borderColor: activeCutinBanner.accentColor || '#0047ff',
-                }}
-                className={`bg-[#0a0d14]/95 text-white border-y-4 shadow-2xl overflow-hidden flex flex-col items-center text-center ${
-                  activeCutinBanner.layout === 'center'
-                    ? 'max-w-lg w-full mx-4 border-x-4 p-6 blueprint-cut-br'
-                    : 'w-full py-5 px-6'
+                key={activeCutinBanner.triggerId || 'cutin'}
+                className={`pointer-events-none absolute inset-0 z-[45] flex items-center justify-center overflow-hidden ${
+                  activeCutinBanner.layout === 'flash' || ciStanding
+                    ? 'bg-slate-950/70 backdrop-blur-xs'
+                    : ''
                 }`}
               >
-                {activeCutinBanner.imageUrl && (
-                  <img
-                    src={activeCutinBanner.imageUrl}
-                    alt={activeCutinBanner.title}
-                    className="max-h-56 object-contain mb-3"
-                  />
+                {ciStanding && (
+                  <>
+                    <div
+                      style={{ background: `linear-gradient(100deg, ${accent}cc 0%, ${accent}55 38%, transparent 70%)` }}
+                      className="cutin-sweep absolute inset-y-0 left-0 w-[70%]"
+                    />
+                    <img
+                      src={ciStanding}
+                      alt={activeCutinBanner.charName || ''}
+                      className="cutin-standing absolute bottom-0 left-[4%] h-[92%] max-w-[55%] object-contain object-bottom drop-shadow-[0_0_30px_rgba(0,0,0,0.65)]"
+                    />
+                  </>
                 )}
                 <div
-                  style={{ color: activeCutinBanner.accentColor || '#38bdf8' }}
-                  className="text-lg sm:text-2xl font-black tracking-wider uppercase"
+                  style={{ borderColor: accent }}
+                  className={`relative bg-[#0a0d14]/95 text-white border-y-4 shadow-2xl overflow-hidden flex flex-col items-center text-center ${
+                    ciStanding
+                      ? 'cutin-text ml-auto mr-[6%] max-w-md w-full border-x-4 p-6 blueprint-cut-br'
+                      : activeCutinBanner.layout === 'center'
+                      ? 'max-w-lg w-full mx-4 border-x-4 p-6 blueprint-cut-br'
+                      : 'w-full py-5 px-6'
+                  }`}
                 >
-                  {activeCutinBanner.title}
-                </div>
-                {activeCutinBanner.subtitle && (
-                  <div className="text-xs sm:text-sm text-slate-200 font-bold mt-1">
-                    {activeCutinBanner.subtitle}
+                  {activeCutinBanner.imageUrl && !ciStanding && (
+                    <img
+                      src={activeCutinBanner.imageUrl}
+                      alt={activeCutinBanner.title}
+                      className="max-h-56 object-contain mb-3"
+                    />
+                  )}
+                  {ciStanding && activeCutinBanner.charName && (
+                    <div className="text-[11px] font-mono font-black text-slate-300 tracking-widest mb-1">
+                      {activeCutinBanner.charName}
+                      {activeCutinBanner.rollTotal !== '' && activeCutinBanner.rollTotal !== undefined
+                        ? ` · ${activeCutinBanner.rollTotal}`
+                        : ''}
+                    </div>
+                  )}
+                  <div
+                    style={{ color: activeCutinBanner.accentColor || '#38bdf8' }}
+                    className="text-lg sm:text-3xl font-black tracking-wider uppercase"
+                  >
+                    {activeCutinBanner.title}
                   </div>
-                )}
+                  {activeCutinBanner.subtitle && (
+                    <div className="text-xs sm:text-sm text-slate-200 font-bold mt-1">
+                      {activeCutinBanner.subtitle}
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* PAN & ZOOM STAGE LAYER */}
           <div
@@ -8301,10 +8691,10 @@ const unsubChars = onSnapshot(
             className="w-[1800px] h-[1200px] relative"
           >
             {/* Foreground Crisp Tactical Map / Floorplan Layer (fgImageUrl) */}
-            {activeScene?.fgImageUrl && (
+            {viewScene?.fgImageUrl && (
               <img
-                src={activeScene.fgImageUrl}
-                alt={activeScene.name}
+                src={viewScene.fgImageUrl}
+                alt={viewScene.name}
                 className="absolute inset-0 w-full h-full object-contain pointer-events-none select-none"
               />
             )}
@@ -8351,18 +8741,24 @@ const unsubChars = onSnapshot(
                 const canMove = isGm || ch.ownerSeat === userRole;
                 const isSelected = selectedTokenId === ch.id;
                 const isDragging = draggingTokenId === ch.id;
-                const tokenImg = getTokenUrl(ch.id);
-                const faceImg = tokenImg ? '' : getStandingUrl(ch.id, ch.expression || 'normal');
-                const tScale = Number(ch.tokenScale) || 1;
-                const size = Math.round(52 * tScale);
+                const pv = previewLayout ? previewLayout[ch.id] : null;
+                const tokX = pv ? Number(pv.x) || ch.x : ch.x;
+                const tokY = pv ? Number(pv.y) || ch.y : ch.y;
+                const tokHidden = pv ? Boolean(pv.hideToken) : Boolean(ch.hideToken);
+                if (tokHidden && !isGm) return null;
+                // ★ v6: 코코포리아식 '말' — 테두리 없이 이미지 그대로, 크기는 격자 칸 수
+                const pieceImg =
+                  getTokenUrl(ch.id) || getStandingUrl(ch.id, ch.expression || 'normal');
+                const cells = Number(ch.tokenCells) || (pieceImg ? 3 : 2);
+                const pieceW = Math.round(cells * 40);
                 return (
                   <div
                     key={ch.id}
                     style={{
-                      left: `${ch.x}px`,
-                      top: `${ch.y}px`,
-                      pointerEvents: 'auto',
-                      zIndex: isDragging ? 5 : 1,
+                      left: `${tokX}px`,
+                      top: `${tokY}px`,
+                      pointerEvents: previewLayout ? 'none' : 'auto',
+                      zIndex: isDragging ? 100000 : Math.max(1, Math.round(Number(ch.y) || 1)),
                       transition: isDragging
                         ? 'none'
                         : 'left 260ms cubic-bezier(0.22, 1, 0.36, 1), top 260ms cubic-bezier(0.22, 1, 0.36, 1)',
@@ -8380,6 +8776,7 @@ const unsubChars = onSnapshot(
                       let lastPos = { x: origX, y: origY };
                       let lastSyncTs = 0;
                       let dragStarted = false;
+                      let lastAltKey = false;
 
                       const onMove = (mv) => {
                         movedDist = Math.max(
@@ -8387,6 +8784,7 @@ const unsubChars = onSnapshot(
                           Math.hypot(mv.clientX - startX, mv.clientY - startY)
                         );
                         if (!canMove || movedDist < 5) return;
+                        lastAltKey = mv.altKey;
                         if (!dragStarted) {
                           dragStarted = true;
                           setDraggingTokenId(ch.id);
@@ -8426,7 +8824,14 @@ const unsubChars = onSnapshot(
                           showToast(`${ch.name} (${String(ch.ownerSeat || '').toUpperCase()} 소유) 토큰은 움직일 수 없어요.`);
                           return;
                         }
-                        patchCharacter(ch.id, lastPos, true);
+                        const snapped =
+                          showGrid && !lastAltKey
+                            ? { x: Math.round(lastPos.x / 20) * 20, y: Math.round(lastPos.y / 20) * 20 }
+                            : lastPos;
+                        setCharacters((prev) =>
+                          prev[ch.id] ? { ...prev, [ch.id]: { ...prev[ch.id], ...snapped } } : prev
+                        );
+                        patchCharacter(ch.id, snapped, true);
                       };
 
                       window.addEventListener('pointermove', onMove);
@@ -8437,44 +8842,73 @@ const unsubChars = onSnapshot(
                     }`}
                   >
                     <div
-                      style={{ width: `${size}px`, height: `${Math.round(size * (tokenImg || faceImg ? 1 : 1.3))}px` }}
-                      className={`flex flex-col items-center justify-end transition-transform group-hover:scale-105 ${
-                        isSelected ? 'drop-shadow-[0_0_10px_rgba(56,189,248,0.95)]' : 'drop-shadow-[0_3px_6px_rgba(0,0,0,0.45)]'
+                      style={{ width: `${pieceW}px`, opacity: tokHidden ? 0.4 : 1 }}
+                      className={`relative flex items-end justify-center transition-[filter] ${
+                        isSelected
+                          ? 'drop-shadow-[0_0_6px_rgba(56,189,248,1)] drop-shadow-[0_0_14px_rgba(56,189,248,0.7)]'
+                          : 'drop-shadow-[0_6px_8px_rgba(0,0,0,0.55)] group-hover:drop-shadow-[0_0_8px_rgba(255,255,255,0.6)]'
                       }`}
                     >
-                      {tokenImg ? (
+                      {pieceImg ? (
                         <img
-                          src={tokenImg}
+                          src={pieceImg}
                           alt={ch.name}
                           draggable={false}
-                          style={{ borderColor: ch.color || '#0047ff' }}
-                          className="w-full h-full object-cover border-[3px] rounded-md bg-slate-900 pointer-events-none"
-                        />
-                      ) : faceImg ? (
-                        <img
-                          src={faceImg}
-                          alt={ch.name}
-                          draggable={false}
-                          style={{ borderColor: ch.color || '#0047ff' }}
-                          className="w-full h-full object-cover object-top border-[3px] rounded-full bg-slate-900 pointer-events-none"
+                          style={{ transform: ch.tokenFlip ? 'scaleX(-1)' : undefined }}
+                          className="w-full h-auto object-contain pointer-events-none select-none"
                         />
                       ) : (
-                        <svg viewBox="0 0 64 84" className="w-full h-full">
-                          <circle cx="32" cy="20" r="14" fill="#ffffff" stroke="#0a0d14" strokeWidth="3.5" />
-                          <circle cx="27" cy="18" r="2.2" fill="#0a0d14" />
-                          <circle cx="37" cy="18" r="2.2" fill="#0a0d14" />
-                          <path d="M26 24 Q32 29 38 24" fill="none" stroke="#0a0d14" strokeWidth="2.4" strokeLinecap="round" />
-                          <path d="M16 40 Q32 34 48 40 L52 80 L12 80 Z" fill={ch.color || '#0047ff'} stroke="#0a0d14" strokeWidth="3" />
-                          <polygon points="32,42 28,54 32,62 36,54" fill="#ffffff" />
-                        </svg>
+                        <div
+                          style={{ height: `${pieceW}px`, borderTopColor: ch.color || '#0047ff' }}
+                          className="w-full bg-[#0a0d14]/85 border border-white/20 border-t-4 flex flex-col items-center justify-center gap-0.5"
+                        >
+                          <span
+                            style={{ color: ch.color || '#38bdf8' }}
+                            className="font-black leading-none"
+                          >
+                            <span style={{ fontSize: `${Math.round(pieceW * 0.38)}px` }}>
+                              {String(ch.name || '?').slice(0, 1)}
+                            </span>
+                          </span>
+                          <span className="text-[8px] font-mono text-slate-400">NO IMAGE</span>
+                        </div>
                       )}
                     </div>
-                    <span
-                      style={{ borderColor: ch.color || '#0047ff' }}
-                      className="mt-1 px-2 py-0.5 bg-[#0a0d14]/90 text-white border shadow-xs text-[10px] font-black whitespace-nowrap"
-                    >
-                      {ch.name}
-                    </span>
+                    {!ch.hideTokenName && (
+                      <span
+                        style={{ borderColor: ch.color || '#0047ff' }}
+                        className="mt-0.5 px-1.5 py-px bg-[#0a0d14]/80 text-white border-b-2 text-[10px] font-black whitespace-nowrap"
+                      >
+                        {ch.name}
+                        {tokHidden && isGm ? ' (숨김)' : ''}
+                      </span>
+                    )}
+                    {/* ★ v7: 말 아래 HP · SAN 막대 (시트에서 켜기) */}
+                    {(ch.tokenBars === 'hp' || ch.tokenBars === 'hpsan') && (
+                      <div
+                        style={{ width: `${Math.max(56, Math.min(pieceW, 120))}px` }}
+                        className="mt-0.5 space-y-px pointer-events-none"
+                      >
+                        {[
+                          ['hp', 'maxHp', '#e11d48'],
+                          ...(ch.tokenBars === 'hpsan' ? [['san', 'maxSan', '#3b82f6']] : []),
+                        ].map(([k, mk, col]) => {
+                          const cur = Number(ch[k]) || 0;
+                          const mx = Number(ch[mk]) || (k === 'san' ? 99 : 1);
+                          return (
+                            <div key={k} className="relative h-2.5 bg-[#0a0d14]/85 border border-white/25 overflow-hidden">
+                              <div
+                                style={{ width: `${Math.max(0, Math.min(100, (cur / mx) * 100))}%`, backgroundColor: col }}
+                                className="h-full transition-all duration-300"
+                              />
+                              <span className="absolute inset-0 flex items-center justify-center text-[8px] font-mono font-black text-white leading-none">
+                                {k.toUpperCase()} {cur}/{mx}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                     {(ch.majorWound || Number(ch.hp) <= 0) && (
                       <span className="mt-0.5 px-1 bg-rose-600 text-white text-[9px] font-black">
                         {Number(ch.hp) <= 0 ? 'HP 0' : '중상'}
@@ -8505,7 +8939,9 @@ const unsubChars = onSnapshot(
               ================================================================== */}
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="no-board-zoom pointer-events-none absolute inset-x-4 bottom-14 z-[35] flex flex-col items-center transition-all"
+            className={`no-board-zoom pointer-events-none absolute inset-x-2 sm:inset-x-4 ${
+              bottomDockOpen ? 'bottom-14' : 'bottom-3'
+            } z-[35] flex flex-col items-center transition-all`}
           >
             <div className="w-full max-w-3xl relative">
               {speakerCutin.showStanding &&
@@ -8522,7 +8958,7 @@ const unsubChars = onSnapshot(
                       }px)`,
                       transformOrigin: 'bottom center',
                     }}
-                    className="pointer-events-none absolute bottom-[calc(100%-2px)] left-3 sm:left-6 h-56 sm:h-72 w-auto max-w-[46%] object-contain object-bottom drop-shadow-[0_6px_16px_rgba(10,13,20,0.22)] z-10 select-none"
+                    className="pointer-events-none absolute bottom-[calc(100%-2px)] left-0 sm:left-2 h-[min(46vh,420px)] sm:h-[min(66vh,680px)] w-auto max-w-[58%] object-contain object-bottom drop-shadow-[0_10px_24px_rgba(0,0,0,0.45)] z-10 select-none"
                   />
                 ) : (
                   speakerCutin.charId &&
@@ -8552,7 +8988,7 @@ const unsubChars = onSnapshot(
                   if (uiEditMode) setUiSkinModalKey('dialogueBoxBg');
                 }}
                 style={getCustomBgStyle(personalUiTheme.dialogueBoxBg, 0.94)}
-                className={`relative z-20 pointer-events-auto w-full h-[205px] sm:h-[225px] bg-white/95 backdrop-blur-md border-2 border-[#0a0d14] shadow-[8px_8px_0px_#0047ff] blueprint-cut-br flex flex-col justify-between overflow-hidden ${
+                className={`relative z-20 pointer-events-auto w-full ${dialogueCollapsed ? 'dlg-collapsed' : 'h-[clamp(140px,26vh,225px)]'} bg-white/95 backdrop-blur-md border-2 border-[#0a0d14] shadow-[8px_8px_0px_#0047ff] blueprint-cut-br flex flex-col justify-between overflow-hidden ${
                   uiEditMode
                     ? 'ring-2 ring-[#0047ff] cursor-pointer hover:ring-sky-400'
                     : ''
@@ -8590,6 +9026,18 @@ const unsubChars = onSnapshot(
                     <span className="hidden sm:inline-block w-10 h-2 blueprint-stripes opacity-70" />
                     <button
                       type="button"
+                      onClick={() => setDialogueCollapsed((v) => !v)}
+                      title={dialogueCollapsed ? '대사창 펼치기' : '대사창 접기 (이름 줄만 남김)'}
+                      className="p-1 hover:bg-white/15 text-slate-300 hover:text-white"
+                    >
+                      {dialogueCollapsed ? (
+                        <ChevronRight className="w-3.5 h-3.5 -rotate-90" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5 rotate-90" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() =>
                         setSpeakerCutin((prev) => ({ ...prev, text: '' }))
                       }
@@ -8601,12 +9049,14 @@ const unsubChars = onSnapshot(
                   </div>
                 </div>
 
-                <div className="flex-1 overflow-y-auto px-5 py-3 text-sm sm:text-[15px] leading-relaxed text-slate-900 font-semibold whitespace-pre-wrap select-text relative">
+                {!dialogueCollapsed && (
+                <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-2.5 sm:py-3 text-sm sm:text-[15px] leading-relaxed text-slate-900 font-semibold whitespace-pre-wrap select-text relative">
                   {speakerCutin.text}
                 </div>
+                )}
 
                 {/* Subtle Blueprint Footer Micro-Bar with Barcode & Spark */}
-                <div className="px-5 py-1 bg-[#f4f6fa] border-t border-slate-200 flex items-center justify-between text-[9px] font-mono text-slate-500">
+                <div className={`${dialogueCollapsed ? 'hidden' : 'hidden sm:flex'} px-5 py-1 bg-[#f4f6fa] border-t border-slate-200 items-center justify-between text-[9px] font-mono text-slate-500`}>
                   <div className="flex items-center gap-2">
                     <span className="w-2.5 h-2.5 bg-[#0047ff] blueprint-star-spark inline-block" />
                     <span>+ ARCHIVE DIALOGUE STREAM</span>
@@ -8619,6 +9069,31 @@ const unsubChars = onSnapshot(
               </div>
             </div>
           </div>
+
+          {/* ★ v7: GM 장면 미리보기 안내 */}
+          {isGm && previewSceneId && viewScene && viewScene.id !== activeSceneId && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="no-board-zoom absolute top-3 left-1/2 -translate-x-1/2 z-[41] bg-amber-400 text-amber-950 border-2 border-[#0a0d14] shadow-[4px_4px_0px_#0a0d14] px-3 py-1.5 flex items-center gap-2 text-[11px] font-black"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>미리보기: {viewScene.name} (GM 화면에만 보여요)</span>
+              <button
+                type="button"
+                onClick={() => switchActiveScene(viewScene.id)}
+                className="px-2 py-0.5 bg-[#0a0d14] text-white"
+              >
+                모두에게 전환
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewSceneId(null)}
+                className="px-2 py-0.5 bg-white/60"
+              >
+                미리보기 끝
+              </button>
+            </div>
+          )}
 
           {/* ★ v5: 선택한 맵 패널 빠른 편집 막대 (GM) */}
           {selectedPanel && (
@@ -9090,13 +9565,7 @@ const unsubChars = onSnapshot(
                                       const f = e.target.files?.[0];
                                       if (!f) return;
                                       const dataUrl =
-                                        await compressImageFileToDataUrl(
-                                          f,
-                                          320,
-                                          320,
-                                          0.82,
-                                          true
-                                        );
+                                        await storeImage(f, 'portraits', [320, 320, 0.82, true], 800);
                                       const nextPortraits = {
                                         ...turnPortraits,
                                         [entry.id]: dataUrl,
@@ -9272,6 +9741,22 @@ const unsubChars = onSnapshot(
                             }}
                             className="font-extrabold text-slate-900 bg-transparent border-b border-transparent focus:border-[#0047ff] focus:outline-none flex-1"
                           />
+                          {!isCurrent && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewSceneId((cur) => (cur === sc.id ? null : sc.id))
+                              }
+                              title="내 화면에서만 먼저 보기"
+                              className={`px-2 py-0.5 text-[10px] font-extrabold border ${
+                                previewSceneId === sc.id
+                                  ? 'bg-amber-400 text-amber-950 border-amber-500'
+                                  : 'bg-white text-slate-700 border-slate-300 hover:border-amber-500'
+                              }`}
+                            >
+                              {previewSceneId === sc.id ? '미리보는 중' : '미리보기'}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => switchActiveScene(sc.id)}
@@ -9281,7 +9766,7 @@ const unsubChars = onSnapshot(
                                 : 'bg-slate-200 hover:bg-blue-100 text-slate-800'
                             }`}
                           >
-                            {isCurrent ? '● 현재 장면' : '장면 전환'}
+                            {isCurrent ? '● 현재 장면' : '모두에게 전환'}
                           </button>
                         </div>
 
@@ -9313,13 +9798,7 @@ const unsubChars = onSnapshot(
                                 const f = e.target.files?.[0];
                                 if (!f) return;
                                 const dataUrl =
-                                  await compressImageFileToDataUrl(
-                                    f,
-                                    1200,
-                                    720,
-                                    0.78,
-                                    true
-                                  );
+                                  await storeImage(f, 'scenes', [1200, 720, 0.78, true], 3000);
                                 const updated = {
                                   ...sc,
                                   bgImageUrl: dataUrl,
@@ -9344,13 +9823,7 @@ const unsubChars = onSnapshot(
                                 const f = e.target.files?.[0];
                                 if (!f) return;
                                 const dataUrl =
-                                  await compressImageFileToDataUrl(
-                                    f,
-                                    1400,
-                                    1000,
-                                    0.8,
-                                    true
-                                  );
+                                  await storeImage(f, 'scenes', [1400, 1000, 0.8, true], 3000);
                                 const updated = {
                                   ...sc,
                                   fgImageUrl: dataUrl,
@@ -9365,6 +9838,61 @@ const unsubChars = onSnapshot(
                               }}
                             />
                           </label>
+                        </div>
+                        {/* ★ v7 장면 묶음: BGM · 말 배치 · 패널을 장면에 저장 */}
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] pt-1.5 border-t border-slate-200">
+                          <span className="font-black text-slate-500">장면 묶음</span>
+                          <select
+                            value={sc.bgmTrackId || ''}
+                            onChange={(e) => {
+                              const updated = { ...sc, bgmTrackId: e.target.value };
+                              setScenes((prev) => prev.map((x) => (x.id === sc.id ? updated : x)));
+                              syncSceneDoc(updated);
+                            }}
+                            className="bg-white border border-slate-300 px-1 py-0.5 font-bold max-w-[140px]"
+                          >
+                            <option value="">BGM 없음</option>
+                            {bgmPlaylist.map((t) => (
+                              <option key={t.id} value={t.id}>
+                                ♪ {t.title}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const layout = {};
+                              Object.values(characters).forEach((c) => {
+                                layout[c.id] = { x: c.x, y: c.y, hideToken: Boolean(c.hideToken) };
+                              });
+                              const updated = { ...sc, layout };
+                              setScenes((prev) => prev.map((x) => (x.id === sc.id ? updated : x)));
+                              syncSceneDoc(updated);
+                              showToast(`'${sc.name}'에 지금 말 위치 ${Object.keys(layout).length}개를 저장했어요.`);
+                            }}
+                            title="지금 맵에 있는 말 위치를 이 장면에 저장 (전환할 때 그대로 옮겨져요)"
+                            className="px-1.5 py-0.5 bg-white border border-slate-300 font-bold hover:border-[#0047ff]"
+                          >
+                            지금 말 위치 저장
+                          </button>
+                          {sc.layout && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const updated = { ...sc, layout: null };
+                                setScenes((prev) => prev.map((x) => (x.id === sc.id ? updated : x)));
+                                syncSceneDoc(updated);
+                              }}
+                              className="px-1.5 py-0.5 bg-white border border-slate-300 font-bold text-slate-500"
+                            >
+                              말 배치 지우기
+                            </button>
+                          )}
+                          <span className="ml-auto font-mono text-slate-500">
+                            {sc.bgmTrackId ? '♪ ' : ''}
+                            {sc.layout ? `말 ${Object.keys(sc.layout).length} · ` : ''}
+                            패널 {panels.filter((p) => p.sceneId === sc.id).length}
+                          </span>
                         </div>
                       </div>
                     );
@@ -9431,6 +9959,25 @@ const unsubChars = onSnapshot(
                       </div>
                       {isGm && (
                         <div className="flex items-center gap-1 shrink-0">
+                          {ci.keyword && (
+                            <label
+                              title="판정한 캐릭터의 스탠딩을 컷인에 함께 띄워요"
+                              className="flex items-center gap-0.5 text-[10px] font-bold text-slate-600 cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={ci.withStanding !== false}
+                                onChange={(e) => {
+                                  const next = cutinPresets.map((c) =>
+                                    c.id === ci.id ? { ...c, withStanding: e.target.checked } : c
+                                  );
+                                  setCutinPresets(next);
+                                  syncMetaDoc('cutin_presets', { cutinPresets: next });
+                                }}
+                              />
+                              스탠딩
+                            </label>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -9529,13 +10076,7 @@ const unsubChars = onSnapshot(
                           onChange={async (e) => {
                             const f = e.target.files?.[0];
                             if (!f) return;
-                            const dataUrl = await compressImageFileToDataUrl(
-                              f,
-                              800,
-                              600,
-                              0.8,
-                              true
-                            );
+                            const dataUrl = await storeImage(f, 'cutins', [800, 600, 0.8, true], 2000);
                             setNewCutinImg(dataUrl);
                           }}
                         />
@@ -10180,9 +10721,9 @@ const unsubChars = onSnapshot(
           {panelManagerOpen && isGm && (
             <PanelManagerWindow
               panels={panels.filter(
-                (p) => p.sceneId === '*' || p.sceneId === activeSceneId || (!p.sceneId && activeSceneId === scenes[0]?.id)
+                (p) => p.sceneId === '*' || p.sceneId === viewSceneId || (!p.sceneId && viewSceneId === scenes[0]?.id)
               )}
-              activeSceneId={activeSceneId}
+              activeSceneId={viewSceneId}
               focusId={selectedPanelId}
               onClose={() => setPanelManagerOpen(false)}
               onCreateFromFiles={createPanelsFromFiles}
@@ -10279,31 +10820,20 @@ const unsubChars = onSnapshot(
                           (!m.isSecret &&
                             !(Array.isArray(m.allowedSeats) && m.allowedSeats.length))
                       );
-                      const htmlRows = list
-                        .map((m) => {
-                          const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(
-                            m.senderColor || ''
-                          )
-                            ? m.senderColor
-                            : '#0047ff';
-                          return `<p style="color:${safeColor};margin:6px 0;"><span>[${escapeHtml(
-                            m.channelId || 'main'
-                          )}]</span> <b>${escapeHtml(
-                            m.senderName
-                          )}</b> : <span>${escapeHtml(m.text)}${
-                            m.diceResult
-                              ? ` → <b>${escapeHtml(
-                                  m.diceResult.total
-                                )} (${escapeHtml(m.diceResult.tier)})</b>`
-                              : ''
-                          }</span></p>`;
-                        })
-                        .join('\n');
-                      const htmlDoc = `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>${escapeHtml(
-                        roomTitle
-                      )}</title></head><body style="font-family:sans-serif;padding:20px;background:#f8fafc;"><h2>${escapeHtml(
-                        roomTitle
-                      )}</h2>${htmlRows}</body></html>`;
+                      // ★ v7: 코코포리아 로그처럼 탭별 색 · 아이콘 · 판정 배지
+                      const htmlDoc = buildSessionLogHtml({
+                        title: roomTitle,
+                        messages: list.filter(
+                          (m) => logChannelFilter === 'all' || m.channelId === logChannelFilter
+                        ),
+                        channels,
+                        iconFor: (m) => {
+                          const u =
+                            getTokenUrl(m.senderId) ||
+                            getStandingUrl(m.senderId, 'normal');
+                          return /^https:\/\//i.test(u || '') ? u : '';
+                        },
+                      });
                       const blob = new Blob([htmlDoc], {
                         type: 'text/html;charset=utf-8',
                       });
@@ -10415,7 +10945,7 @@ const unsubChars = onSnapshot(
               if (uiEditMode) setUiSkinModalKey('chatBg');
             }}
             style={getCustomBgStyle(personalUiTheme.chatBg, 0.94)}
-            className={`w-[88vw] sm:w-96 h-full bg-white border-l-2 border-[#0a0d14] flex flex-col shrink-0 z-[80] ${
+            className={`w-[88vw] sm:w-96 h-full bg-white border-l-2 border-[#0a0d14] flex flex-col shrink-0 z-[80] max-lg:absolute max-lg:right-0 max-lg:top-0 max-lg:shadow-[-8px_0_24px_rgba(0,0,0,0.35)] ${
               uiEditMode ? 'ring-2 ring-inset ring-[#0047ff] cursor-pointer' : ''
             }`}
           >
@@ -11395,13 +11925,7 @@ const unsubChars = onSnapshot(
                       const files = Array.from(e.target.files || []);
                       if (!files.length) return;
                       for (const f of files) {
-                        const dataUrl = await compressImageFileToDataUrl(
-                          f,
-                          860,
-                          860,
-                          0.78,
-                          true
-                        );
+                        const dataUrl = await storeImage(f, 'handouts', [860, 860, 0.78, true], 2400);
                         if (!dataUrl) continue;
                         if (smartEditorRef.current) {
                           smartEditorRef.current.focus();
