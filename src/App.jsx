@@ -16,7 +16,6 @@ import {
   Bell,
   Sparkles,
   Crosshair,
-  Ruler,
   Grid,
   Layers,
   BookOpen,
@@ -1007,6 +1006,18 @@ function parseAndRollChatCommand(rawInput, activeChar) {
   let trimmed = rawInput.trim();
   if (!trimmed) return { isDice: false };
 
+  // 0-a. 코코포리아식 {관찰력} {SAN} 같은 참조를 현재 값으로 바꾸기
+  if (activeChar && /\{[^}]+\}/.test(trimmed)) {
+    trimmed = trimmed.replace(/\{([^}]+)\}/g, (whole, key) => {
+      const v = resolveCharValue(activeChar, key.trim());
+      return v === null ? whole : String(v);
+    });
+  }
+
+  // 0. 코코포리아식 리소스 명령 (:HP-1d3, :SAN-1, :MP+2, :행운=50)
+  const resourceCmd = parseResourceCommand(trimmed, activeChar);
+  if (resourceCmd) return resourceCmd;
+
   // 1. Shortcut @SkillName or @StatName -> convert to CC{bp}<={targetVal} [{label}]
   const skillMatch = trimmed.match(
     /^@([^\s]+)(?:\s+([bp]?[+-]?\d+))?(?:\s+(.*))?$/i
@@ -1266,6 +1277,10 @@ function parseAndRollChatCommand(rawInput, activeChar) {
       },
     };
   }
+
+  // 8. 여러 항 주사위: /r 1d3+1d4+2
+  const multiDice = parseMultiDiceCommand(trimmed);
+  if (multiDice) return multiDice;
 
   return { isDice: false };
 }
@@ -2431,6 +2446,2037 @@ function TurnOrderHUD({
 }
 
 /* ============================================================================
+   ★ v5 ADDITIONS: CoC 7e SHEET (ROLL20 STYLE), RESOURCE GAUGES, MAP PANELS,
+   CCFOLIA JSON HELPERS, CHAT PALETTE HELPERS
+   ============================================================================ */
+const COC_STAT_KEYS = ['STR', 'CON', 'SIZ', 'DEX', 'APP', 'INT', 'POW', 'EDU'];
+const COC_STAT_LABELS = {
+  STR: '근력',
+  CON: '건강',
+  SIZ: '크기',
+  DEX: '민첩',
+  APP: '외모',
+  INT: '지능',
+  POW: '정신',
+  EDU: '교육',
+};
+
+// CoC 7판 기본 기능 목록 (기본치). 함수형 기본치는 특성치로 계산
+const COC_DEFAULT_SKILLS = [
+  ['회계', 5],
+  ['인류학', 1],
+  ['감정', 5],
+  ['고고학', 1],
+  ['예술/공예', 5],
+  ['매혹', 15],
+  ['오르기', 20],
+  ['신용', 0],
+  ['크툴루 신화', 0],
+  ['변장', 5],
+  ['회피', (st) => Math.floor((Number(st.DEX) || 0) / 2)],
+  ['자동차 운전', 20],
+  ['전기 수리', 10],
+  ['말재주', 5],
+  ['근접전(격투)', 25],
+  ['사격(권총)', 20],
+  ['사격(라이플/산탄총)', 25],
+  ['응급처치', 30],
+  ['역사', 5],
+  ['위협', 15],
+  ['도약', 20],
+  ['외국어', 1],
+  ['모국어', (st) => Number(st.EDU) || 0],
+  ['법률', 5],
+  ['자료조사', 20],
+  ['듣기', 20],
+  ['열쇠공', 1],
+  ['기계 수리', 10],
+  ['의학', 1],
+  ['자연', 10],
+  ['항법', 10],
+  ['오컬트', 5],
+  ['중장비 조작', 1],
+  ['설득', 10],
+  ['조종', 1],
+  ['정신분석', 1],
+  ['심리학', 10],
+  ['승마', 5],
+  ['과학', 1],
+  ['손재주', 10],
+  ['관찰력', 25],
+  ['은밀행동', 20],
+  ['생존술', 10],
+  ['수영', 20],
+  ['투척', 20],
+  ['추적', 10],
+];
+
+const COC_BACKSTORY_FIELDS = [
+  ['description', '외모 묘사'],
+  ['ideology', '사상 / 신념'],
+  ['people', '중요한 인물'],
+  ['locations', '의미 있는 장소'],
+  ['possessions', '소중한 소지품'],
+  ['traits', '특징'],
+  ['injuries', '부상 / 흉터'],
+  ['phobias', '공포증 / 집착'],
+  ['tomes', '마도서 · 주문 · 아티팩트'],
+  ['encounters', '기묘한 존재와의 조우'],
+];
+
+const RESOURCE_KEY_MAP = {
+  HP: 'hp',
+  체력: 'hp',
+  내구력: 'hp',
+  MP: 'mp',
+  마력: 'mp',
+  SAN: 'san',
+  이성: 'san',
+  正気度: 'san',
+  SAN値: 'san',
+  LUCK: 'luck',
+  행운: 'luck',
+  운: 'luck',
+  幸運: 'luck',
+};
+const RESOURCE_LABELS = { hp: 'HP', mp: 'MP', san: 'SAN', luck: '행운' };
+const RESOURCE_MAX_KEYS = { hp: 'maxHp', mp: 'maxMp', san: 'maxSan' };
+
+/** {관찰력}, {SAN}, {STR}, {DB} 같은 이름으로 캐릭터 값을 찾기 */
+function resolveCharValue(ch, key) {
+  if (!ch || !key) return null;
+  const resKey = RESOURCE_KEY_MAP[key] || RESOURCE_KEY_MAP[key.toUpperCase()];
+  if (resKey) return Number(ch[resKey]) || 0;
+  const up = key.toUpperCase();
+  if (ch.stats && ch.stats[up] !== undefined) return Number(ch.stats[up]) || 0;
+  if (up === 'DB') return computeCoc7eDerivedStats(ch.stats).db.replace(/^\+/, '');
+  if (up === 'MOV') return ch.movOverride || computeCoc7eDerivedStats(ch.stats).mov;
+  const sk = (ch.skills || []).find((x) => x.name === key);
+  if (sk) return Number(sk.value) || 0;
+  return null;
+}
+
+/** 1d3+1d4+2 처럼 여러 항이 섞인 주사위 식을 굴림 */
+function rollDiceTerms(expr) {
+  const clean = String(expr || '').replace(/\s+/g, '');
+  if (!/^[+-]?(\d*d\d+|\d+)([+-](\d*d\d+|\d+))*$/i.test(clean)) return null;
+  const terms = clean.match(/[+-]?(\d*d\d+|\d+)/gi) || [];
+  let total = 0;
+  let diceTermCount = 0;
+  let firstSides = null;
+  let firstRolls = [];
+  const parts = [];
+  terms.forEach((t, idx) => {
+    const sign = t.startsWith('-') ? -1 : 1;
+    const body = t.replace(/^[+-]/, '');
+    const prefix = sign < 0 ? '-' : idx > 0 ? '+' : '';
+    const m = body.match(/^(\d*)d(\d+)$/i);
+    if (m) {
+      diceTermCount += 1;
+      const c = Math.min(20, Math.max(1, parseInt(m[1] || '1', 10)));
+      const s = Math.min(1000, Math.max(2, parseInt(m[2], 10)));
+      const rs = [];
+      for (let i = 0; i < c; i++) rs.push(Math.floor(Math.random() * s) + 1);
+      total += sign * rs.reduce((a, b) => a + b, 0);
+      parts.push(`${prefix}${c}d${s}(${rs.join(',')})`);
+      if (firstSides === null) {
+        firstSides = s;
+        firstRolls = rs;
+      }
+    } else {
+      const n = parseInt(body, 10) || 0;
+      total += sign * n;
+      parts.push(`${prefix}${n}`);
+    }
+  });
+  return {
+    total,
+    detail: parts.join(''),
+    diceTermCount,
+    termCount: terms.length,
+    firstSides,
+    firstRolls,
+  };
+}
+
+/** 코코포리아식 리소스 명령 :HP-1d3 / :SAN-1 / :MP+2 / :행운=50 */
+function parseResourceCommand(trimmed, activeChar) {
+  const m = trimmed.match(/^[:：]([^\s+\-=]+)\s*([+\-=])\s*([0-9dD+\-]+)(?:\s+(.*))?$/);
+  if (!m || !activeChar) return null;
+  const rawKey = m[1].trim();
+  const key = RESOURCE_KEY_MAP[rawKey] || RESOURCE_KEY_MAP[rawKey.toUpperCase()];
+  if (!key) return null;
+  const op = m[2];
+  const res = rollDiceTerms(m[3]);
+  if (!res) return null;
+  const cur = Number(activeChar[key]) || 0;
+  const maxKey = RESOURCE_MAX_KEYS[key];
+  const maxVal = maxKey
+    ? Number(activeChar[maxKey]) || (key === 'san' ? 99 : 999)
+    : 99;
+  let next = op === '=' ? res.total : op === '+' ? cur + res.total : cur - res.total;
+  next = Math.max(0, Math.min(maxVal, next));
+  const delta = next - cur;
+  const label = RESOURCE_LABELS[key];
+  const note = m[4] ? ` [${m[4]}]` : '';
+  let warn = '';
+  if (key === 'san' && delta <= -5) warn = ' [일시적 광기 판정 필요]';
+  if (key === 'hp' && delta < 0 && -delta >= Math.floor((Number(activeChar.maxHp) || 10) / 2))
+    warn = ' [중상]';
+  if (key === 'hp' && next === 0) warn = ' [HP 0]';
+  const singleDie = res.diceTermCount === 1 && res.termCount === 1;
+  return {
+    isDice: singleDie,
+    resourcePatch: { key, value: next, delta },
+    diceResult: {
+      formula: `:${label}${op}${m[3]} → ${res.detail}${note}`,
+      total: res.total,
+      rolls: singleDie ? res.firstRolls : undefined,
+      tier: `${label} ${cur} → ${next}${warn}`,
+      success: null,
+      badgeColor: delta < 0 ? '#dc2626' : delta > 0 ? '#16a34a' : '#64748b',
+      dieSides: res.firstSides || 6,
+    },
+  };
+}
+
+/** /r 1d3+1d4 처럼 여러 항 주사위 (3D 없이 결과 카드만) */
+function parseMultiDiceCommand(trimmed) {
+  const m = trimmed.match(/^\/r(?:oll)?\s+([0-9dD+\-]+)(?:\s+(.*))?$/i);
+  if (!m) return null;
+  const res = rollDiceTerms(m[1]);
+  if (!res || res.termCount < 2) return null;
+  return {
+    isDice: false,
+    diceResult: {
+      formula: `${m[1]}${m[2] ? ` [${m[2]}]` : ''} → ${res.detail}`,
+      total: res.total,
+      tier: '',
+      success: null,
+      badgeColor: '#0047ff',
+      dieSides: res.firstSides || 6,
+    },
+  };
+}
+
+/** 코코포리아 캐릭터 클립보드 JSON → 시트 데이터 */
+function parseCcfoliaCharacterJson(text) {
+  const parsed = JSON.parse(String(text || '').trim());
+  const d = parsed && parsed.data ? parsed.data : parsed;
+  if (!d || typeof d !== 'object') throw new Error('invalid');
+  const params = Array.isArray(d.params) ? d.params : [];
+  const paramMap = {};
+  params.forEach((p) => {
+    const lbl = String(p?.label || '').trim();
+    if (lbl) paramMap[lbl] = p.value;
+  });
+  const stats = {};
+  const skills = [];
+  params.forEach((p) => {
+    const label = String(p?.label || '').trim();
+    const v = parseInt(p?.value, 10);
+    if (!label || isNaN(v)) return;
+    const k = label.toUpperCase();
+    if (COC_STAT_KEYS.includes(k)) stats[k] = v;
+    else skills.push({ name: label, value: v, checked: false });
+  });
+  const commands = String(d.commands || '');
+  commands.split('\n').forEach((line) => {
+    const m = line.match(/CC[BP]?[+-]?\d*\s*<=\s*(\{[^}]+\}|\d+)\s*(.*)$/i);
+    if (!m) return;
+    let val = parseInt(m[1], 10);
+    let nm = '';
+    if (m[1].startsWith('{')) {
+      const ref = m[1].slice(1, -1).trim();
+      val = parseInt(paramMap[ref], 10);
+      nm = ref;
+    }
+    const tail = (m[2] || '').trim();
+    const bracket = tail.match(/[【\[]([^】\]]+)[】\]]/);
+    if (bracket) nm = bracket[1].trim();
+    else if (!nm) nm = tail;
+    if (!nm || isNaN(val)) return;
+    if (COC_STAT_KEYS.includes(nm.toUpperCase())) return;
+    if (!skills.some((s) => s.name === nm)) skills.push({ name: nm, value: val, checked: false });
+  });
+  const res = {};
+  (Array.isArray(d.status) ? d.status : []).forEach((st) => {
+    const raw = String(st?.label || '').trim();
+    const key = RESOURCE_KEY_MAP[raw] || RESOURCE_KEY_MAP[raw.toUpperCase()];
+    if (!key) return;
+    const v = parseInt(st.value, 10);
+    const mx = parseInt(st.max, 10);
+    if (!isNaN(v)) res[key] = v;
+    if (!isNaN(mx) && RESOURCE_MAX_KEYS[key]) res[RESOURCE_MAX_KEYS[key]] = mx;
+  });
+  const iconUrl = /^https?:\/\//i.test(String(d.iconUrl || '')) ? d.iconUrl : '';
+  return {
+    name: d.name ? String(d.name) : '',
+    color: /^#[0-9a-fA-F]{3,8}$/.test(String(d.color || '')) ? d.color : '',
+    memo: d.memo ? String(d.memo) : '',
+    stats,
+    skills,
+    res,
+    chatPalette: commands,
+    iconUrl,
+  };
+}
+
+/** 시트 → 코코포리아 캐릭터 클립보드 JSON */
+function buildCcfoliaCharacterJson(ch) {
+  const st = ch.stats || {};
+  return JSON.stringify({
+    kind: 'character',
+    data: {
+      name: ch.name || '',
+      memo: ch.memo || '',
+      initiative: Number(st.DEX) || 0,
+      color: ch.color || '#0047ff',
+      status: [
+        { label: 'HP', value: Number(ch.hp) || 0, max: Number(ch.maxHp) || 0 },
+        { label: 'MP', value: Number(ch.mp) || 0, max: Number(ch.maxMp) || 0 },
+        { label: 'SAN', value: Number(ch.san) || 0, max: Number(ch.maxSan) || 99 },
+        { label: '행운', value: Number(ch.luck) || 0, max: 99 },
+      ],
+      params: [
+        ...COC_STAT_KEYS.map((k) => ({ label: k, value: String(Number(st[k]) || 0) })),
+        ...(ch.skills || []).map((s) => ({ label: s.name, value: String(Number(s.value) || 0) })),
+      ],
+      commands:
+        ch.chatPalette ||
+        [
+          'CC<={SAN} 【SAN 체크】',
+          ...(ch.skills || []).map((s) => `CC<={${s.name}} 【${s.name}】`),
+        ].join('\n'),
+    },
+  });
+}
+
+/** 캐릭터의 채팅 팔레트 줄 목록 (등록이 없으면 기능치로 자동 생성) */
+function getChatPaletteLines(ch) {
+  if (!ch) return [];
+  const custom = String(ch.chatPalette || '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (custom.length > 0) return custom;
+  return [
+    '1d100',
+    '@이성',
+    '@운',
+    ...COC_STAT_KEYS.map((k) => `@${k}`),
+    ...(ch.skills || []).map((s) => `@${s.name}`),
+    ':HP-1d3',
+    ':SAN-1',
+    '/san 0/1d3',
+  ];
+}
+
+function mergeCcfoliaSkills(existing, incoming) {
+  const next = [...(existing || [])];
+  (incoming || []).forEach((sk) => {
+    const idx = next.findIndex((s) => s.name === sk.name);
+    if (idx >= 0) next[idx] = { ...next[idx], value: sk.value };
+    else next.push(sk);
+  });
+  return next;
+}
+
+function upsertById(list, item) {
+  if (!item || !item.id) return list;
+  const idx = list.findIndex((x) => x.id === item.id);
+  if (idx < 0) return [...list, item];
+  const next = [...list];
+  next[idx] = { ...next[idx], ...item };
+  return next;
+}
+
+/** 스탠딩 문서 { id: 'charId__exprId', charId, exprId, url } 를 맵에 반영 */
+function applyStandingDoc(prev, d, removed) {
+  if (!d) return prev;
+  let charId = d.charId;
+  let exprId = d.exprId;
+  if ((!charId || !exprId) && d.id && String(d.id).includes('__')) {
+    [charId, exprId] = String(d.id).split('__');
+  }
+  if (!charId || !exprId) return prev;
+  const cur = { ...(prev[charId] || {}) };
+  if (removed || !d.url) delete cur[exprId];
+  else cur[exprId] = d.url;
+  return { ...prev, [charId]: cur };
+}
+
+/** 숫자 입력: 입력 중 빈 칸/마이너스 허용, 유효한 숫자일 때만 반영 */
+function NumInput({ value, onCommit, disabled, className = '', min, max, title }) {
+  const [draft, setDraft] = useState(String(value ?? ''));
+  const focusedRef = useRef(false);
+  useEffect(() => {
+    if (!focusedRef.current) setDraft(String(value ?? ''));
+  }, [value]);
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      title={title}
+      disabled={disabled}
+      value={draft}
+      onFocus={(e) => {
+        focusedRef.current = true;
+        e.target.select();
+      }}
+      onBlur={() => {
+        focusedRef.current = false;
+        setDraft(String(value ?? ''));
+      }}
+      onChange={(e) => {
+        const raw = e.target.value.replace(/[^0-9-]/g, '');
+        setDraft(raw);
+        if (/^-?\d+$/.test(raw)) {
+          let n = parseInt(raw, 10);
+          if (min !== undefined) n = Math.max(min, n);
+          if (max !== undefined) n = Math.min(max, n);
+          onCommit(n);
+        }
+      }}
+      className={`text-center font-mono font-black bg-slate-50 border border-slate-300 focus:outline-none focus:border-[#0047ff] disabled:opacity-80 ${className}`}
+    />
+  );
+}
+
+function RoundStepButton({ children, onClick, tone = 'plus', title }) {
+  return (
+    <button
+      type="button"
+      title={title}
+      onClick={onClick}
+      className={`w-6 h-6 shrink-0 rounded-full border-2 font-black text-sm leading-none flex items-center justify-center transition active:scale-90 ${
+        tone === 'plus'
+          ? 'bg-emerald-500 border-emerald-700 text-white hover:bg-emerald-400'
+          : 'bg-rose-500 border-rose-700 text-white hover:bg-rose-400'
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function DiceButton({ onClick, title, disabled }) {
+  return (
+    <button
+      type="button"
+      title={title}
+      disabled={disabled}
+      onClick={onClick}
+      className="w-6 h-6 shrink-0 rounded-full bg-[#0047ff] border-2 border-[#0a0d14] text-white text-[11px] flex items-center justify-center hover:bg-blue-500 disabled:opacity-30 disabled:cursor-not-allowed active:scale-90"
+    >
+      🎲
+    </button>
+  );
+}
+
+/** Roll20 시트식 현재/최대 리소스 칸 (HP · SAN · MP · 행운) */
+function ResourceGauge({
+  label,
+  en,
+  accent = '#0047ff',
+  value,
+  max,
+  onSet,
+  onSetMax,
+  canEdit,
+  onRoll,
+  rollTitle,
+  maxLabel = '최대',
+  fixedMax,
+  children,
+}) {
+  const v = Number(value) || 0;
+  const m = fixedMax !== undefined ? fixedMax : Number(max) || 0;
+  const pct = m > 0 ? Math.max(0, Math.min(100, (v / m) * 100)) : 0;
+  const clampSet = (n) => onSet(Math.max(0, m > 0 ? Math.min(m, n) : n));
+  return (
+    <div className="bg-white border-2 border-slate-300 flex flex-col min-w-0">
+      <div
+        style={{ borderBottomColor: accent }}
+        className="px-2 py-1 bg-[#0a0d14] text-white border-b-2 flex items-center justify-between gap-1"
+      >
+        <span className="text-[11px] font-black tracking-tight">{label}</span>
+        <span className="text-[9px] font-mono text-slate-400 uppercase">{en}</span>
+      </div>
+      <div className="px-2 pt-2 pb-1 flex items-center gap-1.5">
+        {canEdit && (
+          <RoundStepButton tone="minus" title={`${label} -1`} onClick={() => clampSet(v - 1)}>
+            −
+          </RoundStepButton>
+        )}
+        <div className="flex-1 min-w-0 flex items-end justify-center gap-1">
+          <div className="flex flex-col items-center min-w-0">
+            <NumInput
+              value={v}
+              disabled={!canEdit}
+              onCommit={(n) => onSet(Math.max(0, n))}
+              className="w-12 h-8 text-base"
+            />
+            <span className="text-[9px] font-bold text-slate-400 mt-0.5">현재</span>
+          </div>
+          <span className="text-slate-400 font-black pb-4">/</span>
+          <div className="flex flex-col items-center min-w-0">
+            {fixedMax !== undefined || !onSetMax ? (
+              <div className="w-11 h-8 flex items-center justify-center font-mono font-black text-[13px] text-slate-500 bg-slate-100 border border-slate-200">
+                {m}
+              </div>
+            ) : (
+              <NumInput
+                value={m}
+                disabled={!canEdit}
+                min={1}
+                onCommit={(n) => onSetMax(Math.max(1, n))}
+                className="w-11 h-8 text-[13px] text-slate-600"
+              />
+            )}
+            <span className="text-[9px] font-bold text-slate-400 mt-0.5">{maxLabel}</span>
+          </div>
+        </div>
+        {canEdit && (
+          <RoundStepButton tone="plus" title={`${label} +1`} onClick={() => clampSet(v + 1)}>
+            +
+          </RoundStepButton>
+        )}
+        {onRoll && <DiceButton onClick={onRoll} title={rollTitle} disabled={!canEdit} />}
+      </div>
+      <div className="mx-2 mb-2 h-1.5 bg-slate-200 overflow-hidden">
+        <div
+          style={{ width: `${pct}%`, backgroundColor: accent }}
+          className="h-full transition-all duration-300"
+        />
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function SheetSection({ title, en, right, children, className = '' }) {
+  return (
+    <section className={`bg-white border-2 border-slate-300 min-w-0 ${className}`}>
+      <div className="px-2.5 py-1 bg-[#0a0d14] text-white flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="text-[11px] font-black truncate">{title}</span>
+          {en && <span className="text-[9px] font-mono text-slate-400 uppercase">{en}</span>}
+        </div>
+        {right}
+      </div>
+      <div className="p-2">{children}</div>
+    </section>
+  );
+}
+
+function SheetField({ label, value, onChange, disabled, placeholder, className = '' }) {
+  return (
+    <label className={`flex items-center gap-1.5 min-w-0 ${className}`}>
+      <span className="text-[10px] font-extrabold text-slate-500 shrink-0 w-14">{label}</span>
+      <input
+        type="text"
+        disabled={disabled}
+        value={value || ''}
+        placeholder={placeholder}
+        onChange={(e) => onChange(e.target.value)}
+        className="flex-1 min-w-0 bg-slate-50 border-b border-slate-300 px-1.5 py-0.5 text-[12px] font-bold text-slate-900 focus:outline-none focus:border-[#0047ff]"
+      />
+    </label>
+  );
+}
+
+const SHEET_TABS = [
+  { id: 'main', label: '기본' },
+  { id: 'skills', label: '기능' },
+  { id: 'combat', label: '전투 · 소지품' },
+  { id: 'story', label: '배경' },
+  { id: 'standing', label: '표정 · 스탠딩' },
+  { id: 'palette', label: '채팅 팔레트' },
+  { id: 'import', label: '불러오기' },
+];
+
+/** Roll20 CoC 7th Edition 시트 스타일 탐사자 시트 창 */
+function CocSheetWindow({
+  char,
+  characters,
+  canEdit,
+  isGm,
+  onClose,
+  onSelectChar,
+  onPatch,
+  onRoll,
+  onSetExpression,
+  getStandingUrl,
+  getTokenUrl,
+  onUploadStanding,
+  onUploadExpressionsBulk,
+  onRemoveStanding,
+  onUploadToken,
+  onRemoveToken,
+  onAddChar,
+  onDeleteChar,
+  onImportCcfolia,
+  showToast,
+  initialTab = 'main',
+}) {
+  const [tab, setTab] = useState(initialTab);
+  const [skillQuery, setSkillQuery] = useState('');
+  const [newSkillName, setNewSkillName] = useState('');
+  const [newSkillValue, setNewSkillValue] = useState(50);
+  const [newExprLabel, setNewExprLabel] = useState('');
+  const [importText, setImportText] = useState('');
+  const st = char.stats || {};
+  const derived = computeCoc7eDerivedStats(st);
+  const info = char.info || {};
+  const story = char.backstory || {};
+  const gear = char.gear || {};
+  const mythos =
+    Number((char.skills || []).find((s) => s.name === '크툴루 신화')?.value) || 0;
+  const dodge = (char.skills || []).find((s) => s.name === '회피');
+  const exprList = char.expressions?.length
+    ? char.expressions
+    : [{ id: 'normal', label: '기본' }];
+  const curExpr = char.expression || 'normal';
+  const portrait = getStandingUrl(char.id, curExpr);
+  const tokenUrl = getTokenUrl(char.id);
+
+  const setStat = (k, n) => onPatch({ stats: { ...st, [k]: n } });
+  const setSkills = (next) => onPatch({ skills: next });
+  const roll = (cmd) => canEdit && onRoll(cmd);
+
+  const filteredSkills = (char.skills || [])
+    .map((sk, idx) => ({ sk, idx }))
+    .filter(({ sk }) => !skillQuery.trim() || sk.name.includes(skillQuery.trim()));
+
+  return (
+    <MapFloatingWindow
+      title={`탐사자 시트 · ${char.name}${!canEdit ? ' (열람 전용)' : ''}`}
+      icon={<FileText className="w-3.5 h-3.5 text-sky-400" />}
+      initialPos={{ x: 300, y: 64 }}
+      initialWidth={820}
+      onClose={onClose}
+      headerExtra={
+        <div className="flex items-center gap-1">
+          <select
+            value={char.id}
+            onChange={(e) => onSelectChar(e.target.value)}
+            className="bg-slate-900 text-white border border-[#0047ff] px-1.5 py-0.5 text-[10px] font-bold max-w-[150px]"
+          >
+            {characters.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name} ({String(c.ownerSeat || '').toUpperCase()})
+              </option>
+            ))}
+          </select>
+          {isGm && (
+            <button
+              type="button"
+              onClick={onAddChar}
+              title="새 캐릭터 추가"
+              className="p-1 bg-[#0047ff] text-white"
+            >
+              <UserPlus className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+      }
+    >
+      <div className="space-y-2.5">
+        {/* 헤더: 초상 + 이름 + 직업 */}
+        <div className="flex items-stretch gap-2.5">
+          <div
+            style={{ borderColor: char.color || '#0047ff' }}
+            className="w-20 h-24 shrink-0 border-2 bg-slate-100 overflow-hidden flex items-center justify-center"
+          >
+            {portrait || tokenUrl ? (
+              <img
+                src={portrait || tokenUrl}
+                alt={char.name}
+                className="w-full h-full object-cover object-top"
+              />
+            ) : (
+              <span
+                style={{ color: char.color || '#0047ff' }}
+                className="text-2xl font-black"
+              >
+                {String(char.name || '?').slice(0, 1)}
+              </span>
+            )}
+          </div>
+          <div className="flex-1 min-w-0 flex flex-col justify-between gap-1">
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                disabled={!canEdit}
+                value={char.name || ''}
+                onChange={(e) => onPatch({ name: e.target.value })}
+                className="flex-1 min-w-0 bg-white border-2 border-slate-300 px-2 py-1 font-black text-base text-slate-900 focus:outline-none focus:border-[#0047ff]"
+              />
+              <input
+                type="color"
+                disabled={!canEdit}
+                value={char.color || '#0047ff'}
+                onChange={(e) => onPatch({ color: e.target.value })}
+                title="캐릭터 색"
+                className="w-8 h-8 shrink-0"
+              />
+              {isGm && (
+                <select
+                  value={char.ownerSeat}
+                  onChange={(e) => onPatch({ ownerSeat: e.target.value })}
+                  className="bg-white border border-slate-300 px-1.5 py-1 text-[10px] font-bold"
+                >
+                  {SEAT_LIST.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      소유: {s.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {isGm && characters.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (window.confirm(`'${char.name}' 캐릭터를 삭제할까요?`)) onDeleteChar();
+                  }}
+                  title="캐릭터 삭제"
+                  className="p-1.5 text-slate-400 hover:text-rose-600"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {exprList.map((ex) => (
+                <button
+                  key={ex.id}
+                  type="button"
+                  disabled={!canEdit}
+                  onClick={() => onSetExpression(char.id, ex.id)}
+                  className={`px-2 py-0.5 text-[10px] font-extrabold border transition ${
+                    curExpr === ex.id
+                      ? 'bg-[#0047ff] text-white border-[#0047ff]'
+                      : 'bg-white text-slate-600 border-slate-300 hover:border-[#0047ff]'
+                  }`}
+                >
+                  {ex.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* 탭 */}
+        <div className="flex flex-wrap bg-[#0a0d14] p-1 gap-0.5 font-extrabold text-[11px]">
+          {SHEET_TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`px-2.5 py-1 transition ${
+                tab === t.id ? 'bg-[#0047ff] text-white' : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {tab === 'main' && (
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              <SheetSection title="탐사자 정보" en="Investigator Info">
+                <div className="space-y-1">
+                  <SheetField
+                    label="플레이어"
+                    disabled={!canEdit}
+                    value={info.player}
+                    onChange={(v) => onPatch({ info: { ...info, player: v } })}
+                  />
+                  <SheetField
+                    label="직업"
+                    disabled={!canEdit}
+                    value={char.occupation}
+                    onChange={(v) => onPatch({ occupation: v })}
+                  />
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <SheetField
+                      label="나이"
+                      disabled={!canEdit}
+                      value={info.age}
+                      onChange={(v) => onPatch({ info: { ...info, age: v } })}
+                    />
+                    <SheetField
+                      label="성별"
+                      disabled={!canEdit}
+                      value={info.sex}
+                      onChange={(v) => onPatch({ info: { ...info, sex: v } })}
+                    />
+                  </div>
+                  <SheetField
+                    label="거주지"
+                    disabled={!canEdit}
+                    value={info.residence}
+                    onChange={(v) => onPatch({ info: { ...info, residence: v } })}
+                  />
+                  <SheetField
+                    label="출생지"
+                    disabled={!canEdit}
+                    value={info.birthplace}
+                    onChange={(v) => onPatch({ info: { ...info, birthplace: v } })}
+                  />
+                </div>
+              </SheetSection>
+
+              <SheetSection
+                title="특성치"
+                en="Characteristics"
+                right={
+                  <span className="text-[10px] font-mono text-sky-300">
+                    이동력 {char.movOverride || derived.mov}
+                  </span>
+                }
+              >
+                <div className="grid grid-cols-3 gap-1.5">
+                  {COC_STAT_KEYS.map((k) => {
+                    const val = Number(st[k]) || 0;
+                    return (
+                      <div
+                        key={k}
+                        className="flex items-center gap-1 bg-slate-50 border border-slate-200 px-1 py-1"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => roll(`@${k}`)}
+                          disabled={!canEdit}
+                          title={`${COC_STAT_LABELS[k]} 판정`}
+                          className="w-9 text-left leading-none disabled:cursor-default"
+                        >
+                          <span className="block font-mono font-black text-[12px] text-[#0047ff]">
+                            {k}
+                          </span>
+                          <span className="block text-[9px] font-bold text-slate-400">
+                            {COC_STAT_LABELS[k]}
+                          </span>
+                        </button>
+                        <NumInput
+                          value={val}
+                          disabled={!canEdit}
+                          min={0}
+                          onCommit={(n) => setStat(k, n)}
+                          className="w-10 h-7 text-sm"
+                        />
+                        <div className="flex flex-col text-[9px] font-mono font-bold text-slate-500 leading-tight">
+                          <span title="어려운 성공 (1/2)">{Math.floor(val / 2)}</span>
+                          <span title="극단적 성공 (1/5)">{Math.floor(val / 5)}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <div className="flex items-center gap-1 bg-blue-50 border border-[#0047ff]/40 px-1 py-1">
+                    <span className="w-9 leading-none">
+                      <span className="block font-mono font-black text-[12px] text-[#0047ff]">MOV</span>
+                      <span className="block text-[9px] font-bold text-slate-400">이동력</span>
+                    </span>
+                    <NumInput
+                      value={char.movOverride || derived.mov}
+                      disabled={!canEdit}
+                      min={1}
+                      onCommit={(n) => onPatch({ movOverride: n })}
+                      className="w-10 h-7 text-sm"
+                    />
+                  </div>
+                </div>
+              </SheetSection>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+              <ResourceGauge
+                label="내구력"
+                en="Hit Points"
+                accent="#e11d48"
+                value={char.hp}
+                max={char.maxHp}
+                canEdit={canEdit}
+                onSet={(n) => {
+                  const cur = Number(char.hp) || 0;
+                  const loss = cur - n;
+                  const half = Math.floor((Number(char.maxHp) || 10) / 2);
+                  const major = loss > 0 && loss >= half;
+                  onPatch({ hp: n, ...(major ? { majorWound: true } : {}) });
+                  if (major) showToast(`⚠️ 한 번에 ${loss} 피해: [중상] 상태가 되었습니다.`);
+                }}
+                onSetMax={(n) => onPatch({ maxHp: n })}
+              >
+                <div className="px-2 pb-1.5 flex items-center justify-between text-[10px] font-bold">
+                  <label className="flex items-center gap-1 text-rose-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={!canEdit}
+                      checked={Boolean(char.majorWound)}
+                      onChange={(e) => onPatch({ majorWound: e.target.checked })}
+                    />
+                    중상
+                  </label>
+                  <label className="flex items-center gap-1 text-slate-600 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={!canEdit}
+                      checked={Boolean(char.dying)}
+                      onChange={(e) => onPatch({ dying: e.target.checked })}
+                    />
+                    빈사
+                  </label>
+                </div>
+              </ResourceGauge>
+
+              <ResourceGauge
+                label="이성"
+                en="Sanity"
+                accent="#0047ff"
+                value={char.san}
+                max={char.maxSan}
+                maxLabel="최대"
+                canEdit={canEdit}
+                onSet={(n) => onPatch({ san: n })}
+                onSetMax={(n) => onPatch({ maxSan: n })}
+                onRoll={() => roll('@이성')}
+                rollTitle="이성 판정"
+              >
+                <div className="px-2 pb-1.5 space-y-1 text-[10px] font-bold">
+                  <div className="flex items-center justify-between text-slate-500">
+                    <span>
+                      시작 이성{' '}
+                      <span className="font-mono text-slate-800">
+                        {char.sanStart ?? (Number(st.POW) || 0)}
+                      </span>
+                    </span>
+                    <span title="99 - 크툴루 신화">
+                      상한 <span className="font-mono text-slate-800">{99 - mythos}</span>
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <label className="flex items-center gap-1 text-amber-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={!canEdit}
+                        checked={Boolean(char.tempInsane)}
+                        onChange={(e) => onPatch({ tempInsane: e.target.checked })}
+                      />
+                      일시적 광기
+                    </label>
+                    <label className="flex items-center gap-1 text-rose-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={!canEdit}
+                        checked={Boolean(char.indefInsane)}
+                        onChange={(e) => onPatch({ indefInsane: e.target.checked })}
+                      />
+                      장기적 광기
+                    </label>
+                  </div>
+                </div>
+              </ResourceGauge>
+
+              <ResourceGauge
+                label="마력"
+                en="Magic Points"
+                accent="#6366f1"
+                value={char.mp}
+                max={char.maxMp}
+                canEdit={canEdit}
+                onSet={(n) => onPatch({ mp: n })}
+                onSetMax={(n) => onPatch({ maxMp: n })}
+              />
+
+              <ResourceGauge
+                label="행운"
+                en="Luck"
+                accent="#059669"
+                value={char.luck}
+                fixedMax={99}
+                canEdit={canEdit}
+                onSet={(n) => onPatch({ luck: n })}
+                onRoll={() => roll('@운')}
+                rollTitle="행운 판정"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-center">
+              {[
+                ['피해 보너스', 'Damage Bonus', derived.db],
+                ['체격', 'Build', derived.build],
+                ['회피', 'Dodge', dodge ? `${dodge.value}%` : `${Math.floor((Number(st.DEX) || 0) / 2)}%`],
+                ['크툴루 신화', 'Mythos', `${mythos}%`],
+              ].map(([lb, en, val]) => (
+                <div key={lb} className="bg-white border-2 border-slate-300">
+                  <div className="px-1 py-0.5 bg-[#0a0d14] text-white text-[10px] font-black">
+                    {lb} <span className="text-[8px] font-mono text-slate-400">{en}</span>
+                  </div>
+                  <div className="py-1 font-mono font-black text-sm text-slate-900">{val}</div>
+                </div>
+              ))}
+            </div>
+
+            {canEdit && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-extrabold">
+                <span className="text-slate-500">자동 계산:</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const mx = derived.autoMaxHp;
+                    onPatch({ maxHp: mx, hp: Math.min(Number(char.hp) || mx, mx) });
+                  }}
+                  className="px-2 py-0.5 bg-slate-100 hover:bg-blue-50 border border-slate-300"
+                >
+                  최대 HP = (CON+SIZ)/10 → {derived.autoMaxHp}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const mx = Math.max(1, Math.floor((Number(st.POW) || 0) / 5));
+                    onPatch({ maxMp: mx, mp: Math.min(Number(char.mp) || mx, mx) });
+                  }}
+                  className="px-2 py-0.5 bg-slate-100 hover:bg-blue-50 border border-slate-300"
+                >
+                  최대 MP = POW/5 → {Math.max(1, Math.floor((Number(st.POW) || 0) / 5))}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onPatch({ sanStart: Number(st.POW) || 0, maxSan: 99 - mythos })}
+                  className="px-2 py-0.5 bg-slate-100 hover:bg-blue-50 border border-slate-300"
+                >
+                  시작 이성 = POW, 최대 = 99 − 신화
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'skills' && (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                type="text"
+                value={skillQuery}
+                onChange={(e) => setSkillQuery(e.target.value)}
+                placeholder="기능 검색..."
+                className="flex-1 min-w-[120px] bg-white border border-slate-300 px-2 py-1 text-[11px]"
+              />
+              {canEdit && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const have = new Set((char.skills || []).map((s) => s.name));
+                      const add = COC_DEFAULT_SKILLS.filter(([nm]) => !have.has(nm)).map(
+                        ([nm, base]) => ({
+                          name: nm,
+                          value: typeof base === 'function' ? base(st) : base,
+                          checked: false,
+                          base: true,
+                        })
+                      );
+                      setSkills([...(char.skills || []), ...add]);
+                      showToast(`기본 기능 ${add.length}개를 추가했습니다.`);
+                    }}
+                    className="px-2 py-1 bg-[#0a0d14] text-white text-[10px] font-extrabold"
+                  >
+                    기본 기능 목록 채우기
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSkills(
+                        [...(char.skills || [])].sort((a, b) => a.name.localeCompare(b.name, 'ko'))
+                      )
+                    }
+                    className="px-2 py-1 bg-slate-200 text-slate-800 text-[10px] font-extrabold"
+                  >
+                    가나다순
+                  </button>
+                </>
+              )}
+            </div>
+            <div className="text-[10px] text-slate-500 font-bold">
+              이름을 누르면 판정합니다. 체크는 성장 표시, 오른쪽 숫자는 어려운(½) / 극단적(⅕) 기준치예요.
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1 max-h-[46vh] overflow-y-auto pr-1">
+              {filteredSkills.map(({ sk, idx }) => {
+                const val = Number(sk.value) || 0;
+                return (
+                  <div
+                    key={`${sk.name}-${idx}`}
+                    className="group flex items-center gap-1 bg-white border border-slate-200 px-1.5 py-1 min-w-0"
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={!canEdit}
+                      checked={Boolean(sk.checked)}
+                      title="성장 체크"
+                      onChange={(e) => {
+                        const next = [...char.skills];
+                        next[idx] = { ...sk, checked: e.target.checked };
+                        setSkills(next);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => roll(`@${sk.name}`)}
+                      disabled={!canEdit}
+                      title={`${sk.name} 판정`}
+                      className="flex-1 min-w-0 text-left text-[11px] font-extrabold text-slate-800 hover:text-[#0047ff] truncate disabled:cursor-default"
+                    >
+                      {sk.name}
+                    </button>
+                    <NumInput
+                      value={val}
+                      disabled={!canEdit}
+                      min={0}
+                      onCommit={(n) => {
+                        const next = [...char.skills];
+                        next[idx] = { ...sk, value: n };
+                        setSkills(next);
+                      }}
+                      className="w-10 h-6 text-[12px]"
+                    />
+                    <span className="w-9 text-[9px] font-mono text-slate-400 text-right leading-tight">
+                      {Math.floor(val / 2)}/{Math.floor(val / 5)}
+                    </span>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        title="기능 삭제"
+                        onClick={() => setSkills(char.skills.filter((_, i) => i !== idx))}
+                        className="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-rose-600"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            {canEdit && (
+              <div className="flex items-center gap-1 pt-1 border-t border-slate-200">
+                <input
+                  type="text"
+                  value={newSkillName}
+                  onChange={(e) => setNewSkillName(e.target.value)}
+                  placeholder="새 기능 이름 (예: 사진술)"
+                  className="flex-1 bg-white border border-slate-300 px-2 py-1 text-[11px]"
+                />
+                <NumInput
+                  value={newSkillValue}
+                  onCommit={setNewSkillValue}
+                  min={0}
+                  className="w-14 h-7 text-[12px]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nm = newSkillName.trim();
+                    if (!nm) return;
+                    setSkills([...(char.skills || []), { name: nm, value: newSkillValue, checked: false }]);
+                    setNewSkillName('');
+                  }}
+                  className="px-2.5 py-1 bg-[#0047ff] text-white font-bold text-[11px]"
+                >
+                  + 기능
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'combat' && (
+          <div className="space-y-2.5">
+            <SheetSection
+              title="무기"
+              en="Weapons"
+              right={
+                canEdit && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onPatch({
+                        weapons: [
+                          ...(char.weapons || []),
+                          {
+                            id: `wp-${Date.now()}`,
+                            name: '새 무기',
+                            skill: '근접전(격투)',
+                            damage: '1d3+DB',
+                            range: '',
+                            attacks: '1',
+                            ammo: '',
+                            malf: '',
+                          },
+                        ],
+                      })
+                    }
+                    className="px-2 py-0.5 bg-[#0047ff] text-white text-[10px] font-extrabold"
+                  >
+                    + 무기
+                  </button>
+                )
+              }
+            >
+              {(char.weapons || []).length === 0 ? (
+                <div className="text-[11px] text-slate-400 font-bold py-2 text-center">
+                  등록된 무기가 없어요. 맨손 격투는 1d3+DB 로 굴리면 됩니다.
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {(char.weapons || []).map((wp, wi) => {
+                    const skillVal =
+                      Number((char.skills || []).find((s) => s.name === wp.skill)?.value) ||
+                      Number(wp.skillValue) ||
+                      0;
+                    const setWp = (patch) => {
+                      const next = [...char.weapons];
+                      next[wi] = { ...wp, ...patch };
+                      onPatch({ weapons: next });
+                    };
+                    const dmgExpr = String(wp.damage || '1d3')
+                      .replace(/\s+/g, '')
+                      .replace(/\+?DB/i, () => {
+                        const db = String(derived.db);
+                        if (db === '0') return '';
+                        return db.startsWith('-') || db.startsWith('+') ? db : `+${db}`;
+                      });
+                    return (
+                      <div key={wp.id || wi} className="border border-slate-200 bg-slate-50 p-1.5 space-y-1">
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="text"
+                            disabled={!canEdit}
+                            value={wp.name || ''}
+                            onChange={(e) => setWp({ name: e.target.value })}
+                            className="flex-1 min-w-0 bg-white border border-slate-300 px-1.5 py-0.5 text-[12px] font-black"
+                          />
+                          <select
+                            disabled={!canEdit}
+                            value={wp.skill || ''}
+                            onChange={(e) => setWp({ skill: e.target.value })}
+                            className="bg-white border border-slate-300 px-1 py-0.5 text-[10px] font-bold max-w-[130px]"
+                          >
+                            <option value="">기능 선택</option>
+                            {(char.skills || []).map((s) => (
+                              <option key={s.name} value={s.name}>
+                                {s.name} ({s.value}%)
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={!canEdit}
+                            onClick={() => roll(`CC<=${skillVal} ${wp.name} 명중`)}
+                            className="px-2 py-0.5 bg-[#0a0d14] text-white text-[10px] font-extrabold disabled:opacity-40"
+                          >
+                            명중 {skillVal}%
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!canEdit}
+                            onClick={() => roll(`/r ${dmgExpr || '1'} ${wp.name} 피해`)}
+                            className="px-2 py-0.5 bg-rose-600 text-white text-[10px] font-extrabold disabled:opacity-40"
+                          >
+                            피해 {dmgExpr}
+                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onPatch({ weapons: char.weapons.filter((_, i) => i !== wi) })
+                              }
+                              className="text-slate-400 hover:text-rose-600"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-5 gap-1 text-[10px]">
+                          {[
+                            ['damage', '피해'],
+                            ['range', '사거리'],
+                            ['attacks', '공격 횟수'],
+                            ['ammo', '장탄'],
+                            ['malf', '고장'],
+                          ].map(([key, lb]) => (
+                            <label key={key} className="flex flex-col">
+                              <span className="font-bold text-slate-400">{lb}</span>
+                              <input
+                                type="text"
+                                disabled={!canEdit}
+                                value={wp[key] || ''}
+                                onChange={(e) => setWp({ [key]: e.target.value })}
+                                className="bg-white border border-slate-300 px-1 py-0.5 font-mono font-bold"
+                              />
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </SheetSection>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              <SheetSection title="소지품" en="Gear & Possessions">
+                <textarea
+                  rows={6}
+                  disabled={!canEdit}
+                  value={gear.items || ''}
+                  onChange={(e) => onPatch({ gear: { ...gear, items: e.target.value } })}
+                  placeholder="손전등, 수첩, 만년필..."
+                  className="w-full bg-slate-50 border border-slate-300 p-1.5 text-[12px] leading-relaxed"
+                />
+              </SheetSection>
+              <SheetSection title="재산" en="Cash & Assets">
+                <div className="space-y-1">
+                  <SheetField
+                    label="소비 수준"
+                    disabled={!canEdit}
+                    value={gear.spending}
+                    onChange={(v) => onPatch({ gear: { ...gear, spending: v } })}
+                  />
+                  <SheetField
+                    label="현금"
+                    disabled={!canEdit}
+                    value={gear.cash}
+                    onChange={(v) => onPatch({ gear: { ...gear, cash: v } })}
+                  />
+                  <SheetField
+                    label="자산"
+                    disabled={!canEdit}
+                    value={gear.assets}
+                    onChange={(v) => onPatch({ gear: { ...gear, assets: v } })}
+                  />
+                </div>
+              </SheetSection>
+            </div>
+          </div>
+        )}
+
+        {tab === 'story' && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {COC_BACKSTORY_FIELDS.map(([key, lb]) => (
+              <SheetSection key={key} title={lb}>
+                <textarea
+                  rows={3}
+                  disabled={!canEdit}
+                  value={story[key] || ''}
+                  onChange={(e) => onPatch({ backstory: { ...story, [key]: e.target.value } })}
+                  className="w-full bg-slate-50 border border-slate-300 p-1.5 text-[12px] leading-relaxed"
+                />
+              </SheetSection>
+            ))}
+            <SheetSection title="메모" en="Memo" className="md:col-span-2">
+              <textarea
+                rows={4}
+                disabled={!canEdit}
+                value={char.memo || ''}
+                onChange={(e) => onPatch({ memo: e.target.value })}
+                className="w-full bg-slate-50 border border-slate-300 p-1.5 text-[12px] leading-relaxed"
+              />
+            </SheetSection>
+          </div>
+        )}
+
+        {tab === 'standing' && (
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-white p-2 border border-slate-200">
+              <label className="flex items-center gap-1.5 font-bold text-slate-700 cursor-pointer text-[11px]">
+                <input
+                  type="checkbox"
+                  disabled={!canEdit}
+                  checked={char.showCutinStanding !== false}
+                  onChange={(e) => onPatch({ showCutinStanding: e.target.checked })}
+                />
+                대사창 옆에 스탠딩 띄우기
+              </label>
+              {canEdit && (
+                <label className="px-2.5 py-1 bg-[#0a0d14] hover:bg-slate-800 text-white text-[10px] font-extrabold cursor-pointer">
+                  이미지 여러 장 → 표정 한 번에 추가
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      const files = Array.from(e.target.files || []);
+                      e.target.value = '';
+                      if (files.length) onUploadExpressionsBulk(files);
+                    }}
+                  />
+                </label>
+              )}
+            </div>
+            <div className="text-[10px] text-slate-500 font-bold">
+              카드를 누르면 바로 그 표정으로 바뀌어요. 등록한 이미지는 방에 있는 모두에게 보입니다. 파일 이름이 표정 이름이 돼요.
+            </div>
+
+            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-[46vh] overflow-y-auto pr-1">
+              {exprList.map((ex) => {
+                const url = getStandingUrl(char.id, ex.id, true);
+                const isCur = curExpr === ex.id;
+                return (
+                  <div
+                    key={ex.id}
+                    className={`group relative border-2 bg-white flex flex-col ${
+                      isCur ? 'border-[#0047ff] shadow-[3px_3px_0px_#0047ff]' : 'border-slate-200'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      disabled={!canEdit}
+                      onClick={() => onSetExpression(char.id, ex.id)}
+                      className="aspect-[3/4] bg-slate-100 overflow-hidden flex items-center justify-center"
+                    >
+                      {url ? (
+                        <img src={url} alt={ex.label} className="w-full h-full object-cover object-top" />
+                      ) : (
+                        <span style={{ color: char.color || '#0047ff' }} className="text-[11px] font-black">
+                          이미지 없음
+                        </span>
+                      )}
+                    </button>
+                    <div className="px-1 py-1 flex items-center gap-1">
+                      <input
+                        type="text"
+                        disabled={!canEdit}
+                        value={ex.label}
+                        onChange={(e) =>
+                          onPatch({
+                            expressions: exprList.map((x) =>
+                              x.id === ex.id ? { ...x, label: e.target.value } : x
+                            ),
+                          })
+                        }
+                        className="flex-1 min-w-0 bg-transparent text-[11px] font-extrabold text-slate-900 focus:outline-none focus:bg-slate-50"
+                      />
+                      {isCur && <span className="text-[9px] font-black text-[#0047ff]">●</span>}
+                    </div>
+                    {canEdit && (
+                      <div className="absolute top-1 right-1 flex flex-col gap-1 opacity-0 group-hover:opacity-100 transition">
+                        <label
+                          title={url ? '이미지 교체' : '이미지 등록'}
+                          className="p-1 bg-[#0047ff] text-white cursor-pointer"
+                        >
+                          <ImageIcon className="w-3 h-3" />
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = '';
+                              if (f) onUploadStanding(char.id, ex.id, f);
+                            }}
+                          />
+                        </label>
+                        {exprList.length > 1 && (
+                          <button
+                            type="button"
+                            title="표정 삭제"
+                            onClick={() => {
+                              const remain = exprList.filter((x) => x.id !== ex.id);
+                              onPatch({
+                                expressions: remain,
+                                ...(isCur ? { expression: remain[0]?.id || 'normal' } : {}),
+                              });
+                              onRemoveStanding(char.id, ex.id);
+                            }}
+                            className="p-1 bg-rose-600 text-white"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {canEdit && (
+              <div className="flex items-center gap-1 pt-1 border-t border-slate-200">
+                <input
+                  type="text"
+                  value={newExprLabel}
+                  onChange={(e) => setNewExprLabel(e.target.value)}
+                  placeholder="새 표정 이름 (예: 미소, 분노)"
+                  className="flex-1 bg-white border border-slate-300 px-2 py-1 text-[11px]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const lb = newExprLabel.trim();
+                    if (!lb) return;
+                    onPatch({ expressions: [...exprList, { id: `expr-${Date.now()}`, label: lb }] });
+                    setNewExprLabel('');
+                  }}
+                  className="px-2.5 py-1 bg-[#0047ff] text-white font-bold text-[11px]"
+                >
+                  + 표정 추가
+                </button>
+              </div>
+            )}
+
+            <SheetSection title="대사창 스탠딩 위치 · 맵 토큰" en="Display">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px] font-bold">
+                <div className="space-y-1.5">
+                  <label className="flex items-center gap-2">
+                    <span className="w-14 text-slate-500">크기</span>
+                    <input
+                      type="range"
+                      min="0.5"
+                      max="2"
+                      step="0.05"
+                      disabled={!canEdit}
+                      value={char.hudZoom || 1}
+                      onChange={(e) => onPatch({ hudZoom: Number(e.target.value) })}
+                      className="flex-1"
+                    />
+                    <span className="w-10 font-mono">{Math.round((char.hudZoom || 1) * 100)}%</span>
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <span className="w-14 text-slate-500">높이</span>
+                    <input
+                      type="range"
+                      min="-200"
+                      max="200"
+                      step="2"
+                      disabled={!canEdit}
+                      value={char.hudOffsetY || 0}
+                      onChange={(e) => onPatch({ hudOffsetY: Number(e.target.value) })}
+                      className="flex-1"
+                    />
+                    <span className="w-10 font-mono">{char.hudOffsetY || 0}px</span>
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <span className="w-14 text-slate-500">토큰 크기</span>
+                    <input
+                      type="range"
+                      min="0.5"
+                      max="3"
+                      step="0.1"
+                      disabled={!canEdit}
+                      value={char.tokenScale || 1}
+                      onChange={(e) => onPatch({ tokenScale: Number(e.target.value) })}
+                      className="flex-1"
+                    />
+                    <span className="w-10 font-mono">{Math.round((char.tokenScale || 1) * 100)}%</span>
+                  </label>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="w-16 h-16 border-2 border-slate-300 bg-slate-100 overflow-hidden flex items-center justify-center shrink-0">
+                    {tokenUrl ? (
+                      <img src={tokenUrl} alt="token" className="w-full h-full object-cover" />
+                    ) : (
+                      <span className="text-[9px] text-slate-400 text-center px-1">
+                        토큰 이미지 없음 (스탠딩 얼굴 사용)
+                      </span>
+                    )}
+                  </div>
+                  {canEdit && (
+                    <div className="flex flex-col gap-1">
+                      <label className="px-2 py-1 bg-[#0047ff] text-white text-[10px] font-extrabold cursor-pointer">
+                        맵 토큰 이미지 등록
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = '';
+                            if (f) onUploadToken(char.id, f);
+                          }}
+                        />
+                      </label>
+                      {tokenUrl && (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveToken(char.id)}
+                          className="px-2 py-1 bg-slate-200 text-slate-700 text-[10px] font-extrabold"
+                        >
+                          토큰 이미지 지우기
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </SheetSection>
+          </div>
+        )}
+
+        {tab === 'palette' && (
+          <div className="space-y-2">
+            <div className="text-[11px] text-slate-600 leading-relaxed">
+              한 줄에 명령 하나씩 적어 두면, 채팅창의 <b>팔레트</b>에 버튼으로 떠요. 한 번 누르면 입력칸에 들어가고, 두 번 누르면 바로 굴립니다. 비워 두면 기능치로 자동으로 만들어져요.
+            </div>
+            <textarea
+              rows={12}
+              disabled={!canEdit}
+              value={char.chatPalette || ''}
+              onChange={(e) => onPatch({ chatPalette: e.target.value })}
+              placeholder={getChatPaletteLines({ ...char, chatPalette: '' }).slice(0, 12).join('\n')}
+              className="w-full bg-white border border-slate-300 p-2 font-mono text-[12px] leading-relaxed"
+            />
+            <div className="grid grid-cols-2 gap-1 text-[10px] font-mono text-slate-600 bg-slate-50 border border-slate-200 p-2">
+              <span>@관찰력 · 기능 판정</span>
+              <span>CCB&lt;=60 · 보너스 판정</span>
+              <span>:HP-1d3 · HP 감소</span>
+              <span>:SAN-1 · 이성 감소</span>
+              <span>:MP+2 · MP 회복</span>
+              <span>:행운=50 · 값 지정</span>
+              <span>/san 1/1d6 · 이성 판정</span>
+              <span>/r 1d3+1d4 · 피해 굴림</span>
+            </div>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => onPatch({ chatPalette: getChatPaletteLines({ ...char, chatPalette: '' }).join('\n') })}
+                className="px-2.5 py-1 bg-slate-200 text-slate-800 text-[10px] font-extrabold"
+              >
+                기능치로 팔레트 다시 만들기
+              </button>
+            )}
+          </div>
+        )}
+
+        {tab === 'import' && (
+          <div className="space-y-2">
+            <p className="text-[11px] text-slate-600 leading-relaxed">
+              코코포리아에서 복사한 캐릭터 JSON(<span className="font-mono">kind: character</span>)을 붙여 넣으면 이름, 색, HP·MP·SAN, 특성치, 기능치, 채팅 팔레트까지 채워져요.
+            </p>
+            <textarea
+              rows={6}
+              value={importText}
+              onChange={(e) => setImportText(e.target.value)}
+              placeholder='{"kind":"character","data":{"name":"탐사자","status":[...],"params":[...],"commands":"..."}}'
+              className="w-full bg-white border border-slate-300 p-2 font-mono text-[11px]"
+            />
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const txt = await navigator.clipboard.readText();
+                    setImportText(txt || '');
+                  } catch {
+                    showToast('클립보드를 읽을 수 없어요. 입력칸에 직접 붙여 넣어 주세요.');
+                  }
+                }}
+                className="px-2.5 py-1.5 bg-slate-200 text-slate-800 font-bold text-[11px]"
+              >
+                클립보드에서 붙여넣기
+              </button>
+              <button
+                type="button"
+                disabled={!canEdit || !importText.trim()}
+                onClick={() => {
+                  if (onImportCcfolia(importText, 'overwrite')) setImportText('');
+                }}
+                className="flex-1 py-1.5 bg-[#0a0d14] hover:bg-slate-800 disabled:bg-slate-300 text-white font-bold text-[11px]"
+              >
+                현재 시트에 덮어쓰기
+              </button>
+              <button
+                type="button"
+                disabled={!importText.trim()}
+                onClick={() => {
+                  if (onImportCcfolia(importText, 'new')) setImportText('');
+                }}
+                className="flex-1 py-1.5 bg-[#0047ff] hover:bg-blue-600 disabled:bg-slate-300 text-white font-bold text-[11px]"
+              >
+                + 새 캐릭터로 추가
+              </button>
+            </div>
+            <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-600">이 시트를 코코포리아 형식으로 복사할 수도 있어요.</span>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(buildCcfoliaCharacterJson(char));
+                    showToast('코코포리아 캐릭터 JSON을 클립보드에 복사했습니다.');
+                  } catch {
+                    showToast('클립보드에 복사하지 못했어요.');
+                  }
+                }}
+                className="px-2.5 py-1.5 bg-slate-200 text-slate-800 font-bold text-[11px] shrink-0"
+              >
+                코코포리아 JSON 복사
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </MapFloatingWindow>
+  );
+}
+
+/* ----------------------------------------------------------------------------
+   MAP PANELS (코코포리아식 스크린 · 마커 패널)
+   ---------------------------------------------------------------------------- */
+function loadImageSize(src) {
+  return new Promise((resolve) => {
+    if (!src) return resolve({ w: 400, h: 300 });
+    const img = new window.Image();
+    img.onload = () => resolve({ w: img.naturalWidth || 400, h: img.naturalHeight || 300 });
+    img.onerror = () => resolve({ w: 400, h: 300 });
+    img.src = src;
+  });
+}
+
+const MapPanelsLayer = React.memo(function MapPanelsLayer({
+  panels,
+  isGm,
+  boardZoom,
+  snap,
+  selectedId,
+  onSelect,
+  onCommit,
+  onOpenManager,
+}) {
+  const [live, setLive] = useState(null);
+  const snapVal = (v, ev) => (snap && !ev.altKey ? Math.round(v / 20) * 20 : Math.round(v));
+
+  const startDrag = (e, p, mode) => {
+    e.stopPropagation();
+    e.preventDefault();
+    onSelect(p.id);
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const orig = { x: p.x, y: p.y, w: p.w, h: p.h };
+    const ratio = orig.w / Math.max(1, orig.h);
+    let last = orig;
+    let raf = 0;
+    const onMove = (mv) => {
+      const dx = (mv.clientX - sx) / boardZoom;
+      const dy = (mv.clientY - sy) / boardZoom;
+      if (mode === 'move') {
+        last = { ...orig, x: snapVal(orig.x + dx, mv), y: snapVal(orig.y + dy, mv) };
+      } else {
+        let w = Math.max(20, snapVal(orig.w + dx, mv));
+        let h = Math.max(20, snapVal(orig.h + dy, mv));
+        if (mv.shiftKey) h = Math.max(20, Math.round(w / ratio));
+        last = { ...orig, w, h };
+      }
+      if (!raf) {
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          setLive({ id: p.id, ...last });
+        });
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (raf) cancelAnimationFrame(raf);
+      setLive(null);
+      if (last.x !== orig.x || last.y !== orig.y || last.w !== orig.w || last.h !== orig.h) {
+        onCommit(p.id, { x: last.x, y: last.y, w: last.w, h: last.h });
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  return (
+    <>
+      {panels.map((p) => {
+        const geo = live && live.id === p.id ? live : p;
+        const interactive = isGm && !p.locked;
+        const selected = isGm && selectedId === p.id;
+        return (
+          <div
+            key={p.id}
+            onPointerDown={interactive ? (e) => startDrag(e, p, 'move') : undefined}
+            onDoubleClick={interactive ? () => onOpenManager(p.id) : undefined}
+            style={{
+              left: `${geo.x}px`,
+              top: `${geo.y}px`,
+              width: `${geo.w}px`,
+              height: `${geo.h}px`,
+              zIndex: p.z || 0,
+              opacity: p.hidden ? 0.45 : p.opacity ?? 1,
+              pointerEvents: interactive ? 'auto' : 'none',
+            }}
+            className={`token-item absolute select-none ${
+              interactive ? 'cursor-move' : ''
+            } ${selected ? 'outline outline-2 outline-[#38bdf8] outline-offset-2' : ''}`}
+          >
+            {p.imageUrl ? (
+              <img
+                src={p.imageUrl}
+                alt={p.title || ''}
+                draggable={false}
+                className="w-full h-full object-fill pointer-events-none"
+              />
+            ) : (
+              <div className="w-full h-full bg-slate-900/60 border border-dashed border-sky-300" />
+            )}
+            {p.hidden && isGm && (
+              <span className="absolute top-1 left-1 px-1 bg-[#0a0d14] text-amber-300 text-[9px] font-black">
+                GM 전용
+              </span>
+            )}
+            {selected && interactive && (
+              <div
+                onPointerDown={(e) => startDrag(e, p, 'resize')}
+                title="크기 조절 (Shift: 비율 유지, Alt: 자유)"
+                style={{ transform: `scale(${1 / boardZoom})`, transformOrigin: 'bottom right' }}
+                className="absolute -right-1.5 -bottom-1.5 w-4 h-4 bg-[#38bdf8] border-2 border-[#0a0d14] cursor-nwse-resize"
+              />
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+});
+
+/** GM 전용 맵 패널(스크린/마커) 관리 창 */
+function PanelManagerWindow({
+  panels,
+  activeSceneId,
+  focusId,
+  onClose,
+  onCreateFromFiles,
+  onCreateFromUrl,
+  onPatch,
+  onDelete,
+  onDuplicate,
+  onReplaceImage,
+}) {
+  const [urlDraft, setUrlDraft] = useState('');
+  const [newLayer, setNewLayer] = useState('back');
+  const sorted = [...panels].sort((a, b) => {
+    if ((a.layer || 'back') !== (b.layer || 'back')) return a.layer === 'front' ? -1 : 1;
+    return (b.z || 0) - (a.z || 0);
+  });
+  return (
+    <MapFloatingWindow
+      title="맵 패널 · 스크린 관리 (GM)"
+      icon={<Layers className="w-3.5 h-3.5 text-sky-400" />}
+      initialPos={{ x: 340, y: 80 }}
+      initialWidth={480}
+      onClose={onClose}
+    >
+      <div className="space-y-2.5">
+        <div className="p-2 bg-white border border-slate-200 space-y-1.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-extrabold">
+            <span className="text-slate-500">새 패널 위치</span>
+            {[
+              ['back', '배경 패널 (토큰 아래)'],
+              ['front', '스크린 (토큰 위)'],
+            ].map(([id, lb]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setNewLayer(id)}
+                className={`px-2 py-0.5 border ${
+                  newLayer === id
+                    ? 'bg-[#0047ff] text-white border-[#0047ff]'
+                    : 'bg-white text-slate-600 border-slate-300'
+                }`}
+              >
+                {lb}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <label className="px-2.5 py-1.5 bg-[#0047ff] hover:bg-blue-600 text-white text-[11px] font-extrabold cursor-pointer shrink-0">
+              + 이미지 파일로 추가
+              <input
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  const files = Array.from(e.target.files || []);
+                  e.target.value = '';
+                  if (files.length) onCreateFromFiles(files, newLayer);
+                }}
+              />
+            </label>
+            <input
+              type="text"
+              value={urlDraft}
+              onChange={(e) => setUrlDraft(e.target.value)}
+              placeholder="또는 이미지 주소 (https://...)"
+              className="flex-1 min-w-0 bg-white border border-slate-300 px-2 py-1 text-[11px]"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const u = urlDraft.trim();
+                if (!/^https?:\/\//i.test(u)) return;
+                onCreateFromUrl(u, newLayer);
+                setUrlDraft('');
+              }}
+              className="px-2 py-1 bg-[#0a0d14] text-white text-[11px] font-extrabold shrink-0"
+            >
+              추가
+            </button>
+          </div>
+          <div className="text-[10px] text-slate-500 leading-snug">
+            맵에서 패널을 끌어 옮기고, 오른쪽 아래 모서리로 크기를 바꿔요 (Shift 비율 유지, Alt 격자 무시). 잠근 패널은 클릭되지 않아서 그 위로 맵을 움직일 수 있어요.
+          </div>
+        </div>
+
+        <div className="space-y-1.5 max-h-[52vh] overflow-y-auto pr-1">
+          {sorted.length === 0 && (
+            <div className="text-center text-[11px] text-slate-400 font-bold py-4">
+              이 장면에 패널이 없어요.
+            </div>
+          )}
+          {sorted.map((p) => (
+            <div
+              key={p.id}
+              className={`p-1.5 border-2 bg-white flex gap-2 ${
+                focusId === p.id ? 'border-[#0047ff]' : 'border-slate-200'
+              }`}
+            >
+              <div className="w-16 h-12 bg-slate-100 border border-slate-200 overflow-hidden shrink-0">
+                {p.imageUrl && <img src={p.imageUrl} alt="" className="w-full h-full object-cover" />}
+              </div>
+              <div className="flex-1 min-w-0 space-y-1">
+                <div className="flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={p.title || ''}
+                    placeholder="패널 이름"
+                    onChange={(e) => onPatch(p.id, { title: e.target.value })}
+                    className="flex-1 min-w-0 bg-slate-50 border border-slate-200 px-1.5 py-0.5 text-[11px] font-extrabold"
+                  />
+                  <span
+                    className={`px-1 text-[9px] font-black ${
+                      p.layer === 'front' ? 'bg-amber-400 text-amber-950' : 'bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {p.layer === 'front' ? '스크린' : '배경'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1 text-[10px] font-extrabold">
+                  <button
+                    type="button"
+                    onClick={() => onPatch(p.id, { locked: !p.locked })}
+                    className={`px-1.5 py-0.5 border flex items-center gap-0.5 ${
+                      p.locked ? 'bg-[#0a0d14] text-white border-[#0a0d14]' : 'bg-white border-slate-300'
+                    }`}
+                  >
+                    {p.locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                    {p.locked ? '잠김' : '잠금'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onPatch(p.id, { hidden: !p.hidden })}
+                    className={`px-1.5 py-0.5 border flex items-center gap-0.5 ${
+                      p.hidden ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-white border-slate-300'
+                    }`}
+                  >
+                    {p.hidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                    {p.hidden ? 'GM만' : '공개'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onPatch(p.id, { layer: p.layer === 'front' ? 'back' : 'front' })}
+                    className="px-1.5 py-0.5 border bg-white border-slate-300"
+                  >
+                    {p.layer === 'front' ? '배경으로' : '스크린으로'}
+                  </button>
+                  <button
+                    type="button"
+                    title="앞으로"
+                    onClick={() => onPatch(p.id, { z: (p.z || 0) + 1 })}
+                    className="px-1.5 py-0.5 border bg-white border-slate-300"
+                  >
+                    ▲
+                  </button>
+                  <button
+                    type="button"
+                    title="뒤로"
+                    onClick={() => onPatch(p.id, { z: (p.z || 0) - 1 })}
+                    className="px-1.5 py-0.5 border bg-white border-slate-300"
+                  >
+                    ▼
+                  </button>
+                  <label className="px-1.5 py-0.5 border bg-white border-slate-300 cursor-pointer">
+                    교체
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        if (f) onReplaceImage(p.id, f);
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => onPatch(p.id, { x: 0, y: 0, w: 1800, h: 1200 })}
+                    className="px-1.5 py-0.5 border bg-white border-slate-300"
+                  >
+                    맵 전체
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onPatch(p.id, { sceneId: p.sceneId === '*' ? activeSceneId : '*' })
+                    }
+                    className={`px-1.5 py-0.5 border ${
+                      p.sceneId === '*' ? 'bg-blue-50 border-[#0047ff] text-[#0047ff]' : 'bg-white border-slate-300'
+                    }`}
+                  >
+                    {p.sceneId === '*' ? '모든 장면' : '이 장면만'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDuplicate(p)}
+                    className="px-1.5 py-0.5 border bg-white border-slate-300"
+                  >
+                    복제
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDelete(p.id)}
+                    className="px-1.5 py-0.5 border bg-rose-50 text-rose-700 border-rose-200"
+                  >
+                    삭제
+                  </button>
+                </div>
+                <label className="flex items-center gap-1.5 text-[10px] font-bold text-slate-500">
+                  투명도
+                  <input
+                    type="range"
+                    min="0.1"
+                    max="1"
+                    step="0.05"
+                    value={p.opacity ?? 1}
+                    onChange={(e) => onPatch(p.id, { opacity: Number(e.target.value) })}
+                    className="flex-1"
+                  />
+                  <span className="font-mono w-8">{Math.round((p.opacity ?? 1) * 100)}%</span>
+                </label>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </MapFloatingWindow>
+  );
+}
+
+/* ============================================================================
    MAIN APPLICATION COMPONENT
    ============================================================================ */
 export default function App() {
@@ -2501,11 +4547,23 @@ export default function App() {
   // Active Character & Sheet Window State
   const [activeCharId, setActiveCharId] = useState('char-ho1');
   const [sheetWindowOpen, setSheetWindowOpen] = useState(false);
-  const [sheetTab, setSheetTab] = useState('stats');
-  const [newExprLabel, setNewExprLabel] = useState('');
-  const [newSkillName, setNewSkillName] = useState('');
-  const [newSkillValue, setNewSkillValue] = useState(50);
-  const [cocImportJson, setCocImportJson] = useState('');
+  // ★ v5: 시트 창은 발언 캐릭터와 따로 (다른 사람 시트 열람 가능)
+  const [sheetCharId, setSheetCharId] = useState(null);
+  const [sheetOpenNonce, setSheetOpenNonce] = useState(0);
+  const [sheetInitialTab, setSheetInitialTab] = useState('main');
+  // ★ v5: 방 전체에 공유되는 스탠딩/토큰 이미지 { charId: { exprId: url } }
+  const [sharedStandings, setSharedStandings] = useState({});
+  // ★ v5: 코코포리아식 맵 패널
+  const [panels, setPanels] = useState([]);
+  const [panelManagerOpen, setPanelManagerOpen] = useState(false);
+  const [selectedPanelId, setSelectedPanelId] = useState(null);
+  // ★ v5: 채팅 표시 개수 제한 (긴 세션 최적화)
+  const [chatRenderLimit, setChatRenderLimit] = useState(150);
+  const [logExcludeSecret, setLogExcludeSecret] = useState(true);
+  const [zoomImageUrl, setZoomImageUrl] = useState('');
+  // ★ v5: 핸드아웃 '전원에게 띄우기' 수신 처리 (구독 콜백에서 최신 상태 사용)
+  const receiveHandoutPushRef = useRef(() => {});
+  const lastHandoutPushIdRef = useRef(null);
 
   // Personal Vault (Isolated per user in IndexedDB)
   const [personalStandings, setPersonalStandings] = useState({});
@@ -2523,16 +4581,13 @@ export default function App() {
   const [cinemaFocusMode, setCinemaFocusMode] = useState(false);
   const [gameThemeEnabled, setGameThemeEnabled] = useState(true);
 
-  // Board Camera, Tools, Pings, Ruler
+  // Board Camera, Tools, Pings
   const [boardZoom, setBoardZoom] = useState(1);
   const [boardPan, setBoardPan] = useState({ x: 0, y: 0 });
-  const [showGrid, setShowGrid] = useState(true);
   const [activeTool, setActiveTool] = useState('select');
   const [mapPings, setMapPings] = useState([]);
-  const [rulerLine, setRulerLine] = useState(null);
   const [selectedTokenId, setSelectedTokenId] = useState(null);
   const [draggingTokenId, setDraggingTokenId] = useState(null);
-  const lastDragSyncTsRef = useRef(0);
 
   // Handouts & Highlighter State
   const [handoutFilter, setHandoutFilter] = useState('all');
@@ -2753,6 +4808,8 @@ export default function App() {
                 if (cached.gmSecretNotes) setGmSecretNotes(cached.gmSecretNotes);
                 if (cached.gmChecklist) setGmChecklist(cached.gmChecklist);
                 if (cached.bgmPlaylist) setBgmPlaylist(cached.bgmPlaylist);
+                if (Array.isArray(cached.panels)) setPanels(cached.panels);
+                if (cached.sharedStandings) setSharedStandings(cached.sharedStandings);
             }
             roomCacheLoadedRef.current = roomId;
         })();
@@ -2784,8 +4841,10 @@ export default function App() {
         gmSecretNotes,
         gmChecklist,
         bgmPlaylist,
+        panels,
+        sharedStandings,
       });
-    }, 350);
+    }, 1200);
     return () => clearTimeout(timer);
   }, [
     currentUser,
@@ -2808,6 +4867,8 @@ export default function App() {
     gmSecretNotes,
     gmChecklist,
     bgmPlaylist,
+    panels,
+    sharedStandings,
   ]);
 
   // Anonymous Firebase Sign-in
@@ -2899,7 +4960,16 @@ export default function App() {
             }
             return [...prev, payload];
           });
+        } else if (type === 'UPSERT_PANEL') {
+          setPanels((prev) => upsertById(prev, payload));
+        } else if (type === 'DELETE_PANEL') {
+          setPanels((prev) => prev.filter((p) => p.id !== payload.id));
+        } else if (type === 'UPSERT_STANDING') {
+          setSharedStandings((prev) => applyStandingDoc(prev, payload, false));
+        } else if (type === 'DELETE_STANDING') {
+          setSharedStandings((prev) => applyStandingDoc(prev, payload, true));
         } else if (type === 'META_PATCH') {
+          if (payload.handoutPush) receiveHandoutPushRef.current(payload.handoutPush);
                     if (payload.loggedInSeats) {
             setLoggedInSeats((prev) => ({ ...prev, ...payload.loggedInSeats }));
           }
@@ -3064,8 +5134,51 @@ export default function App() {
         [roomId, broadcastEvent, handleFirestoreWriteError, showToast]
     );
 
+    // ★ v5: 연속 입력(시트 타이핑, 슬라이더, 토큰 드래그)은 같은 문서 쓰기를 묶어서 한 번만 저장
+    const pendingWritesRef = useRef({});
+    const debouncedWrite = useCallback(
+        (subCollection, docId, dataObj, label, broadcastType, delay = 300) => {
+            if (broadcastType) broadcastEvent(broadcastType, dataObj);
+            const key = `${subCollection}/${docId}`;
+            const prev = pendingWritesRef.current[key];
+            if (prev) clearTimeout(prev.timer);
+            const run = () => {
+                delete pendingWritesRef.current[key];
+                safeWrite(subCollection, docId, dataObj, label, null);
+            };
+            pendingWritesRef.current[key] = { timer: setTimeout(run, delay), run };
+            return true;
+        },
+        [broadcastEvent, safeWrite]
+    );
+    useEffect(() => {
+        const flushAll = () => {
+            Object.values(pendingWritesRef.current).forEach((p) => {
+                clearTimeout(p.timer);
+                p.run();
+            });
+        };
+        window.addEventListener('pagehide', flushAll);
+        return () => {
+            window.removeEventListener('pagehide', flushAll);
+            flushAll();
+        };
+    }, [roomId]);
+
     const syncCharacterDoc = useCallback(
-        (charObj) => safeWrite('chars', charObj.id, charObj, '캐릭터', 'UPSERT_CHAR'),
+        (charObj, immediate = false) =>
+            immediate
+                ? safeWrite('chars', charObj.id, charObj, '캐릭터', 'UPSERT_CHAR')
+                : debouncedWrite('chars', charObj.id, charObj, '캐릭터', 'UPSERT_CHAR', 300),
+        [safeWrite, debouncedWrite]
+    );
+    const syncPanelDoc = useCallback(
+        (panelObj) => debouncedWrite('panels', panelObj.id, panelObj, '패널', 'UPSERT_PANEL', 250),
+        [debouncedWrite]
+    );
+    const syncStandingDoc = useCallback(
+        (standingObj) =>
+            safeWrite('standings', standingObj.id, standingObj, '스탠딩 이미지', 'UPSERT_STANDING'),
         [safeWrite]
     );
     const syncMessageDoc = useCallback(
@@ -3150,10 +5263,12 @@ const unsubChars = onSnapshot(
         const me = currentUserRef.current;
         const amGm = me?.role === 'gm';
         let hasBrandNewForeignMsg = false;
-
+        // ★ v5: 변경분을 모아서 setState 한 번으로 반영 (첫 로딩 시 수백 번 재렌더 방지)
+        const removedIds = new Set();
+        const upserts = new Map();
         snap.docChanges().forEach((ch) => {
           if (ch.type === 'removed') {
-            setMessages((prev) => prev.filter((m) => m.id !== ch.doc.id));
+            removedIds.add(ch.doc.id);
             return;
           }
           const data = ch.doc.data();
@@ -3170,16 +5285,28 @@ const unsubChars = onSnapshot(
               hasBrandNewForeignMsg = true;
             }
           }
-          setMessages((prev) => {
-            const idx = prev.findIndex((m) => m.id === ch.doc.id);
-            if (idx >= 0) {
-              const next = [...prev];
-              next[idx] = data;
-              return next;
-            }
-            return [...prev, data].sort((a, b) => (a.seq || 0) - (b.seq || 0));
-          });
+          upserts.set(ch.doc.id, data);
         });
+        if (removedIds.size || upserts.size) {
+          setMessages((prev) => {
+            let changedOrder = false;
+            const next = [];
+            const seen = new Set();
+            prev.forEach((m) => {
+              if (removedIds.has(m.id)) return;
+              seen.add(m.id);
+              next.push(upserts.has(m.id) ? upserts.get(m.id) : m);
+            });
+            upserts.forEach((data, id) => {
+              if (!seen.has(id)) {
+                next.push(data);
+                changedOrder = true;
+              }
+            });
+            if (changedOrder) next.sort((a, b) => (a.seq || 0) - (b.seq || 0));
+            return next;
+          });
+        }
 
         if (hasBrandNewForeignMsg && chatSoundEnabledRef.current) {
           playChatNotificationChime();
@@ -3192,21 +5319,25 @@ const unsubChars = onSnapshot(
       baseCol('hos'),
         (snap) => {
         serverSnapshotReceivedRef.current = true;
-        snap.docChanges().forEach((ch) => {
-          if (ch.type === 'removed') {
-            setHandouts((prev) => prev.filter((h) => h.id !== ch.doc.id));
-          } else {
-            const data = ch.doc.data();
-            setHandouts((prev) => {
-              const idx = prev.findIndex((h) => h.id === ch.doc.id);
+        const changes = snap.docChanges();
+        if (!changes.length) return;
+        setHandouts((prev) => {
+          let next = prev;
+          changes.forEach((ch) => {
+            if (ch.type === 'removed') {
+              next = next.filter((h) => h.id !== ch.doc.id);
+            } else {
+              const data = ch.doc.data();
+              const idx = next.findIndex((h) => h.id === ch.doc.id);
               if (idx >= 0) {
-                const next = [...prev];
+                next = [...next];
                 next[idx] = data;
-                return next;
+              } else {
+                next = [...next, data];
               }
-              return [...prev, data];
-            });
-          }
+            }
+          });
+          return next;
         });
       },
       () => {}
@@ -3216,21 +5347,64 @@ const unsubChars = onSnapshot(
       baseCol('scenes'),
         (snap) => {
         serverSnapshotReceivedRef.current = true;
-        snap.docChanges().forEach((ch) => {
-          if (ch.type === 'removed') {
-            setScenes((prev) => prev.filter((s) => s.id !== ch.doc.id));
-          } else {
-            const data = ch.doc.data();
-            setScenes((prev) => {
-              const idx = prev.findIndex((s) => s.id === ch.doc.id);
+        const changes = snap.docChanges();
+        if (!changes.length) return;
+        setScenes((prev) => {
+          let next = prev;
+          changes.forEach((ch) => {
+            if (ch.type === 'removed') {
+              next = next.filter((sc) => sc.id !== ch.doc.id);
+            } else {
+              const data = ch.doc.data();
+              const idx = next.findIndex((sc) => sc.id === ch.doc.id);
               if (idx >= 0) {
-                const next = [...prev];
+                next = [...next];
                 next[idx] = data;
-                return next;
+              } else {
+                next = [...next, data];
               }
-              return [...prev, data];
-            });
-          }
+            }
+          });
+          return next;
+        });
+      },
+      () => {}
+    );
+
+    // ★ v5: 맵 패널 (코코포리아식 스크린/마커)
+    const unsubPanels = onSnapshot(
+      baseCol('panels'),
+      (snap) => {
+        const changes = snap.docChanges();
+        if (!changes.length) return;
+        setPanels((prev) => {
+          let next = prev;
+          changes.forEach((ch) => {
+            if (ch.type === 'removed') next = next.filter((p) => p.id !== ch.doc.id);
+            else next = upsertById(next, { ...ch.doc.data(), id: ch.doc.id });
+          });
+          return next;
+        });
+      },
+      () => {}
+    );
+
+    // ★ v5: 방 전체 공유 스탠딩 · 토큰 이미지
+    const unsubStandings = onSnapshot(
+      baseCol('standings'),
+      (snap) => {
+        const changes = snap.docChanges();
+        if (!changes.length) return;
+        setSharedStandings((prev) => {
+          let next = prev;
+          changes.forEach((ch) => {
+            next = applyStandingDoc(
+              next,
+              { ...ch.doc.data(), id: ch.doc.id },
+              ch.type === 'removed'
+            );
+          });
+          return next;
         });
       },
       () => {}
@@ -3269,6 +5443,9 @@ const unsubChars = onSnapshot(
               setTopHudOpen(!focused);
               setBottomDockOpen(!focused);
             }
+          }
+          if (docId === 'handout_push' && data.handoutPush) {
+            receiveHandoutPushRef.current(data.handoutPush);
           }
           if (docId === 'cutin_presets' && data.cutinPresets) {
             setCutinPresets(data.cutinPresets);
@@ -3384,6 +5561,8 @@ const unsubChars = onSnapshot(
       unsubHos();
       unsubScenes();
       unsubMeta();
+      unsubPanels();
+      unsubStandings();
     };
  }, [currentUser, firebaseUser, roomId, syncRetryTick]);
 
@@ -3495,7 +5674,9 @@ const unsubChars = onSnapshot(
             expression: 'normal',
             showCutinStanding: false,
           }
-        : characters[activeCharId] || Object.values(characters)[0];
+        : (options.speakerId && characters[options.speakerId]) ||
+          characters[activeCharId] ||
+          Object.values(characters)[0];
 
       const evalRes = parseAndRollChatCommand(cleanText, speaker);
       const currentCh = channels.find((c) => c.id === activeChannelId);
@@ -3519,6 +5700,22 @@ const unsubChars = onSnapshot(
           const updatedChar = { ...characters[speaker.id], luck: nextLuck };
           setCharacters((prev) => ({ ...prev, [speaker.id]: updatedChar }));
           syncCharacterDoc(updatedChar);
+        }
+        // ★ v5: :HP-1d3 같은 리소스 명령 반영
+        if (evalRes.resourcePatch) {
+          const { key, value, delta } = evalRes.resourcePatch;
+          const base = characters[speaker.id];
+          const patch = { [key]: value };
+          if (
+            key === 'hp' &&
+            delta < 0 &&
+            -delta >= Math.floor((Number(base.maxHp) || 10) / 2)
+          ) {
+            patch.majorWound = true;
+          }
+          const updatedChar = { ...base, ...patch };
+          setCharacters((prev) => ({ ...prev, [speaker.id]: updatedChar }));
+          syncCharacterDoc(updatedChar, true);
         }
       }
 
@@ -3798,6 +5995,10 @@ const unsubChars = onSnapshot(
     syncMetaDoc,
   ]);
 
+  useEffect(() => {
+    setChatRenderLimit(150);
+  }, [activeChannelId]);
+
   // Auto-Scroll Chat
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -3825,6 +6026,392 @@ const unsubChars = onSnapshot(
     characters[activeCharId] || ownedCharacters[0] || Object.values(characters)[0];
   const canEditActiveChar =
     Boolean(activeChar) && (isGm || activeChar.ownerSeat === userRole);
+
+  /* ------------------------------------------------------------------------
+     ★ v5 HELPERS: 격자(GM 전용), 공유 스탠딩, 시트 수정, 패널, 핸드아웃 알림
+     ------------------------------------------------------------------------ */
+  const showGrid = activeScene?.gridVisible !== false;
+  const toggleSceneGrid = useCallback(() => {
+    if (!isGm || !activeScene) return;
+    const updated = { ...activeScene, gridVisible: !(activeScene.gridVisible !== false) };
+    setScenes((prev) => prev.map((sc) => (sc.id === updated.id ? updated : sc)));
+    syncSceneDoc(updated);
+    showToast(`격자를 ${updated.gridVisible ? '켰' : '껐'}습니다. 모두에게 적용돼요.`);
+  }, [isGm, activeScene, syncSceneDoc, showToast]);
+
+  // 공유 스탠딩이 우선, 없으면 예전 개인 이미지함(personalStandings) 사용
+  const mergedStandings = useMemo(() => {
+    const out = {};
+    const ids = new Set([
+      ...Object.keys(personalStandings || {}),
+      ...Object.keys(sharedStandings || {}),
+    ]);
+    ids.forEach((cid) => {
+      out[cid] = { ...(personalStandings?.[cid] || {}), ...(sharedStandings?.[cid] || {}) };
+    });
+    return out;
+  }, [personalStandings, sharedStandings]);
+
+  const getStandingUrl = useCallback(
+    (charId, exprId, exact = false) => {
+      const m = mergedStandings[charId];
+      if (!m) return '';
+      const key = exprId || 'normal';
+      if (m[key]) return m[key];
+      if (exact) return '';
+      if (m.normal) return m.normal;
+      const firstKey = Object.keys(m).find((k) => k !== '__token');
+      return firstKey ? m[firstKey] : '';
+    },
+    [mergedStandings]
+  );
+  const getTokenUrl = useCallback(
+    (charId) => mergedStandings[charId]?.__token || '',
+    [mergedStandings]
+  );
+
+  const charactersRef = useRef(characters);
+  charactersRef.current = characters;
+
+  const patchCharacter = useCallback(
+    (charId, patch, immediate = false) => {
+      const base = charactersRef.current[charId];
+      if (!base) return;
+      const updated = { ...base, ...patch };
+      charactersRef.current = { ...charactersRef.current, [charId]: updated };
+      setCharacters((prev) => ({ ...prev, [charId]: { ...(prev[charId] || base), ...patch } }));
+      syncCharacterDoc(updated, immediate);
+    },
+    [syncCharacterDoc]
+  );
+
+  const speakerCutinRef = useRef(speakerCutin);
+  speakerCutinRef.current = speakerCutin;
+  const setCharExpression = useCallback(
+    (charId, exprId) => {
+      const ch = charactersRef.current[charId];
+      if (!ch || (!isGm && ch.ownerSeat !== userRole)) return;
+      patchCharacter(charId, { expression: exprId }, true);
+      // 지금 대사창에 떠 있는 캐릭터라면 표정도 바로 바꿔서 모두에게 반영
+      const cur = speakerCutinRef.current;
+      if (cur && cur.charId === charId && cur.expression !== exprId) {
+        const nextCutin = { ...cur, id: `sp-${Date.now()}-ex`, expression: exprId };
+        lastSyncedCutinIdRef.current = nextCutin.id;
+        setSpeakerCutin(nextCutin);
+        syncMetaDoc('cutin', { speakerCutin: nextCutin });
+      }
+    },
+    [isGm, userRole, patchCharacter, syncMetaDoc]
+  );
+
+  const openSheetFor = useCallback(
+    (charId, tab = 'main') => {
+      const ch = charactersRef.current[charId];
+      if (!ch) return;
+      setSheetCharId(charId);
+      setSheetInitialTab(tab);
+      setSheetOpenNonce((n) => n + 1);
+      setSheetWindowOpen(true);
+      if (isGm || ch.ownerSeat === userRole) setActiveCharId(charId);
+    },
+    [isGm, userRole]
+  );
+
+  const sheetChar =
+    (sheetCharId && characters[sheetCharId]) || activeChar || null;
+  const canEditSheetChar =
+    Boolean(sheetChar) && (isGm || sheetChar.ownerSeat === userRole);
+
+  const uploadStandingImage = useCallback(
+    async (charId, exprId, file, { silent = false } = {}) => {
+      const isToken = exprId === '__token';
+      const dataUrl = await compressImageFileToDataUrl(
+        file,
+        isToken ? 320 : 720,
+        isToken ? 320 : 1080,
+        0.85,
+        false
+      );
+      if (!dataUrl) {
+        showToast('이미지를 읽지 못했어요.');
+        return false;
+      }
+      const docObj = {
+        id: `${charId}__${exprId}`,
+        charId,
+        exprId,
+        url: dataUrl,
+        ts: Date.now(),
+      };
+      const ok = syncStandingDoc(docObj);
+      if (!ok) return false;
+      setSharedStandings((prev) => applyStandingDoc(prev, docObj, false));
+      if (!silent) showToast(isToken ? '맵 토큰 이미지를 등록했어요.' : '스탠딩 이미지를 등록했어요. 모두에게 보입니다.');
+      return true;
+    },
+    [syncStandingDoc, showToast]
+  );
+
+  const removeStandingImage = useCallback(
+    (charId, exprId) => {
+      const docId = `${charId}__${exprId}`;
+      setSharedStandings((prev) => applyStandingDoc(prev, { id: docId, charId, exprId }, true));
+      broadcastEvent('DELETE_STANDING', { id: docId, charId, exprId });
+      if (db && roomId) {
+        deleteDoc(
+          doc(db, 'artifacts', APP_NAMESPACE, 'public', 'data', `room_${roomId}_standings`, docId)
+        ).catch((err) => handleFirestoreWriteError(err, '스탠딩 삭제'));
+      }
+    },
+    [broadcastEvent, roomId, handleFirestoreWriteError]
+  );
+
+  const uploadExpressionsBulk = useCallback(
+    async (charId, files) => {
+      const ch = charactersRef.current[charId];
+      if (!ch) return;
+      const exprs = [...(ch.expressions?.length ? ch.expressions : [{ id: 'normal', label: '기본' }])];
+      let added = 0;
+      for (const f of files) {
+        const label = String(f.name || '표정').replace(/\.[^.]+$/, '').slice(0, 20) || '표정';
+        let ex = exprs.find((x) => x.label === label);
+        if (!ex) {
+          // 첫 장이고 '기본'에 이미지가 없으면 기본 표정 칸에 넣기
+          const normal = exprs.find((x) => x.id === 'normal');
+          if (added === 0 && normal && !getStandingUrl(charId, 'normal', true) && files.length === 1) {
+            ex = normal;
+          } else {
+            ex = { id: `expr-${Date.now()}-${added}`, label };
+            exprs.push(ex);
+          }
+        }
+        const ok = await uploadStandingImage(charId, ex.id, f, { silent: true });
+        if (ok) added += 1;
+      }
+      patchCharacter(charId, { expressions: exprs }, true);
+      showToast(`표정 이미지 ${added}장을 등록했어요.`);
+    },
+    [uploadStandingImage, patchCharacter, getStandingUrl, showToast]
+  );
+
+  const importCcfoliaJson = useCallback(
+    (text, mode, targetChar) => {
+      let parsed;
+      try {
+        parsed = parseCcfoliaCharacterJson(text);
+      } catch {
+        showToast('올바른 코코포리아 캐릭터 JSON이 아니에요.');
+        return false;
+      }
+      if (mode === 'overwrite' && targetChar) {
+        const patch = {
+          name: parsed.name || targetChar.name,
+          color: parsed.color || targetChar.color,
+          stats: { ...(targetChar.stats || {}), ...parsed.stats },
+          skills: mergeCcfoliaSkills(targetChar.skills, parsed.skills),
+          ...parsed.res,
+        };
+        if (parsed.chatPalette) patch.chatPalette = parsed.chatPalette;
+        if (parsed.memo) patch.memo = parsed.memo;
+        patchCharacter(targetChar.id, patch, true);
+        showToast('현재 시트에 코코포리아 데이터를 덮어썼어요.');
+        return true;
+      }
+      const newId = `char-${Date.now()}`;
+      const tpl = INITIAL_CHARACTERS['char-ho1'];
+      const created = {
+        ...tpl,
+        id: newId,
+        ownerSeat: userRole,
+        name: parsed.name || '새 탐사자',
+        occupation: '',
+        color: parsed.color || '#0047ff',
+        x: 540,
+        y: 320,
+        hp: 10,
+        maxHp: 10,
+        mp: 12,
+        maxMp: 12,
+        san: 60,
+        maxSan: 99,
+        luck: 50,
+        expression: 'normal',
+        expressions: [{ id: 'normal', label: '기본' }],
+        stats: { ...tpl.stats, ...parsed.stats },
+        skills: parsed.skills.length ? parsed.skills : tpl.skills,
+        chatPalette: parsed.chatPalette || '',
+        memo: parsed.memo || '',
+        ...parsed.res,
+      };
+      setCharacters((prev) => ({ ...prev, [newId]: created }));
+      charactersRef.current = { ...charactersRef.current, [newId]: created };
+      syncCharacterDoc(created, true);
+      setActiveCharId(newId);
+      setSheetCharId(newId);
+      showToast(`'${created.name}' 캐릭터를 추가했어요.`);
+      return true;
+    },
+    [patchCharacter, syncCharacterDoc, userRole, showToast]
+  );
+
+  const addBlankCharacter = useCallback(() => {
+    const newId = `char-${Date.now()}`;
+    const created = {
+      ...INITIAL_CHARACTERS['char-ho1'],
+      id: newId,
+      ownerSeat: 'gm',
+      name: `NPC #${Object.keys(charactersRef.current).length + 1}`,
+      occupation: '',
+      expression: 'normal',
+      expressions: [{ id: 'normal', label: '기본' }],
+      x: 520,
+      y: 310,
+    };
+    setCharacters((prev) => ({ ...prev, [newId]: created }));
+    charactersRef.current = { ...charactersRef.current, [newId]: created };
+    syncCharacterDoc(created, true);
+    setActiveCharId(newId);
+    setSheetCharId(newId);
+    showToast('새 캐릭터 시트를 추가했어요.');
+  }, [syncCharacterDoc, showToast]);
+
+  const deleteCharacter = useCallback(
+    (delId) => {
+      const remaining = Object.values(charactersRef.current).filter((c) => c.id !== delId);
+      setCharacters((prev) => {
+        const next = { ...prev };
+        delete next[delId];
+        return next;
+      });
+      if (remaining[0]) {
+        setActiveCharId(remaining[0].id);
+        setSheetCharId(remaining[0].id);
+      }
+      broadcastEvent('DELETE_CHAR', { id: delId });
+      if (db && roomId) {
+        deleteDoc(
+          doc(db, 'artifacts', APP_NAMESPACE, 'public', 'data', `room_${roomId}_chars`, delId)
+        ).catch((err) => handleFirestoreWriteError(err, '캐릭터 삭제'));
+      }
+    },
+    [broadcastEvent, roomId, handleFirestoreWriteError]
+  );
+
+  /* ---- 맵 패널 ---- */
+  const scenePanels = useMemo(
+    () =>
+      panels.filter(
+        (p) =>
+          (p.sceneId === '*' || p.sceneId === activeSceneId || (!p.sceneId && activeSceneId === scenes[0]?.id)) &&
+          (isGm || !p.hidden)
+      ),
+    [panels, activeSceneId, isGm, scenes]
+  );
+  const backPanels = useMemo(
+    () => scenePanels.filter((p) => p.layer !== 'front').sort((a, b) => (a.z || 0) - (b.z || 0)),
+    [scenePanels]
+  );
+  const frontPanels = useMemo(
+    () => scenePanels.filter((p) => p.layer === 'front').sort((a, b) => (a.z || 0) - (b.z || 0)),
+    [scenePanels]
+  );
+  const panelsRef = useRef(panels);
+  panelsRef.current = panels;
+
+  const patchPanel = useCallback(
+    (panelId, patch) => {
+      const base = panelsRef.current.find((p) => p.id === panelId);
+      if (!base) return;
+      const updated = { ...base, ...patch };
+      setPanels((prev) => prev.map((p) => (p.id === panelId ? updated : p)));
+      syncPanelDoc(updated);
+    },
+    [syncPanelDoc]
+  );
+  const deletePanel = useCallback(
+    (panelId) => {
+      setPanels((prev) => prev.filter((p) => p.id !== panelId));
+      setSelectedPanelId((cur) => (cur === panelId ? null : cur));
+      broadcastEvent('DELETE_PANEL', { id: panelId });
+      if (db && roomId) {
+        deleteDoc(
+          doc(db, 'artifacts', APP_NAMESPACE, 'public', 'data', `room_${roomId}_panels`, panelId)
+        ).catch((err) => handleFirestoreWriteError(err, '패널 삭제'));
+      }
+    },
+    [broadcastEvent, roomId, handleFirestoreWriteError]
+  );
+  const createPanel = useCallback(
+    async (imageUrl, layer = 'back', title = '') => {
+      const nat = await loadImageSize(imageUrl);
+      const scale = Math.min(1, 480 / Math.max(nat.w, nat.h));
+      const w = Math.max(40, Math.round(nat.w * scale));
+      const h = Math.max(40, Math.round(nat.h * scale));
+      const cx = Math.round((-boardPan.x + 420) / boardZoom);
+      const cy = Math.round((-boardPan.y + 260) / boardZoom);
+      const maxZ = panelsRef.current.reduce((m, p) => Math.max(m, p.z || 0), 0);
+      const panelObj = {
+        id: `panel-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        sceneId: activeSceneId,
+        imageUrl,
+        title: title || (layer === 'front' ? '스크린' : '패널'),
+        x: Math.max(0, cx - Math.round(w / 2)),
+        y: Math.max(0, cy - Math.round(h / 2)),
+        w,
+        h,
+        z: maxZ + 1,
+        layer,
+        locked: false,
+        hidden: false,
+        opacity: 1,
+        ts: Date.now(),
+      };
+      const ok = safeWrite('panels', panelObj.id, panelObj, '패널', 'UPSERT_PANEL');
+      if (!ok) return;
+      setPanels((prev) => [...prev, panelObj]);
+      setSelectedPanelId(panelObj.id);
+    },
+    [activeSceneId, boardPan, boardZoom, safeWrite]
+  );
+  const createPanelsFromFiles = useCallback(
+    async (files, layer) => {
+      for (const f of files) {
+        const dataUrl = await compressImageFileToDataUrl(f, 1600, 1600, 0.82, false);
+        if (dataUrl) await createPanel(dataUrl, layer, String(f.name || '').replace(/\.[^.]+$/, ''));
+      }
+      showToast(`패널 ${files.length}개를 맵에 놓았어요.`);
+    },
+    [createPanel, showToast]
+  );
+  const replacePanelImage = useCallback(
+    async (panelId, file) => {
+      const dataUrl = await compressImageFileToDataUrl(file, 1600, 1600, 0.82, false);
+      if (dataUrl) patchPanel(panelId, { imageUrl: dataUrl });
+    },
+    [patchPanel]
+  );
+  const duplicatePanel = useCallback(
+    (p) => {
+      const copy = {
+        ...p,
+        id: `panel-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        x: (p.x || 0) + 30,
+        y: (p.y || 0) + 30,
+        z: (p.z || 0) + 1,
+        locked: false,
+      };
+      if (safeWrite('panels', copy.id, copy, '패널', 'UPSERT_PANEL')) {
+        setPanels((prev) => [...prev, copy]);
+      }
+    },
+    [safeWrite]
+  );
+  const handlePanelSelect = useCallback((id) => setSelectedPanelId(id), []);
+  const handleOpenPanelManager = useCallback((id) => {
+    setSelectedPanelId(id);
+    setPanelManagerOpen(true);
+  }, []);
+  const selectedPanel = isGm ? scenePanels.find((p) => p.id === selectedPanelId) : null;
 
   // Autocomplete Suggestions when typing "@..."
   const skillAutocompleteList = useMemo(() => {
@@ -3888,6 +6475,102 @@ const unsubChars = onSnapshot(
 
   const activeHandout =
     handouts.find((h) => h.id === activeHandoutId) || null;
+
+  /* ---- ★ v5: 핸드아웃 새 글 알림 · 읽음 표시 · GM '모두에게 띄우기' ---- */
+  const canSeeHandout = useCallback(
+    (ho) =>
+      Boolean(ho) &&
+      (isGm ||
+        (ho.visibility || []).includes('all') ||
+        (ho.visibility || []).includes(userRole)),
+    [isGm, userRole]
+  );
+  const myHandouts = useMemo(() => handouts.filter(canSeeHandout), [handouts, canSeeHandout]);
+  const seenHoKey = `arkham_seen_ho_v5_${roomId}_${userRole}`;
+  const [seenHandoutIds, setSeenHandoutIds] = useState([]);
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(seenHoKey);
+      setSeenHandoutIds(raw ? JSON.parse(raw) : []);
+    } catch {
+      setSeenHandoutIds([]);
+    }
+  }, [seenHoKey]);
+  const markHandoutSeen = useCallback(
+    (hoId) => {
+      setSeenHandoutIds((prev) => {
+        if (prev.includes(hoId)) return prev;
+        const next = [...prev, hoId];
+        try {
+          localStorage.setItem(seenHoKey, JSON.stringify(next));
+        } catch {
+          // Ignore
+        }
+        return next;
+      });
+    },
+    [seenHoKey]
+  );
+  useEffect(() => {
+    if (activeHandoutId) markHandoutSeen(activeHandoutId);
+  }, [activeHandoutId, markHandoutSeen]);
+  const unreadHandouts = useMemo(
+    () => (isGm ? [] : myHandouts.filter((h) => !seenHandoutIds.includes(h.id))),
+    [isGm, myHandouts, seenHandoutIds]
+  );
+
+  // 새로 공개된 핸드아웃 팝업 (입장 직후 기존 목록에는 띄우지 않음)
+  const [handoutNotice, setHandoutNotice] = useState(null);
+  const knownHandoutIdsRef = useRef(null);
+  const myHandoutsRef = useRef(myHandouts);
+  myHandoutsRef.current = myHandouts;
+  useEffect(() => {
+    knownHandoutIdsRef.current = null;
+    if (!currentUser) return;
+    const t = setTimeout(() => {
+      knownHandoutIdsRef.current = new Set(myHandoutsRef.current.map((h) => h.id));
+    }, 3000);
+    return () => clearTimeout(t);
+  }, [currentUser, roomId, userRole]);
+  useEffect(() => {
+    const known = knownHandoutIdsRef.current;
+    if (!known) return;
+    const fresh = myHandouts.filter((h) => !known.has(h.id));
+    fresh.forEach((h) => known.add(h.id));
+    if (!isGm && fresh.length) {
+      const h = fresh[fresh.length - 1];
+      setHandoutNotice({ id: h.id, title: h.title, ts: Date.now() });
+      if (chatSoundEnabledRef.current) playChatNotificationChime();
+    }
+  }, [myHandouts, isGm]);
+  useEffect(() => {
+    if (!handoutNotice) return;
+    const t = setTimeout(() => setHandoutNotice(null), 9000);
+    return () => clearTimeout(t);
+  }, [handoutNotice]);
+
+  // GM이 '모두에게 띄우기'를 누르면 볼 수 있는 사람 화면에 바로 열림
+  useEffect(() => {
+    receiveHandoutPushRef.current = (push) => {
+      if (!push || !push.id || push.id === lastHandoutPushIdRef.current) return;
+      if (Date.now() - Number(push.ts || 0) > 15000) return;
+      lastHandoutPushIdRef.current = push.id;
+      const ho = handouts.find((h) => h.id === push.handoutId);
+      if (ho && canSeeHandout(ho)) {
+        setHandoutSelectionText('');
+        setActiveHandoutId(ho.id);
+      }
+    };
+  }, [handouts, canSeeHandout]);
+  const pushHandoutToAll = useCallback(
+    (ho) => {
+      const push = { id: `hop-${Date.now()}`, handoutId: ho.id, ts: Date.now() };
+      lastHandoutPushIdRef.current = push.id;
+      syncMetaDoc('handout_push', { handoutPush: push });
+      showToast(`'${ho.title}'을(를) 볼 수 있는 사람 화면에 띄웠어요.`);
+    },
+    [syncMetaDoc, showToast]
+  );
 
   const getCustomBgStyle = (url, fallbackOpacity = 1) =>
     url
@@ -4110,6 +6793,8 @@ const unsubChars = onSnapshot(
       cutinPresets,
       bgmPlaylist,
       turnEntries,
+      panels,
+      sharedStandings,
     };
     const blob = new Blob([JSON.stringify(backup, null, 2)], {
       type: 'application/json;charset=utf-8',
@@ -5219,6 +7904,7 @@ const unsubChars = onSnapshot(
                 const isConfirmedByMe = (ho.acknowledgedBy || []).includes(
                   userRole
                 );
+                const isUnread = !isGm && !seenHandoutIds.includes(ho.id);
                 const indexStr = String(idx + 1).padStart(2, '0');
 
                 return (
@@ -5268,8 +7954,22 @@ const unsubChars = onSnapshot(
                         </span>
                       )}
                     </div>
-                    <div className="text-xs font-extrabold text-slate-900 truncate w-full relative z-10 pr-6">
-                      {ho.title}
+                    <div className="flex items-center gap-2 relative z-10 min-w-0 pr-6">
+                      {ho.imageUrl && (
+                        <img
+                          src={ho.imageUrl}
+                          alt=""
+                          className="w-9 h-9 object-cover border border-slate-300 shrink-0"
+                        />
+                      )}
+                      <div className="text-xs font-extrabold text-slate-900 truncate min-w-0 flex-1">
+                        {ho.title}
+                      </div>
+                      {isUnread && (
+                        <span className="px-1 bg-rose-600 text-white text-[9px] font-black shrink-0 animate-pulse">
+                          NEW
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center justify-between text-[8px] font-mono text-slate-400 relative z-10">
                       <span>FILE // CLUE-{indexStr}</span>
@@ -5336,28 +8036,8 @@ const unsubChars = onSnapshot(
               return;
             }
 
-            if (activeTool === 'ruler') {
-              const startPt = { x: stageX, y: stageY };
-              setRulerLine({ start: startPt, end: startPt });
-              const onMove = (mv) => {
-                const nx = Math.round(
-                  (mv.clientX - rect.left - boardPan.x) / boardZoom
-                );
-                const ny = Math.round(
-                  (mv.clientY - rect.top - boardPan.y) / boardZoom
-                );
-                setRulerLine({ start: startPt, end: { x: nx, y: ny } });
-              };
-              const onUp = () => {
-                window.removeEventListener('pointermove', onMove);
-                window.removeEventListener('pointerup', onUp);
-              };
-              window.addEventListener('pointermove', onMove);
-              window.addEventListener('pointerup', onUp);
-              return;
-            }
-
             setSelectedTokenId(null);
+            setSelectedPanelId(null);
             const startX = e.clientX;
             const startY = e.clientY;
             const origPan = { ...boardPan };
@@ -5418,8 +8098,7 @@ const unsubChars = onSnapshot(
                 .filter((c) => c.ownerSeat !== 'gm')
                 .map((ch, idx) => {
                   const portrait =
-                    personalStandings?.[ch.id]?.[ch.expression || 'normal'] ||
-                    '';
+                    getTokenUrl(ch.id) || getStandingUrl(ch.id, ch.expression || 'normal');
                   const canEditThis = isGm || ch.ownerSeat === userRole;
                   const hpPct = Math.max(
                     0,
@@ -5432,10 +8111,8 @@ const unsubChars = onSnapshot(
                   return (
                     <div
                       key={ch.id}
-                      onClick={() => {
-                        if (canEditThis) setActiveCharId(ch.id);
-                        setSheetWindowOpen(true);
-                      }}
+                      title={canEditThis ? '시트 열기 · 수정' : '시트 보기'}
+                      onClick={() => openSheetFor(ch.id)}
                       className="bg-white/95 backdrop-blur-sm border-2 border-[#0a0d14] shadow-[4px_4px_0px_#0047ff] blueprint-cut-br px-2.5 py-1.5 flex items-center gap-2.5 cursor-pointer hover:border-[#0047ff] transition relative overflow-hidden"
                     >
                       <div
@@ -5520,7 +8197,7 @@ const unsubChars = onSnapshot(
               characters={characters}
               portraits={turnPortraits}
               portraitTransforms={turnPortraitTransforms}
-              standings={personalStandings}
+              standings={mergedStandings}
               isGm={isGm}
               onSelect={(entryId) => {
                 setActiveTurnCharId(entryId);
@@ -5632,6 +8309,20 @@ const unsubChars = onSnapshot(
               />
             )}
 
+            {/* ★ v5: 배경 패널 (토큰 아래) */}
+            <div className="absolute inset-0 pointer-events-none" style={{ zIndex: 1 }}>
+              <MapPanelsLayer
+                panels={backPanels}
+                isGm={isGm}
+                boardZoom={boardZoom}
+                snap={showGrid}
+                selectedId={selectedPanelId}
+                onSelect={handlePanelSelect}
+                onCommit={patchPanel}
+                onOpenManager={handleOpenPanelManager}
+              />
+            </div>
+
             {/* Tactical Blueprint Grid */}
             {showGrid && (
               <div
@@ -5639,6 +8330,7 @@ const unsubChars = onSnapshot(
                   backgroundImage:
                     'linear-gradient(to right, rgba(0,71,255,0.11) 1px, transparent 1px), linear-gradient(to bottom, rgba(0,71,255,0.11) 1px, transparent 1px)',
                   backgroundSize: '40px 40px',
+                  zIndex: 2,
                 }}
                 className="absolute inset-0 pointer-events-none"
               />
@@ -5653,158 +8345,159 @@ const unsubChars = onSnapshot(
               />
             ))}
 
-            {/* Distance Ruler */}
-            {rulerLine && (
-              <svg className="pointer-events-none absolute inset-0 w-full h-full overflow-visible">
-                <line
-                  x1={rulerLine.start.x}
-                  y1={rulerLine.start.y}
-                  x2={rulerLine.end.x}
-                  y2={rulerLine.end.y}
-                  stroke="#0047ff"
-                  strokeWidth="3"
-                  strokeDasharray="6 4"
-                />
-                <text
-                  x={(rulerLine.start.x + rulerLine.end.x) / 2}
-                  y={(rulerLine.start.y + rulerLine.end.y) / 2 - 8}
-                  fill="#0a0d14"
-                  fontSize="13"
-                  fontWeight="bold"
-                >
-                  {(
-                    Math.hypot(
-                      rulerLine.end.x - rulerLine.start.x,
-                      rulerLine.end.y - rulerLine.start.y
-                    ) / 40
-                  ).toFixed(1)}{' '}
-                  m
-                </text>
-              </svg>
-            )}
-
-            {/* Character Map Tokens */}
-            {Object.values(characters).map((ch) => {
-              const canMove = isGm || ch.ownerSeat === userRole;
-              const isSelected = selectedTokenId === ch.id;
-              const isDragging = draggingTokenId === ch.id;
-              return (
-                <div
-                  key={ch.id}
-                  style={{
-                    left: `${ch.x}px`,
-                    top: `${ch.y}px`,
-                    transition: isDragging
-                      ? 'none'
-                      : 'left 260ms cubic-bezier(0.22, 1, 0.36, 1), top 260ms cubic-bezier(0.22, 1, 0.36, 1)',
-                  }}
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    setSelectedTokenId(ch.id);
-                    if (!canMove) {
-                      showToast(
-                        `${ch.name} (${ch.ownerSeat.toUpperCase()} 소유) 토큰입니다.`
-                      );
-                      return;
-                    }
-                    setDraggingTokenId(ch.id);
-                    const startX = e.clientX;
-                    const startY = e.clientY;
-                    const origX = ch.x;
-                    const origY = ch.y;
-                    let movedDist = 0;
-
-                    const onMove = (mv) => {
-                      movedDist = Math.max(
-                        movedDist,
-                        Math.hypot(mv.clientX - startX, mv.clientY - startY)
-                      );
-                      const nx = Math.round(
-                        origX + (mv.clientX - startX) / boardZoom
-                      );
-                      const ny = Math.round(
-                        origY + (mv.clientY - startY) / boardZoom
-                      );
-                      const liveTok = { ...ch, x: nx, y: ny };
-                      setCharacters((prev) => ({
-                        ...prev,
-                        [ch.id]: liveTok,
-                      }));
-                      const now = Date.now();
-                      if (now - lastDragSyncTsRef.current > 90) {
-                        lastDragSyncTsRef.current = now;
-                        syncCharacterDoc(liveTok);
-                      }
-                    };
-
-                    const onUp = (upEv) => {
-                      window.removeEventListener('pointermove', onMove);
-                      window.removeEventListener('pointerup', onUp);
-                      setDraggingTokenId(null);
-                      if (movedDist < 5) {
-                        setActiveCharId(ch.id);
-                        setSheetWindowOpen(true);
-                        return;
-                      }
-                      const finalX = Math.round(
-                        origX + (upEv.clientX - startX) / boardZoom
-                      );
-                      const finalY = Math.round(
-                        origY + (upEv.clientY - startY) / boardZoom
-                      );
-                      const updatedTok = { ...ch, x: finalX, y: finalY };
-                      setCharacters((prev) => ({
-                        ...prev,
-                        [ch.id]: updatedTok,
-                      }));
-                      syncCharacterDoc(updatedTok);
-                    };
-
-                    window.addEventListener('pointermove', onMove);
-                    window.addEventListener('pointerup', onUp);
-                  }}
-                  className={`token-item absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center group ${
-                    canMove ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
-                  }`}
-                >
+            {/* Character Map Tokens (★ v5: 토큰 이미지 · 스탠딩 얼굴 표시, 드래그 최적화) */}
+            <div className="absolute inset-0 pointer-events-none" style={{ zIndex: 3 }}>
+              {Object.values(characters).map((ch) => {
+                const canMove = isGm || ch.ownerSeat === userRole;
+                const isSelected = selectedTokenId === ch.id;
+                const isDragging = draggingTokenId === ch.id;
+                const tokenImg = getTokenUrl(ch.id);
+                const faceImg = tokenImg ? '' : getStandingUrl(ch.id, ch.expression || 'normal');
+                const tScale = Number(ch.tokenScale) || 1;
+                const size = Math.round(52 * tScale);
+                return (
                   <div
-                    className={`w-12 h-16 flex flex-col items-center justify-end transition-transform group-hover:scale-105 ${
-                      isSelected ? 'drop-shadow-[0_0_8px_rgba(0,71,255,0.85)]' : ''
+                    key={ch.id}
+                    style={{
+                      left: `${ch.x}px`,
+                      top: `${ch.y}px`,
+                      pointerEvents: 'auto',
+                      zIndex: isDragging ? 5 : 1,
+                      transition: isDragging
+                        ? 'none'
+                        : 'left 260ms cubic-bezier(0.22, 1, 0.36, 1), top 260ms cubic-bezier(0.22, 1, 0.36, 1)',
+                    }}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      setSelectedTokenId(ch.id);
+                      setSelectedPanelId(null);
+                      const startX = e.clientX;
+                      const startY = e.clientY;
+                      const origX = ch.x;
+                      const origY = ch.y;
+                      let movedDist = 0;
+                      let raf = 0;
+                      let lastPos = { x: origX, y: origY };
+                      let lastSyncTs = 0;
+                      let dragStarted = false;
+
+                      const onMove = (mv) => {
+                        movedDist = Math.max(
+                          movedDist,
+                          Math.hypot(mv.clientX - startX, mv.clientY - startY)
+                        );
+                        if (!canMove || movedDist < 5) return;
+                        if (!dragStarted) {
+                          dragStarted = true;
+                          setDraggingTokenId(ch.id);
+                        }
+                        lastPos = {
+                          x: Math.round(origX + (mv.clientX - startX) / boardZoom),
+                          y: Math.round(origY + (mv.clientY - startY) / boardZoom),
+                        };
+                        if (!raf) {
+                          raf = requestAnimationFrame(() => {
+                            raf = 0;
+                            setCharacters((prev) =>
+                              prev[ch.id]
+                                ? { ...prev, [ch.id]: { ...prev[ch.id], ...lastPos } }
+                                : prev
+                            );
+                          });
+                        }
+                        const now = Date.now();
+                        if (now - lastSyncTs > 300) {
+                          lastSyncTs = now;
+                          const live = charactersRef.current[ch.id];
+                          if (live) syncCharacterDoc({ ...live, ...lastPos }, true);
+                        }
+                      };
+
+                      const onUp = () => {
+                        window.removeEventListener('pointermove', onMove);
+                        window.removeEventListener('pointerup', onUp);
+                        if (raf) cancelAnimationFrame(raf);
+                        setDraggingTokenId(null);
+                        if (movedDist < 5) {
+                          openSheetFor(ch.id);
+                          return;
+                        }
+                        if (!canMove) {
+                          showToast(`${ch.name} (${String(ch.ownerSeat || '').toUpperCase()} 소유) 토큰은 움직일 수 없어요.`);
+                          return;
+                        }
+                        patchCharacter(ch.id, lastPos, true);
+                      };
+
+                      window.addEventListener('pointermove', onMove);
+                      window.addEventListener('pointerup', onUp);
+                    }}
+                    className={`token-item absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center group ${
+                      canMove ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
                     }`}
                   >
-                    <svg viewBox="0 0 64 84" className="w-full h-full">
-                      <circle
-                        cx="32"
-                        cy="20"
-                        r="14"
-                        fill="#ffffff"
-                        stroke="#0a0d14"
-                        strokeWidth="3.5"
-                      />
-                      <circle cx="27" cy="18" r="2.2" fill="#0a0d14" />
-                      <circle cx="37" cy="18" r="2.2" fill="#0a0d14" />
-                      <path
-                        d="M26 24 Q32 29 38 24"
-                        fill="none"
-                        stroke="#0a0d14"
-                        strokeWidth="2.4"
-                        strokeLinecap="round"
-                      />
-                      <path
-                        d="M16 40 Q32 34 48 40 L52 80 L12 80 Z"
-                        fill={ch.color || '#0047ff'}
-                        stroke="#0a0d14"
-                        strokeWidth="3"
-                      />
-                      <polygon points="32,42 28,54 32,62 36,54" fill="#ffffff" />
-                    </svg>
+                    <div
+                      style={{ width: `${size}px`, height: `${Math.round(size * (tokenImg || faceImg ? 1 : 1.3))}px` }}
+                      className={`flex flex-col items-center justify-end transition-transform group-hover:scale-105 ${
+                        isSelected ? 'drop-shadow-[0_0_10px_rgba(56,189,248,0.95)]' : 'drop-shadow-[0_3px_6px_rgba(0,0,0,0.45)]'
+                      }`}
+                    >
+                      {tokenImg ? (
+                        <img
+                          src={tokenImg}
+                          alt={ch.name}
+                          draggable={false}
+                          style={{ borderColor: ch.color || '#0047ff' }}
+                          className="w-full h-full object-cover border-[3px] rounded-md bg-slate-900 pointer-events-none"
+                        />
+                      ) : faceImg ? (
+                        <img
+                          src={faceImg}
+                          alt={ch.name}
+                          draggable={false}
+                          style={{ borderColor: ch.color || '#0047ff' }}
+                          className="w-full h-full object-cover object-top border-[3px] rounded-full bg-slate-900 pointer-events-none"
+                        />
+                      ) : (
+                        <svg viewBox="0 0 64 84" className="w-full h-full">
+                          <circle cx="32" cy="20" r="14" fill="#ffffff" stroke="#0a0d14" strokeWidth="3.5" />
+                          <circle cx="27" cy="18" r="2.2" fill="#0a0d14" />
+                          <circle cx="37" cy="18" r="2.2" fill="#0a0d14" />
+                          <path d="M26 24 Q32 29 38 24" fill="none" stroke="#0a0d14" strokeWidth="2.4" strokeLinecap="round" />
+                          <path d="M16 40 Q32 34 48 40 L52 80 L12 80 Z" fill={ch.color || '#0047ff'} stroke="#0a0d14" strokeWidth="3" />
+                          <polygon points="32,42 28,54 32,62 36,54" fill="#ffffff" />
+                        </svg>
+                      )}
+                    </div>
+                    <span
+                      style={{ borderColor: ch.color || '#0047ff' }}
+                      className="mt-1 px-2 py-0.5 bg-[#0a0d14]/90 text-white border shadow-xs text-[10px] font-black whitespace-nowrap"
+                    >
+                      {ch.name}
+                    </span>
+                    {(ch.majorWound || Number(ch.hp) <= 0) && (
+                      <span className="mt-0.5 px-1 bg-rose-600 text-white text-[9px] font-black">
+                        {Number(ch.hp) <= 0 ? 'HP 0' : '중상'}
+                      </span>
+                    )}
                   </div>
-                  <span className="mt-1 px-2 py-0.5 bg-[#0a0d14] text-white border border-[#0047ff] shadow-xs text-[10px] font-black whitespace-nowrap">
-                    {ch.name}
-                  </span>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
+
+            {/* ★ v5: 스크린 패널 (토큰 위) */}
+            <div className="absolute inset-0 pointer-events-none" style={{ zIndex: 4 }}>
+              <MapPanelsLayer
+                panels={frontPanels}
+                isGm={isGm}
+                boardZoom={boardZoom}
+                snap={showGrid}
+                selectedId={selectedPanelId}
+                onSelect={handlePanelSelect}
+                onCommit={patchPanel}
+                onOpenManager={handleOpenPanelManager}
+              />
+            </div>
           </div>
 
           {/* ==================================================================
@@ -5816,15 +8509,10 @@ const unsubChars = onSnapshot(
           >
             <div className="w-full max-w-3xl relative">
               {speakerCutin.showStanding &&
-                (personalStandings?.[speakerCutin.charId]?.[
-                  speakerCutin.expression || 'normal'
-                ] ? (
+                (getStandingUrl(speakerCutin.charId, speakerCutin.expression) ? (
                   <img
-                    src={
-                      personalStandings[speakerCutin.charId][
-                        speakerCutin.expression || 'normal'
-                      ]
-                    }
+                    key={`${speakerCutin.charId}-${speakerCutin.expression}`}
+                    src={getStandingUrl(speakerCutin.charId, speakerCutin.expression)}
                     alt={speakerCutin.charName}
                     style={{
                       transform: `scale(${
@@ -5932,6 +8620,112 @@ const unsubChars = onSnapshot(
             </div>
           </div>
 
+          {/* ★ v5: 선택한 맵 패널 빠른 편집 막대 (GM) */}
+          {selectedPanel && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="no-board-zoom absolute top-12 left-1/2 -translate-x-1/2 z-40 bg-[#0a0d14]/95 text-white border border-[#38bdf8] px-2 py-1 shadow-[3px_3px_0px_#0047ff] flex items-center gap-1 text-[10px] font-extrabold max-w-[94vw] overflow-x-auto"
+            >
+              <span className="px-1.5 text-sky-300 truncate max-w-[120px]">
+                {selectedPanel.title || '패널'}
+              </span>
+              {[
+                [selectedPanel.locked ? '잠금 해제' : '잠금', { locked: !selectedPanel.locked }],
+                [selectedPanel.layer === 'front' ? '배경으로' : '스크린으로', { layer: selectedPanel.layer === 'front' ? 'back' : 'front' }],
+                ['▲ 앞으로', { z: (selectedPanel.z || 0) + 1 }],
+                ['▼ 뒤로', { z: (selectedPanel.z || 0) - 1 }],
+                [selectedPanel.hidden ? '공개' : 'GM만 보기', { hidden: !selectedPanel.hidden }],
+              ].map(([lb, patch]) => (
+                <button
+                  key={lb}
+                  type="button"
+                  onClick={() => {
+                    patchPanel(selectedPanel.id, patch);
+                    if (patch.locked) setSelectedPanelId(null);
+                  }}
+                  className="px-2 py-0.5 bg-white/10 hover:bg-white/20 shrink-0"
+                >
+                  {lb}
+                </button>
+              ))}
+              <label className="px-2 py-0.5 bg-white/10 hover:bg-white/20 cursor-pointer shrink-0">
+                이미지 교체
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (f) replacePanelImage(selectedPanel.id, f);
+                  }}
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => duplicatePanel(selectedPanel)}
+                className="px-2 py-0.5 bg-white/10 hover:bg-white/20 shrink-0"
+              >
+                복제
+              </button>
+              <button
+                type="button"
+                onClick={() => setPanelManagerOpen(true)}
+                className="px-2 py-0.5 bg-white/10 hover:bg-white/20 shrink-0"
+              >
+                전체 관리
+              </button>
+              <button
+                type="button"
+                onClick={() => deletePanel(selectedPanel.id)}
+                className="px-2 py-0.5 bg-rose-600 hover:bg-rose-500 shrink-0"
+              >
+                삭제
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedPanelId(null)}
+                className="p-0.5 text-slate-300 hover:text-white shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* ★ v5: 새 핸드아웃 도착 알림 */}
+          {handoutNotice && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="no-board-zoom absolute top-14 right-4 z-[46] w-72 bg-[#0a0d14]/95 text-white border-2 border-amber-400 shadow-[5px_5px_0px_#f59e0b] p-3 space-y-2"
+            >
+              <div className="flex items-center gap-1.5 text-[10px] font-mono font-black text-amber-300">
+                <Bell className="w-3.5 h-3.5" />
+                NEW HANDOUT · 새 핸드아웃이 공개되었어요
+              </div>
+              <div className="text-sm font-black truncate">{handoutNotice.title}</div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHandoutSelectionText('');
+                    setActiveHandoutId(handoutNotice.id);
+                    setHandoutNotice(null);
+                  }}
+                  className="flex-1 py-1.5 bg-amber-400 hover:bg-amber-300 text-amber-950 text-[11px] font-black"
+                >
+                  지금 열기
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHandoutNotice(null)}
+                  className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-[11px] font-bold"
+                >
+                  나중에
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* ==================================================================
               BOTTOM STAGE TOOLBAR (OBSIDIAN & COBALT COMMAND STRIP)
               ================================================================== */}
@@ -5959,6 +8753,48 @@ const unsubChars = onSnapshot(
 
               <button
                 type="button"
+                onClick={() => {
+                  if (unreadHandouts.length > 0) {
+                    setHandoutSelectionText('');
+                    setActiveHandoutId(unreadHandouts[0].id);
+                  } else {
+                    setLeftDockOpen((v) => !v);
+                  }
+                }}
+                title={unreadHandouts.length ? '안 읽은 핸드아웃 열기' : '핸드아웃 보관함 열기/닫기'}
+                className={`relative px-2 py-1 flex items-center gap-1 shrink-0 ${
+                  unreadHandouts.length
+                    ? 'bg-amber-400 text-amber-950'
+                    : 'bg-white/10 hover:bg-white/20 text-slate-200'
+                }`}
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>핸드아웃</span>
+                {unreadHandouts.length > 0 && (
+                  <span className="ml-0.5 px-1 bg-rose-600 text-white text-[9px] font-black">
+                    NEW {unreadHandouts.length}
+                  </span>
+                )}
+              </button>
+
+              {isGm && (
+                <button
+                  type="button"
+                  onClick={() => setPanelManagerOpen((v) => !v)}
+                  title="맵에 이미지 패널 · 스크린 놓기"
+                  className={`px-2 py-1 flex items-center gap-1 shrink-0 ${
+                    panelManagerOpen
+                      ? 'bg-[#0047ff] text-white'
+                      : 'bg-white/10 hover:bg-white/20 text-slate-200'
+                  }`}
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>패널</span>
+                </button>
+              )}
+
+              <button
+                type="button"
                 onClick={() =>
                   setActiveTool((t) => (t === 'ping' ? 'select' : 'ping'))
                 }
@@ -5972,34 +8808,21 @@ const unsubChars = onSnapshot(
                 <span>핑</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setRulerLine(null);
-                  setActiveTool((t) => (t === 'ruler' ? 'select' : 'ruler'));
-                }}
-                className={`px-2 py-1 flex items-center gap-1 shrink-0 ${
-                  activeTool === 'ruler'
-                    ? 'bg-[#0047ff] text-white'
-                    : 'bg-white/10 hover:bg-white/20 text-slate-200'
-                }`}
-              >
-                <Ruler className="w-3.5 h-3.5" />
-                <span>거리</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowGrid((v) => !v)}
-                className={`px-2 py-1 flex items-center gap-1 shrink-0 ${
-                  showGrid
-                    ? 'bg-[#0047ff] text-white'
-                    : 'bg-white/10 text-slate-200'
-                }`}
-              >
-                <Grid className="w-3.5 h-3.5" />
-                <span>격자</span>
-              </button>
+              {isGm && (
+                <button
+                  type="button"
+                  onClick={toggleSceneGrid}
+                  title="격자 켜기/끄기 (GM 전용, 모두에게 적용)"
+                  className={`px-2 py-1 flex items-center gap-1 shrink-0 ${
+                    showGrid
+                      ? 'bg-[#0047ff] text-white'
+                      : 'bg-white/10 text-slate-200'
+                  }`}
+                >
+                  <Grid className="w-3.5 h-3.5" />
+                  <span>격자 {showGrid ? 'ON' : 'OFF'}</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -7321,999 +10144,54 @@ const unsubChars = onSnapshot(
             </MapFloatingWindow>
           )}
 
-          {/* 5. INVESTIGATOR SHEET WINDOW */}
-          {sheetWindowOpen && activeChar && (
-            <MapFloatingWindow
-              title={`탐사자 시트 · ${activeChar.name}${
-                !canEditActiveChar ? ' (열람 전용)' : ''
-              }`}
-              icon={<FileText className="w-3.5 h-3.5 text-sky-400" />}
-              initialPos={{ x: 320, y: 74 }}
-              initialWidth={460}
+          {/* 5. INVESTIGATOR SHEET WINDOW (★ v5: Roll20 CoC 7판 시트 스타일) */}
+          {sheetWindowOpen && sheetChar && (
+            <CocSheetWindow
+              key={`${sheetChar.id}-${sheetOpenNonce}`}
+              char={sheetChar}
+              characters={Object.values(characters)}
+              canEdit={canEditSheetChar}
+              isGm={isGm}
+              initialTab={sheetInitialTab}
               onClose={() => setSheetWindowOpen(false)}
-              headerExtra={
-                <div className="flex items-center gap-1">
-                  <select
-                    value={activeChar.id}
-                    onChange={(e) => setActiveCharId(e.target.value)}
-                    className="bg-slate-900 text-white border border-[#0047ff] px-1.5 py-0.5 text-[10px] font-bold max-w-[130px]"
-                  >
-                    {Object.values(characters).map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} ({c.ownerSeat.toUpperCase()})
-                      </option>
-                    ))}
-                  </select>
-                  {isGm && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const newId = `char-${Date.now()}`;
-                        const created = {
-                          ...INITIAL_CHARACTERS['char-ho1'],
-                          id: newId,
-                          ownerSeat: 'gm',
-                          name: `NPC / 탐사자 #${
-                            Object.keys(characters).length + 1
-                          }`,
-                          x: 520,
-                          y: 310,
-                        };
-                        setCharacters((prev) => ({
-                          ...prev,
-                          [newId]: created,
-                        }));
-                        setActiveCharId(newId);
-                        syncCharacterDoc(created);
-                        showToast('새 캐릭터 시트를 추가했습니다.');
-                      }}
-                      title="새 캐릭터 추가"
-                      className="p-1 bg-[#0047ff] text-white"
-                    >
-                      <UserPlus className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-              }
-            >
-              <div className="space-y-3">
-                <div className="grid grid-cols-3 bg-[#0a0d14] p-1 font-extrabold text-[11px]">
-                  {[
-                    { id: 'stats', label: '특성치 · 기능' },
-                    { id: 'standing', label: '표정 · 스탠딩' },
-                    { id: 'import', label: 'JSON 불러오기' },
-                  ].map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => setSheetTab(t.id)}
-                      className={`py-1 transition ${
-                        sheetTab === t.id
-                          ? 'bg-[#0047ff] text-white'
-                          : 'text-slate-300 hover:text-white'
-                      }`}
-                    >
-                      {t.label}
-                    </button>
-                  ))}
-                </div>
+              onSelectChar={(id) => {
+                setSheetCharId(id);
+                const ch = characters[id];
+                if (ch && (isGm || ch.ownerSeat === userRole)) setActiveCharId(id);
+              }}
+              onPatch={(patch) => patchCharacter(sheetChar.id, patch)}
+              onRoll={(cmd) => executeChatOrCommand(cmd, { speakerId: sheetChar.id })}
+              onSetExpression={setCharExpression}
+              getStandingUrl={getStandingUrl}
+              getTokenUrl={getTokenUrl}
+              onUploadStanding={(cid, exprId, f) => uploadStandingImage(cid, exprId, f)}
+              onUploadExpressionsBulk={(files) => uploadExpressionsBulk(sheetChar.id, files)}
+              onRemoveStanding={removeStandingImage}
+              onUploadToken={(cid, f) => uploadStandingImage(cid, '__token', f)}
+              onRemoveToken={(cid) => removeStandingImage(cid, '__token')}
+              onAddChar={addBlankCharacter}
+              onDeleteChar={() => deleteCharacter(sheetChar.id)}
+              onImportCcfolia={(text, mode) => importCcfoliaJson(text, mode, sheetChar)}
+              showToast={showToast}
+            />
+          )}
 
-                {sheetTab === 'stats' &&
-                  (() => {
-                    const derived = computeCoc7eDerivedStats(activeChar.stats);
-                    return (
-                      <div className="space-y-2.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <input
-                            type="text"
-                            disabled={!canEditActiveChar}
-                            value={activeChar.name}
-                            onChange={(e) => {
-                              const updated = {
-                                ...activeChar,
-                                name: e.target.value,
-                              };
-                              setCharacters((prev) => ({
-                                ...prev,
-                                [activeChar.id]: updated,
-                              }));
-                              syncCharacterDoc(updated);
-                            }}
-                            className="bg-white border border-slate-300 px-2 py-1 font-extrabold text-slate-900 flex-1"
-                          />
-                          {isGm && (
-                            <select
-                              value={activeChar.ownerSeat}
-                              onChange={(e) => {
-                                const updated = {
-                                  ...activeChar,
-                                  ownerSeat: e.target.value,
-                                };
-                                setCharacters((prev) => ({
-                                  ...prev,
-                                  [activeChar.id]: updated,
-                                }));
-                                syncCharacterDoc(updated);
-                              }}
-                              className="bg-white border border-slate-300 px-1.5 py-1 text-[10px] font-bold"
-                            >
-                              {SEAT_LIST.map((s) => (
-                                <option key={s.id} value={s.id}>
-                                  소유: {s.label}
-                                </option>
-                              ))}
-                            </select>
-                          )}
-                          <input
-                            type="color"
-                            disabled={!canEditActiveChar}
-                            value={activeChar.color || '#0047ff'}
-                            onChange={(e) => {
-                              const updated = {
-                                ...activeChar,
-                                color: e.target.value,
-                              };
-                              setCharacters((prev) => ({
-                                ...prev,
-                                [activeChar.id]: updated,
-                              }));
-                              syncCharacterDoc(updated);
-                            }}
-                          />
-                          {isGm && Object.keys(characters).length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const delId = activeChar.id;
-                                const remaining = Object.values(
-                                  characters
-                                ).filter((c) => c.id !== delId);
-                                setCharacters((prev) => {
-                                  const next = { ...prev };
-                                  delete next[delId];
-                                  return next;
-                                });
-                                if (remaining[0])
-                                  setActiveCharId(remaining[0].id);
-                                broadcastEvent('DELETE_CHAR', { id: delId });
-                                if (db && roomId) {
-                                  deleteDoc(
-                                    doc(
-                                      db,
-                                      'artifacts',
-                                      APP_NAMESPACE,
-                                      'public',
-                                      'data',
-                                      `room_${roomId}_chars`,
-                                      delId
-                                    )
-                                  ).catch((err) =>
-                                    handleFirestoreWriteError(err, '캐릭터 삭제')
-                                  );
-                                }
-                              }}
-                              title="캐릭터 삭제"
-                              className="p-1 text-slate-400 hover:text-rose-600"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                          <div className="p-2 bg-white border border-slate-200 text-center space-y-1">
-                            <div className="text-[10px] font-extrabold text-rose-700 flex items-center justify-center gap-1">
-                              <span>HP</span>
-                              {activeChar.majorWound && (
-                                <span className="px-1 bg-rose-600 text-white text-[9px]">
-                                  중상
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex items-center justify-center gap-1">
-                              {canEditActiveChar && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const cur = Number(activeChar.hp) || 0;
-                                    const nextHp = Math.max(0, cur - 1);
-                                    const updated = {
-                                      ...activeChar,
-                                      hp: nextHp,
-                                    };
-                                    setCharacters((prev) => ({
-                                      ...prev,
-                                      [activeChar.id]: updated,
-                                    }));
-                                    syncCharacterDoc(updated);
-                                  }}
-                                  className="px-1.5 py-0.5 bg-rose-100 text-rose-800 font-black"
-                                >
-                                  -
-                                </button>
-                              )}
-                              <input
-                                type="number"
-                                disabled={!canEditActiveChar}
-                                value={activeChar.hp}
-                                onChange={(e) => {
-                                  const val = parseInt(e.target.value, 10) || 0;
-                                  const loss =
-                                    (Number(activeChar.hp) || 0) - val;
-                                  const halfMax = Math.floor(
-                                    (Number(activeChar.maxHp) || 10) / 2
-                                  );
-                                  const triggeredMajor =
-                                    loss >= halfMax && loss > 0;
-                                  const updated = {
-                                    ...activeChar,
-                                    hp: val,
-                                    majorWound: triggeredMajor
-                                      ? true
-                                      : activeChar.majorWound,
-                                  };
-                                  setCharacters((prev) => ({
-                                    ...prev,
-                                    [activeChar.id]: updated,
-                                  }));
-                                  syncCharacterDoc(updated);
-                                  if (triggeredMajor) {
-                                    showToast(
-                                      `⚠️ 한 번에 ${loss} 피해를 입어 [중상(Major Wound)] 상태가 되었습니다!`
-                                    );
-                                  }
-                                }}
-                                className="w-10 text-center font-mono font-black text-xs text-rose-700 bg-slate-50 border border-slate-300"
-                              />
-                              <span className="text-slate-400">/</span>
-                              <input
-                                type="number"
-                                disabled={!canEditActiveChar}
-                                value={activeChar.maxHp}
-                                onChange={(e) => {
-                                  const val = Math.max(
-                                    1,
-                                    parseInt(e.target.value, 10) || 1
-                                  );
-                                  const updated = {
-                                    ...activeChar,
-                                    maxHp: val,
-                                  };
-                                  setCharacters((prev) => ({
-                                    ...prev,
-                                    [activeChar.id]: updated,
-                                  }));
-                                  syncCharacterDoc(updated);
-                                }}
-                                className="w-10 text-center font-mono text-[11px] text-slate-600 bg-slate-50 border border-slate-200"
-                              />
-                              {canEditActiveChar && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const nextHp = Math.min(
-                                      Number(activeChar.maxHp) || 99,
-                                      (Number(activeChar.hp) || 0) + 1
-                                    );
-                                    const updated = {
-                                      ...activeChar,
-                                      hp: nextHp,
-                                    };
-                                    setCharacters((prev) => ({
-                                      ...prev,
-                                      [activeChar.id]: updated,
-                                    }));
-                                    syncCharacterDoc(updated);
-                                  }}
-                                  className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 font-black"
-                                >
-                                  +
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="p-2 bg-white border border-slate-200 text-center space-y-1">
-                            <div className="text-[10px] font-extrabold text-[#0047ff]">
-                              SAN (현재/최대)
-                            </div>
-                            <div className="flex items-center justify-center gap-1">
-                              <input
-                                type="number"
-                                disabled={!canEditActiveChar}
-                                value={activeChar.san}
-                                onChange={(e) => {
-                                  const val = parseInt(e.target.value, 10) || 0;
-                                  const updated = { ...activeChar, san: val };
-                                  setCharacters((prev) => ({
-                                    ...prev,
-                                    [activeChar.id]: updated,
-                                  }));
-                                  syncCharacterDoc(updated);
-                                }}
-                                className="w-11 text-center font-mono font-black text-xs text-[#0047ff] bg-slate-50 border border-slate-300"
-                              />
-                              <span className="text-slate-400">/</span>
-                              <input
-                                type="number"
-                                disabled={!canEditActiveChar}
-                                value={activeChar.maxSan}
-                                onChange={(e) => {
-                                  const val = parseInt(e.target.value, 10) || 99;
-                                  const updated = {
-                                    ...activeChar,
-                                    maxSan: val,
-                                  };
-                                  setCharacters((prev) => ({
-                                    ...prev,
-                                    [activeChar.id]: updated,
-                                  }));
-                                  syncCharacterDoc(updated);
-                                }}
-                                className="w-11 text-center font-mono text-[11px] text-slate-600 bg-slate-50 border border-slate-200"
-                              />
-                            </div>
-                          </div>
-
-                          <div className="p-2 bg-white border border-slate-200 text-center space-y-1">
-                            <div className="text-[10px] font-extrabold text-indigo-700">
-                              MP
-                            </div>
-                            <input
-                              type="number"
-                              disabled={!canEditActiveChar}
-                              value={activeChar.mp}
-                              onChange={(e) => {
-                                const val = parseInt(e.target.value, 10) || 0;
-                                const updated = { ...activeChar, mp: val };
-                                setCharacters((prev) => ({
-                                  ...prev,
-                                  [activeChar.id]: updated,
-                                }));
-                                syncCharacterDoc(updated);
-                              }}
-                              className="w-full text-center font-mono font-black text-xs text-indigo-800 bg-slate-50 border border-slate-300"
-                            />
-                          </div>
-
-                          <div className="p-2 bg-white border border-slate-200 text-center space-y-1">
-                            <div className="text-[10px] font-extrabold text-emerald-700">
-                              운 (Luck)
-                            </div>
-                            <input
-                              type="number"
-                              disabled={!canEditActiveChar}
-                              value={activeChar.luck}
-                              onChange={(e) => {
-                                const val = parseInt(e.target.value, 10) || 0;
-                                const updated = { ...activeChar, luck: val };
-                                setCharacters((prev) => ({
-                                  ...prev,
-                                  [activeChar.id]: updated,
-                                }));
-                                syncCharacterDoc(updated);
-                              }}
-                              className="w-full text-center font-mono font-black text-xs text-emerald-800 bg-slate-50 border border-slate-300"
-                            />
-                          </div>
-                        </div>
-
-                        <div className="px-2.5 py-1.5 bg-blue-50 border border-[#0047ff]/40 flex items-center justify-between text-[10px] font-extrabold text-[#0047ff]">
-                          <span>이동력(MOV): {derived.mov}</span>
-                          <span>피해 보너스(DB): {derived.db}</span>
-                          <span>체격(Build): {derived.build}</span>
-                          {canEditActiveChar && (
-                            <label className="flex items-center gap-1 text-rose-700 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={Boolean(activeChar.majorWound)}
-                                onChange={(e) => {
-                                  const updated = {
-                                    ...activeChar,
-                                    majorWound: e.target.checked,
-                                  };
-                                  setCharacters((prev) => ({
-                                    ...prev,
-                                    [activeChar.id]: updated,
-                                  }));
-                                  syncCharacterDoc(updated);
-                                }}
-                              />
-                              <span>중상</span>
-                            </label>
-                          )}
-                        </div>
-
-                        <div className="grid grid-cols-4 gap-1.5">
-                          {Object.entries(activeChar.stats || {}).map(
-                            ([k, val]) => (
-                              <div
-                                key={k}
-                                className="p-1.5 bg-white border border-slate-200 flex items-center justify-between gap-1 font-mono text-[11px]"
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => executeChatOrCommand(`@${k}`)}
-                                  title="클릭하여 특성치 판정"
-                                  className="font-extrabold text-[#0047ff] hover:underline"
-                                >
-                                  {k}
-                                </button>
-                                <input
-                                  type="number"
-                                  disabled={!canEditActiveChar}
-                                  value={val}
-                                  onChange={(e) => {
-                                    const nextStats = {
-                                      ...(activeChar.stats || {}),
-                                      [k]: parseInt(e.target.value, 10) || 0,
-                                    };
-                                    const updated = {
-                                      ...activeChar,
-                                      stats: nextStats,
-                                    };
-                                    setCharacters((prev) => ({
-                                      ...prev,
-                                      [activeChar.id]: updated,
-                                    }));
-                                    syncCharacterDoc(updated);
-                                  }}
-                                  className="w-11 text-right font-black text-slate-900 bg-slate-50 border border-slate-200 px-1"
-                                />
-                              </div>
-                            )
-                          )}
-                        </div>
-
-                        <div className="space-y-1 max-h-40 overflow-y-auto">
-                          {(activeChar.skills || []).map((sk, idx) => (
-                            <div
-                              key={idx}
-                              className="px-2 py-1 bg-white border border-slate-200 flex items-center justify-between gap-1.5"
-                            >
-                              <input
-                                type="checkbox"
-                                disabled={!canEditActiveChar}
-                                checked={Boolean(sk.checked)}
-                                title="성장 체크"
-                                onChange={(e) => {
-                                  const nextSkills = [...activeChar.skills];
-                                  nextSkills[idx] = {
-                                    ...sk,
-                                    checked: e.target.checked,
-                                  };
-                                  const updated = {
-                                    ...activeChar,
-                                    skills: nextSkills,
-                                  };
-                                  setCharacters((prev) => ({
-                                    ...prev,
-                                    [activeChar.id]: updated,
-                                  }));
-                                  syncCharacterDoc(updated);
-                                }}
-                              />
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  executeChatOrCommand(`@${sk.name}`)
-                                }
-                                className="font-extrabold text-slate-800 hover:text-[#0047ff] text-left flex-1 truncate"
-                              >
-                                🎲 {sk.name}
-                              </button>
-                              <input
-                                type="number"
-                                disabled={!canEditActiveChar}
-                                value={sk.value}
-                                onChange={(e) => {
-                                  const nextSkills = [...activeChar.skills];
-                                  nextSkills[idx] = {
-                                    ...sk,
-                                    value: parseInt(e.target.value, 10) || 0,
-                                  };
-                                  const updated = {
-                                    ...activeChar,
-                                    skills: nextSkills,
-                                  };
-                                  setCharacters((prev) => ({
-                                    ...prev,
-                                    [activeChar.id]: updated,
-                                  }));
-                                  syncCharacterDoc(updated);
-                                }}
-                                className="w-14 bg-slate-50 border border-slate-300 px-1.5 py-0.5 text-center font-mono font-bold"
-                              />
-                              {canEditActiveChar && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const nextSkills = activeChar.skills.filter(
-                                      (_, i) => i !== idx
-                                    );
-                                    const updated = {
-                                      ...activeChar,
-                                      skills: nextSkills,
-                                    };
-                                    setCharacters((prev) => ({
-                                      ...prev,
-                                      [activeChar.id]: updated,
-                                    }));
-                                    syncCharacterDoc(updated);
-                                  }}
-                                  className="text-slate-400 hover:text-rose-600"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                </button>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-
-                        {canEditActiveChar && (
-                          <div className="flex items-center gap-1 pt-1 border-t border-slate-200">
-                            <input
-                              type="text"
-                              value={newSkillName}
-                              onChange={(e) => setNewSkillName(e.target.value)}
-                              placeholder="새 기능 이름..."
-                              className="flex-1 bg-white border border-slate-300 px-2 py-1 text-[11px]"
-                            />
-                            <input
-                              type="number"
-                              value={newSkillValue}
-                              onChange={(e) =>
-                                setNewSkillValue(
-                                  parseInt(e.target.value, 10) || 50
-                                )
-                              }
-                              className="w-14 bg-white border border-slate-300 px-1.5 py-1 text-center font-mono"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (!newSkillName.trim()) return;
-                                const nextSkills = [
-                                  ...(activeChar.skills || []),
-                                  {
-                                    name: newSkillName.trim(),
-                                    value: newSkillValue,
-                                    checked: false,
-                                  },
-                                ];
-                                const updated = {
-                                  ...activeChar,
-                                  skills: nextSkills,
-                                };
-                                setCharacters((prev) => ({
-                                  ...prev,
-                                  [activeChar.id]: updated,
-                                }));
-                                syncCharacterDoc(updated);
-                                setNewSkillName('');
-                              }}
-                              className="px-2.5 py-1 bg-[#0047ff] text-white font-bold text-[11px]"
-                            >
-                              + 기능
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })()}
-
-                {sheetTab === 'standing' && (
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between bg-white p-2 border border-slate-200">
-                      <label className="flex items-center gap-1.5 font-bold text-slate-700 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          disabled={!canEditActiveChar}
-                          checked={activeChar.showCutinStanding !== false}
-                          onChange={(e) => {
-                            const updated = {
-                              ...activeChar,
-                              showCutinStanding: e.target.checked,
-                            };
-                            setCharacters((prev) => ({
-                              ...prev,
-                              [activeChar.id]: updated,
-                            }));
-                            syncCharacterDoc(updated);
-                          }}
-                        />
-                        <span>대사창 왼쪽에 스탠딩 일러스트 띄우기</span>
-                      </label>
-                    </div>
-
-                    <div className="max-h-56 overflow-y-auto space-y-1.5">
-                      {(activeChar.expressions || []).map((ex) => {
-                        const isActiveExpr = activeChar.expression === ex.id;
-                        const exprImgUrl =
-                          personalStandings?.[activeChar.id]?.[ex.id] || '';
-                        const hasImg = Boolean(exprImgUrl);
-                        return (
-                          <div
-                            key={ex.id}
-                            className={`p-2 border-2 flex items-center justify-between gap-2 ${
-                              isActiveExpr
-                                ? 'bg-blue-50 border-[#0047ff]'
-                                : 'bg-white border-slate-200'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (!canEditActiveChar) return;
-                                const updated = {
-                                  ...activeChar,
-                                  expression: ex.id,
-                                };
-                                setCharacters((prev) => ({
-                                  ...prev,
-                                  [activeChar.id]: updated,
-                                }));
-                                syncCharacterDoc(updated);
-                              }}
-                              className="flex items-center gap-2.5 font-extrabold text-slate-900 text-left min-w-0 flex-1"
-                            >
-                              <div className="w-12 h-12 border border-slate-300 bg-slate-100 overflow-hidden flex items-center justify-center shrink-0">
-                                {hasImg ? (
-                                  <img
-                                    src={exprImgUrl}
-                                    alt={ex.label}
-                                    className="w-full h-full object-cover object-top"
-                                  />
-                                ) : (
-                                  <span
-                                    style={{
-                                      color: activeChar.color || '#0047ff',
-                                    }}
-                                    className="text-xs font-black"
-                                  >
-                                    {ex.label}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="truncate">
-                                <div>{ex.label}</div>
-                                {isActiveExpr && (
-                                  <div className="text-[10px] text-[#0047ff] font-bold">
-                                    ● 현재 적용 중
-                                  </div>
-                                )}
-                              </div>
-                            </button>
-
-                            {canEditActiveChar && (
-                              <label className="px-2 py-1 bg-[#0047ff] hover:bg-blue-600 text-white text-[10px] font-bold cursor-pointer shrink-0">
-                                {hasImg ? '이미지 교체' : '이미지 등록'}
-                                <input
-                                  type="file"
-                                  accept="image/*"
-                                  className="hidden"
-                                  onChange={async (e) => {
-                                    const f = e.target.files?.[0];
-                                    if (!f) return;
-                                    const dataUrl =
-                                      await compressImageFileToDataUrl(
-                                        f,
-                                        800,
-                                        1200,
-                                        0.85,
-                                        false
-                                      );
-                                    const nextStandings = {
-                                      ...personalStandings,
-                                      [activeChar.id]: {
-                                        ...(personalStandings[activeChar.id] ||
-                                          {}),
-                                        [ex.id]: dataUrl,
-                                      },
-                                    };
-                                    setPersonalStandings(nextStandings);
-                                    await idbSet(
-                                      'personalStandings',
-                                      nextStandings
-                                    );
-                                    showToast(
-                                      `'${ex.label}' 표정 스탠딩 이미지가 저장되었습니다.`
-                                    );
-                                  }}
-                                />
-                              </label>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    {canEditActiveChar && (
-                      <div className="flex items-center gap-1 pt-1 border-t border-slate-200">
-                        <input
-                          type="text"
-                          value={newExprLabel}
-                          onChange={(e) => setNewExprLabel(e.target.value)}
-                          placeholder="새 표정 이름 (예: 미소, 분노)..."
-                          className="flex-1 bg-white border border-slate-300 px-2 py-1 text-[11px]"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (!newExprLabel.trim()) return;
-                            const nextExprs = [
-                              ...(activeChar.expressions || []),
-                              {
-                                id: `expr-${Date.now()}`,
-                                label: newExprLabel.trim(),
-                              },
-                            ];
-                            const updated = {
-                              ...activeChar,
-                              expressions: nextExprs,
-                            };
-                            setCharacters((prev) => ({
-                              ...prev,
-                              [activeChar.id]: updated,
-                            }));
-                            syncCharacterDoc(updated);
-                            setNewExprLabel('');
-                          }}
-                          className="px-2.5 py-1 bg-[#0047ff] text-white font-bold text-[11px]"
-                        >
-                          + 표정 추가
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {sheetTab === 'import' && (
-                  <div className="space-y-2">
-                    <p className="text-[11px] text-slate-600">
-                      코코포리아(Cocofolia) 캐릭터 클립보드 JSON을 붙여넣으면
-                      이름, 색상, 상태치(HP/MP/SAN), 특성치 및 채팅 팔레트
-                      기능치까지 모두 매핑하여 적용하거나 새 캐릭터로 추가할 수
-                      있습니다.
-                    </p>
-                    <textarea
-                      rows={5}
-                      value={cocImportJson}
-                      onChange={(e) => setCocImportJson(e.target.value)}
-                      placeholder='{"kind":"character","data":{"name":"탐사자","params":[...],"status":[...],"commands":"..."}}'
-                      className="w-full bg-white border border-slate-300 p-2 font-mono text-[11px]"
-                    />
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={!canEditActiveChar}
-                        onClick={() => {
-                          try {
-                            const parsed = JSON.parse(cocImportJson);
-                            const d = parsed.data || parsed;
-                            const nextStats = { ...(activeChar.stats || {}) };
-                            const nextSkills = [];
-
-                            (d.params || []).forEach((p) => {
-                              const k = String(p.label || '').toUpperCase();
-                              const v = parseInt(p.value, 10);
-                              if (isNaN(v)) return;
-                              if (nextStats[k] !== undefined) nextStats[k] = v;
-                              else
-                                nextSkills.push({
-                                  name: p.label,
-                                  value: v,
-                                  checked: false,
-                                });
-                            });
-
-                            String(d.commands || '')
-                              .split('\n')
-                              .forEach((line) => {
-                                const m = line.match(
-                                  /CC\s*<=\s*(\d+)\s*(?:\[([^\]]+)\]|(.+))?/i
-                                );
-                                if (m) {
-                                  const val = parseInt(m[1], 10);
-                                  const nm = (m[2] || m[3] || '').trim();
-                                  if (
-                                    nm &&
-                                    !nextSkills.some((s) => s.name === nm)
-                                  ) {
-                                    nextSkills.push({
-                                      name: nm,
-                                      value: val,
-                                      checked: false,
-                                    });
-                                  }
-                                }
-                              });
-
-                            let nextHp = activeChar.hp;
-                            let nextMaxHp = activeChar.maxHp;
-                            let nextMp = activeChar.mp;
-                            let nextMaxMp = activeChar.maxMp;
-                            let nextSan = activeChar.san;
-                            let nextMaxSan = activeChar.maxSan;
-                            let nextLuck = activeChar.luck;
-
-                            (d.status || []).forEach((st) => {
-                              const lbl = String(st.label || '').toUpperCase();
-                              const v = parseInt(st.value, 10);
-                              const mx = parseInt(st.max, 10);
-                              if (lbl === 'HP') {
-                                if (!isNaN(v)) nextHp = v;
-                                if (!isNaN(mx)) nextMaxHp = mx;
-                              } else if (lbl === 'MP') {
-                                if (!isNaN(v)) nextMp = v;
-                                if (!isNaN(mx)) nextMaxMp = mx;
-                              } else if (lbl === 'SAN' || lbl === '이성') {
-                                if (!isNaN(v)) nextSan = v;
-                                if (!isNaN(mx)) nextMaxSan = mx;
-                              } else if (lbl === 'LUCK' || lbl === '행운') {
-                                if (!isNaN(v)) nextLuck = v;
-                              }
-                            });
-
-                            const updated = {
-                              ...activeChar,
-                              name: d.name || activeChar.name,
-                              color: d.color || activeChar.color,
-                              hp: nextHp,
-                              maxHp: nextMaxHp,
-                              mp: nextMp,
-                              maxMp: nextMaxMp,
-                              san: nextSan,
-                              maxSan: nextMaxSan,
-                              luck: nextLuck,
-                              stats: nextStats,
-                              skills:
-                                nextSkills.length > 0
-                                  ? nextSkills
-                                  : activeChar.skills,
-                            };
-                            setCharacters((prev) => ({
-                              ...prev,
-                              [activeChar.id]: updated,
-                            }));
-                            syncCharacterDoc(updated);
-                            setCocImportJson('');
-                            showToast(
-                              '현재 시트에 코코포리아 데이터를 덮어썼습니다.'
-                            );
-                          } catch {
-                            showToast('올바른 코코포리아 JSON 형식이 아닙니다.');
-                          }
-                        }}
-                        className="flex-1 py-1.5 bg-[#0a0d14] hover:bg-slate-800 disabled:bg-slate-300 text-white font-bold"
-                      >
-                        현재 시트에 덮어쓰기
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          try {
-                            const parsed = JSON.parse(cocImportJson);
-                            const d = parsed.data || parsed;
-                            const newId = `char-${Date.now()}`;
-                            const nextStats = {
-                              STR: 50,
-                              CON: 50,
-                              SIZ: 50,
-                              DEX: 50,
-                              APP: 50,
-                              INT: 60,
-                              POW: 60,
-                              EDU: 60,
-                            };
-                            const nextSkills = [];
-
-                            (d.params || []).forEach((p) => {
-                              const k = String(p.label || '').toUpperCase();
-                              const v = parseInt(p.value, 10);
-                              if (isNaN(v)) return;
-                              if (nextStats[k] !== undefined) nextStats[k] = v;
-                              else
-                                nextSkills.push({
-                                  name: p.label,
-                                  value: v,
-                                  checked: false,
-                                });
-                            });
-
-                            String(d.commands || '')
-                              .split('\n')
-                              .forEach((line) => {
-                                const m = line.match(
-                                  /CC\s*<=\s*(\d+)\s*(?:\[([^\]]+)\]|(.+))?/i
-                                );
-                                if (m) {
-                                  const val = parseInt(m[1], 10);
-                                  const nm = (m[2] || m[3] || '').trim();
-                                  if (
-                                    nm &&
-                                    !nextSkills.some((s) => s.name === nm)
-                                  ) {
-                                    nextSkills.push({
-                                      name: nm,
-                                      value: val,
-                                      checked: false,
-                                    });
-                                  }
-                                }
-                              });
-
-                            let nextHp = 10;
-                            let nextMaxHp = 10;
-                            let nextMp = 12;
-                            let nextMaxMp = 12;
-                            let nextSan = 60;
-                            let nextMaxSan = 99;
-                            let nextLuck = 50;
-
-                            (d.status || []).forEach((st) => {
-                              const lbl = String(st.label || '').toUpperCase();
-                              const v = parseInt(st.value, 10);
-                              const mx = parseInt(st.max, 10);
-                              if (lbl === 'HP') {
-                                if (!isNaN(v)) nextHp = v;
-                                if (!isNaN(mx)) nextMaxHp = mx;
-                              } else if (lbl === 'MP') {
-                                if (!isNaN(v)) nextMp = v;
-                                if (!isNaN(mx)) nextMaxMp = mx;
-                              } else if (lbl === 'SAN' || lbl === '이성') {
-                                if (!isNaN(v)) nextSan = v;
-                                if (!isNaN(mx)) nextMaxSan = mx;
-                              } else if (lbl === 'LUCK' || lbl === '행운') {
-                                if (!isNaN(v)) nextLuck = v;
-                              }
-                            });
-
-                            const created = {
-                              ...INITIAL_CHARACTERS['char-ho1'],
-                              id: newId,
-                              ownerSeat: userRole,
-                              name: d.name || '새 탐사자',
-                              color: d.color || '#0047ff',
-                              x: 540,
-                              y: 320,
-                              hp: nextHp,
-                              maxHp: nextMaxHp,
-                              mp: nextMp,
-                              maxMp: nextMaxMp,
-                              san: nextSan,
-                              maxSan: nextMaxSan,
-                              luck: nextLuck,
-                              stats: nextStats,
-                              skills:
-                                nextSkills.length > 0
-                                  ? nextSkills
-                                  : INITIAL_CHARACTERS['char-ho1'].skills,
-                            };
-                            setCharacters((prev) => ({
-                              ...prev,
-                              [newId]: created,
-                            }));
-                            setActiveCharId(newId);
-                            syncCharacterDoc(created);
-                            setCocImportJson('');
-                            showToast(
-                              `'${created.name}' 새 캐릭터가 추가되었습니다!`
-                            );
-                          } catch {
-                            showToast('올바른 코코포리아 JSON 형식이 아닙니다.');
-                          }
-                        }}
-                        className="flex-1 py-1.5 bg-[#0047ff] hover:bg-blue-600 text-white font-bold"
-                      >
-                        + 새 캐릭터로 추가
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </MapFloatingWindow>
+          {/* ★ v5: GM 맵 패널 관리 창 */}
+          {panelManagerOpen && isGm && (
+            <PanelManagerWindow
+              panels={panels.filter(
+                (p) => p.sceneId === '*' || p.sceneId === activeSceneId || (!p.sceneId && activeSceneId === scenes[0]?.id)
+              )}
+              activeSceneId={activeSceneId}
+              focusId={selectedPanelId}
+              onClose={() => setPanelManagerOpen(false)}
+              onCreateFromFiles={createPanelsFromFiles}
+              onCreateFromUrl={(url, layer) => createPanel(url, layer)}
+              onPatch={patchPanel}
+              onDelete={deletePanel}
+              onDuplicate={duplicatePanel}
+              onReplaceImage={replacePanelImage}
+            />
           )}
 
           {/* 6. LOG VIEWER WINDOW */}
@@ -8395,8 +10273,13 @@ const unsubChars = onSnapshot(
                   <button
                     type="button"
                     onClick={() => {
-                      const list = importedLogs || messages;
-                                            const htmlRows = list
+                      const list = (importedLogs || messages).filter(
+                        (m) =>
+                          !logExcludeSecret ||
+                          (!m.isSecret &&
+                            !(Array.isArray(m.allowedSeats) && m.allowedSeats.length))
+                      );
+                      const htmlRows = list
                         .map((m) => {
                           const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(
                             m.senderColor || ''
@@ -8436,6 +10319,17 @@ const unsubChars = onSnapshot(
                     <Download className="w-3 h-3" />
                     <span>HTML 저장</span>
                   </button>
+                  <label
+                    title="시크릿 판정과 귓속말 탭 내용을 저장 파일에서 뺍니다"
+                    className="px-1.5 py-0.5 bg-white/10 text-white font-bold text-[10px] flex items-center gap-1 cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={logExcludeSecret}
+                      onChange={(e) => setLogExcludeSecret(e.target.checked)}
+                    />
+                    비밀 제외
+                  </label>
                 </div>
               }
             >
@@ -8685,7 +10579,16 @@ const unsubChars = onSnapshot(
 
             {/* Chat Message Feed */}
             <div className="flex-1 overflow-y-auto p-3 space-y-2.5 blueprint-grid-bg select-text">
-              {visibleMessages.map((m) => {
+              {visibleMessages.length > chatRenderLimit && (
+                <button
+                  type="button"
+                  onClick={() => setChatRenderLimit((l) => l + 150)}
+                  className="w-full py-1 bg-white/80 border border-dashed border-slate-300 text-[10px] font-extrabold text-slate-500 hover:text-[#0047ff]"
+                >
+                  이전 메시지 {visibleMessages.length - chatRenderLimit}개 더 보기
+                </button>
+              )}
+              {visibleMessages.slice(-chatRenderLimit).map((m) => {
                 const canEditMsg =
                   isGm || m.authorUserId === currentUser?.id;
                 const isEditingThis = editingMsgId === m.id;
@@ -8888,27 +10791,59 @@ const unsubChars = onSnapshot(
               )}
 
               {paletteOpen && (
-                <div className="p-2 bg-slate-50 border border-slate-300 grid grid-cols-3 gap-1 text-[10px] font-extrabold">
-                  {[
-                    { label: '보너스 +1', cmd: 'CC1<=60' },
-                    { label: '페널티 -1', cmd: 'CC-1<=60' },
-                    { label: 'SAN 1/1d6', cmd: '/san 1/1d6' },
-                    { label: '행운 5 소비', cmd: '/luck 5' },
-                    { label: '대항 판정', cmd: '/opposed 60 vs 50' },
-                    { label: '합동 판정', cmd: '/combine 60 50' },
-                  ].map((p) => (
-                    <button
-                      key={p.label}
-                      type="button"
-                      onClick={() => {
-                        setChatInput(p.cmd);
-                        setPaletteOpen(false);
-                      }}
-                      className="px-2 py-1 bg-white hover:bg-blue-50 border border-slate-200 text-slate-700 truncate"
-                    >
-                      {p.label}
-                    </button>
-                  ))}
+                <div className="bg-slate-50 border-2 border-[#0047ff] shadow-lg">
+                  <div className="px-2 py-1 bg-[#0a0d14] text-white flex items-center justify-between text-[10px] font-extrabold">
+                    <span>채팅 팔레트 · {activeChar?.name}</span>
+                    <span className="text-slate-400 font-bold">한 번: 입력 · 두 번: 바로 굴림</span>
+                  </div>
+                  <div className="p-1.5 max-h-48 overflow-y-auto grid grid-cols-2 gap-1 text-[10px] font-extrabold">
+                    {getChatPaletteLines(activeChar).map((line, i) => (
+                      <button
+                        key={`${line}-${i}`}
+                        type="button"
+                        title={line}
+                        onClick={(e) => {
+                          if (e.detail > 1) return;
+                          setChatInput(line);
+                        }}
+                        onDoubleClick={() => {
+                          executeChatOrCommand(line);
+                          setChatInput('');
+                        }}
+                        className="px-2 py-1 bg-white hover:bg-blue-50 border border-slate-200 text-slate-700 text-left truncate font-mono"
+                      >
+                        {line}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="px-2 py-1 border-t border-slate-200 flex items-center justify-between gap-1 text-[10px] font-bold">
+                    <div className="flex gap-1">
+                      {[
+                        ['보너스', 'CCB<=60'],
+                        ['페널티', 'CCP<=60'],
+                        ['대항', '/opposed 60 vs 50'],
+                        ['합동', '/combine 60 50'],
+                      ].map(([lb, cmd]) => (
+                        <button
+                          key={lb}
+                          type="button"
+                          onClick={() => setChatInput(cmd)}
+                          className="px-1.5 py-0.5 bg-white border border-slate-200 text-slate-600"
+                        >
+                          {lb}
+                        </button>
+                      ))}
+                    </div>
+                    {activeChar && canEditActiveChar && (
+                      <button
+                        type="button"
+                        onClick={() => openSheetFor(activeChar.id, 'palette')}
+                        className="text-[#0047ff] underline"
+                      >
+                        팔레트 편집
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -8925,30 +10860,17 @@ const unsubChars = onSnapshot(
                   ))}
                 </select>
 
-                <select
-                  value={activeChar?.expression || 'normal'}
-                  onChange={(e) => {
-                    if (!activeChar || !canEditActiveChar) return;
-                    const updated = {
-                      ...activeChar,
-                      expression: e.target.value,
-                    };
-                    setCharacters((prev) => ({
-                      ...prev,
-                      [activeChar.id]: updated,
-                    }));
-                    syncCharacterDoc(updated);
-                  }}
-                  className="bg-slate-50 border border-slate-300 px-2 py-1 text-[11px] font-bold text-slate-700"
-                >
-                  {(
-                    activeChar?.expressions || [{ id: 'normal', label: '기본' }]
-                  ).map((ex) => (
-                    <option key={ex.id} value={ex.id}>
-                      {ex.label}
-                    </option>
-                  ))}
-                </select>
+                {activeChar && (
+                  <button
+                    type="button"
+                    onClick={() => openSheetFor(activeChar.id)}
+                    title="내 시트 열기"
+                    className="px-2 py-1 border text-[10px] font-extrabold bg-slate-100 text-slate-700 border-slate-300 hover:border-[#0047ff] flex items-center gap-1"
+                  >
+                    <FileText className="w-3 h-3" />
+                    시트
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -8962,6 +10884,55 @@ const unsubChars = onSnapshot(
                   시크릿
                 </button>
               </div>
+
+              {activeChar && canEditActiveChar && (
+                <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                  {(activeChar.expressions?.length
+                    ? activeChar.expressions
+                    : [{ id: 'normal', label: '기본' }]
+                  ).map((ex) => {
+                    const url = getStandingUrl(activeChar.id, ex.id, true);
+                    const isCur = (activeChar.expression || 'normal') === ex.id;
+                    return (
+                      <button
+                        key={ex.id}
+                        type="button"
+                        title={`표정: ${ex.label}`}
+                        onClick={() => setCharExpression(activeChar.id, ex.id)}
+                        className={`shrink-0 flex flex-col items-center w-11 border-2 transition ${
+                          isCur
+                            ? 'border-[#0047ff] bg-blue-50'
+                            : 'border-transparent hover:border-slate-300'
+                        }`}
+                      >
+                        <span className="w-9 h-9 bg-slate-100 overflow-hidden flex items-center justify-center">
+                          {url ? (
+                            <img src={url} alt="" className="w-full h-full object-cover object-top" />
+                          ) : (
+                            <span
+                              style={{ color: activeChar.color || '#0047ff' }}
+                              className="text-[10px] font-black"
+                            >
+                              {ex.label.slice(0, 2)}
+                            </span>
+                          )}
+                        </span>
+                        <span className="w-full text-[9px] font-bold text-slate-600 truncate text-center">
+                          {ex.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => openSheetFor(activeChar.id, 'standing')}
+                    title="표정 추가 · 이미지 등록"
+                    className="shrink-0 w-9 h-9 border-2 border-dashed border-slate-300 text-slate-400 hover:text-[#0047ff] hover:border-[#0047ff] flex items-center justify-center"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
 
               <div className="flex items-center gap-1 overflow-x-auto pb-0.5 text-[10px] font-extrabold">
                 {['/r 1d100', '@관찰력', '@이성', '@운'].map((macro) => (
@@ -9053,24 +11024,75 @@ const unsubChars = onSnapshot(
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg bg-white border-2 border-[#0a0d14] shadow-[8px_8px_0px_#0047ff] blueprint-cut-br overflow-hidden text-xs"
+            className="w-full max-w-2xl bg-white border-2 border-[#0a0d14] shadow-[8px_8px_0px_#0047ff] blueprint-cut-br overflow-hidden text-xs"
           >
-            <div className="px-4 py-3 bg-[#0a0d14] text-white border-b-2 border-[#0047ff] flex items-center justify-between">
-              <span className="font-black text-sm">{activeHandout.title}</span>
-              <button
-                type="button"
-                onClick={() => setActiveHandoutId(null)}
-                className="p-1 hover:bg-white/15"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-4 space-y-3 max-h-[70vh] overflow-y-auto select-text">
+            {(() => {
+              const idx = myHandouts.findIndex((h) => h.id === activeHandout.id);
+              const go = (d) => {
+                const nx = myHandouts[(idx + d + myHandouts.length) % myHandouts.length];
+                if (nx) {
+                  setHandoutSelectionText('');
+                  setActiveHandoutId(nx.id);
+                }
+              };
+              const isPublicHo = (activeHandout.visibility || []).includes('all');
+              return (
+                <div className="px-4 py-3 bg-[#0a0d14] text-white border-b-2 border-[#0047ff] flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-[10px] font-mono font-black text-sky-300">
+                      <span>HANDOUT {String(idx + 1).padStart(2, '0')} / {String(myHandouts.length).padStart(2, '0')}</span>
+                      <span
+                        className={`px-1 ${isPublicHo ? 'bg-[#0047ff] text-white' : 'bg-indigo-600 text-white'}`}
+                      >
+                        {isPublicHo ? '전체 공개' : `비밀 ${(activeHandout.visibility || []).map((v) => v.toUpperCase()).join('/')}`}
+                      </span>
+                    </div>
+                    <div className="font-black text-base truncate">{activeHandout.title}</div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {myHandouts.length > 1 && (
+                      <>
+                        <button
+                          type="button"
+                          title="이전 핸드아웃"
+                          onClick={() => go(-1)}
+                          className="p-1.5 hover:bg-white/15 border border-white/20"
+                        >
+                          <ChevronLeft className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          title="다음 핸드아웃"
+                          onClick={() => go(1)}
+                          className="p-1.5 hover:bg-white/15 border border-white/20"
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setActiveHandoutId(null)}
+                      className="p-1.5 hover:bg-white/15"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+            <div
+              onClick={(e) => {
+                if (e.target?.tagName === 'IMG' && e.target.src) setZoomImageUrl(e.target.src);
+              }}
+              className="p-4 space-y-3 max-h-[72vh] overflow-y-auto select-text"
+            >
               {activeHandout.imageUrl && !activeHandout.contentHtml && (
                 <img
                   src={activeHandout.imageUrl}
                   alt={activeHandout.title}
-                  className="w-full max-h-64 object-contain border border-slate-200"
+                  title="눌러서 크게 보기"
+                  className="w-full max-h-[50vh] object-contain border border-slate-200 cursor-zoom-in"
                 />
               )}
               {activeHandout.contentHtml ? (
@@ -9187,6 +11209,15 @@ const unsubChars = onSnapshot(
                 <div className="flex items-center gap-1.5 ml-auto">
                   <button
                     type="button"
+                    onClick={() => pushHandoutToAll(activeHandout)}
+                    title="이 핸드아웃을 볼 수 있는 플레이어 화면에 바로 띄웁니다"
+                    className="px-3 py-1.5 bg-amber-400 hover:bg-amber-300 text-amber-950 font-extrabold flex items-center gap-1"
+                  >
+                    <Bell className="w-3.5 h-3.5" />
+                    모두에게 띄우기
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
                       setEditingHandout(activeHandout);
                       setHoTitleDraft(activeHandout.title);
@@ -9243,6 +11274,16 @@ const unsubChars = onSnapshot(
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* ★ v5: 이미지 크게 보기 */}
+      {zoomImageUrl && (
+        <div
+          onClick={() => setZoomImageUrl('')}
+          className="fixed inset-0 z-[60] bg-black/85 flex items-center justify-center p-4 cursor-zoom-out"
+        >
+          <img src={zoomImageUrl} alt="" className="max-w-full max-h-full object-contain shadow-2xl" />
         </div>
       )}
 
@@ -9716,6 +11757,8 @@ const unsubChars = onSnapshot(
                   setRoundCount(1);
                   setChannels(INITIAL_CHANNELS);
                   setCutinPresets(INITIAL_CUTIN_PRESETS);
+                  setPanels([]);
+                  setSharedStandings({});
                   if (db && roomId) {
                     try {
                       const allRefs = [];
@@ -9726,6 +11769,8 @@ const unsubChars = onSnapshot(
                         'scenes',
                         'meta',
                         'bgm_chunks',
+                        'panels',
+                        'standings',
                       ]) {
                         const snap = await getDocs(
                           collection(
