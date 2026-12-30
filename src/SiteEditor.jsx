@@ -17,26 +17,26 @@ const FONT_LINK_ID = 'vtt-site-editor-font';
 const ED = 'data-site-editor';
 const Z = 2147483000;
 
-/* 다크 테마(.gamefx)의 기본 색 — App.jsx의 GAME_THEME_CSS 값과 같게 유지 */
+/* 밝은 수사국 테마(.gamefx)의 기본 색 — App.jsx의 GAME_THEME_CSS 값과 같게 유지 */
 const DEF = {
-  accent: '#38e1ff',
-  line: '#38e1ff',
-  lineAlpha: 0.32,
-  panel: '#070e1a',
-  panelAlpha: 0.92,
-  text: '#e6f4ff',
-  muted: '#8fb3c9',
-  mapTop: '#0d2b52',
-  mapBottom: '#060b16',
+  accent: '#1f4bff',
+  line: '#0b0d12',
+  lineAlpha: 0.3,
+  panel: '#f7f8fb',
+  panelAlpha: 0.96,
+  text: '#0b0d12',
+  muted: '#5a6478',
+  mapTop: '#f3f5f9',
+  mapBottom: '#e2e6ee',
 };
 
 const THEME_PRESETS = [
-  { name: '네온 시안 (기본)', theme: {} },
-  { name: '크림슨 레드', theme: { accent: '#ff5d73', line: '#ff5d73', mapTop: '#3a0f1a', mapBottom: '#0b0509', muted: '#d9a3ad' } },
-  { name: '골드 클래식', theme: { accent: '#f4c15d', line: '#f4c15d', panel: '#14100a', mapTop: '#3a2a0f', mapBottom: '#0b0805', muted: '#c9b38f' } },
-  { name: '에메랄드', theme: { accent: '#3ef0a8', line: '#3ef0a8', mapTop: '#0b3a2c', mapBottom: '#050d0a', muted: '#8fc9b3' } },
-  { name: '바이올렛', theme: { accent: '#b58cff', line: '#b58cff', mapTop: '#251a52', mapBottom: '#07050f', muted: '#b3a3d9' } },
-  { name: '모노 그레이', theme: { accent: '#e5e7eb', line: '#9ca3af', panel: '#111111', mapTop: '#262626', mapBottom: '#0a0a0a', muted: '#9ca3af' } },
+  { name: '수사국 블루 (기본)', theme: {} },
+  { name: '인외 레드 라벨', theme: { accent: '#e5173f', line: '#140a0c', mapTop: '#f7efec', mapBottom: '#e9dcd6', muted: '#7a6468' } },
+  { name: '증거 테이프 옐로', theme: { accent: '#e0a800', line: '#14130a', mapTop: '#f6f4e4', mapBottom: '#e8e4c8', muted: '#6f6c52' } },
+  { name: '감식반 청록', theme: { accent: '#008f8f', line: '#07191a', mapTop: '#eaf5f4', mapBottom: '#d6e8e6', muted: '#4f6f70' } },
+  { name: '공조 모노', theme: { accent: '#2b2f3a', line: '#0b0d12', mapTop: '#efefef', mapBottom: '#dcdcdc', muted: '#666b75' } },
+  { name: '보랏빛 단서', theme: { accent: '#6d3df0', line: '#120c24', mapTop: '#f1eefc', mapBottom: '#e0daf6', muted: '#6b6485' } },
 ];
 const THEME_COLOR_KEYS = ['accent', 'line', 'lineAlpha', 'panel', 'panelAlpha', 'text', 'muted', 'mapTop', 'mapBottom'];
 
@@ -260,12 +260,13 @@ function themeCss(t) {
   if (t.accent) v.push(`--ac:${t.accent}`);
   if (t.line || t.lineAlpha !== undefined) v.push(`--ln:${hexToRgba(t.line || DEF.line, t.lineAlpha ?? DEF.lineAlpha)}`);
   if (t.panel || t.panelAlpha !== undefined) v.push(`--bg:${hexToRgba(t.panel || DEF.panel, t.panelAlpha ?? DEF.panelAlpha)}`);
+  if (t.line) v.push(`--ink:${t.line}`);
   if (t.text) v.push(`--tx:${t.text}`);
   if (t.muted) v.push(`--mu:${t.muted}`);
   if (v.length) out.push(`html body .gamefx{${v.map((x) => x + '!important').join(';')}}`);
   if (t.mapTop || t.mapBottom) {
     out.push(
-      `html body .gamefx main{background:radial-gradient(ellipse at 50% -10%,${t.mapTop || DEF.mapTop} 0%,${t.mapBottom || DEF.mapBottom} 72%)!important}`
+      `html body .gamefx main{background:linear-gradient(180deg,${t.mapTop || DEF.mapTop} 0%,${t.mapBottom || DEF.mapBottom} 100%)!important}`
     );
   }
   if (t.uiScale && t.uiScale !== 100) out.push(`html{font-size:${t.uiScale}%!important}`);
@@ -393,40 +394,41 @@ function SelRow({ label, value, options, onChange, onReset }) {
 const EDITOR_CSS = `
 [${ED}],[${ED}] *{box-sizing:border-box;font-family:'Noto Sans KR',system-ui,sans-serif!important;letter-spacing:normal!important;text-transform:none!important;user-select:text}
 [${ED}] .se-mono{font-family:ui-monospace,Menlo,Consolas,monospace!important}
-[${ED}] button,[${ED}] select,[${ED}] input{font-size:12px;color:#dbeafe}
-.se-win{position:fixed;width:372px;height:min(78vh,720px);min-width:300px;min-height:260px;display:flex;flex-direction:column;background:#0a111e;border:1px solid #2b4d72;border-radius:10px;box-shadow:0 14px 48px rgba(0,0,0,.65);color:#dbeafe;font-size:12px;line-height:1.4;overflow:hidden;resize:both}
-.se-head{display:flex;align-items:center;gap:6px;padding:8px 10px;background:linear-gradient(90deg,#10294a,#0a111e);border-bottom:1px solid #2b4d72;cursor:move;touch-action:none}
-.se-head b{flex:1;font-size:13px;color:#7fe7ff}
-.se-ib{background:#13233b;border:1px solid #2b4d72;border-radius:6px;padding:3px 8px;cursor:pointer}
-.se-ib:hover{background:#1c3556}.se-ib:disabled{opacity:.35;cursor:default}
-.se-tabs{display:flex;border-bottom:1px solid #1d3552;background:#0d1626}
-.se-tabs button{flex:1;padding:7px 2px;background:none;border:0;border-bottom:2px solid transparent;cursor:pointer;color:#8fb3c9}
-.se-tabs button.on{color:#7fe7ff;border-bottom-color:#38e1ff;background:#12203a}
-.se-body{flex:1;overflow:auto;padding:10px}
-.se-sec{margin:12px 0 6px;padding-bottom:3px;border-bottom:1px solid #1d3552;color:#7fe7ff;font-weight:700}
+[${ED}] button,[${ED}] select,[${ED}] input{font-size:12px;color:#0b0d12}
+.se-win{position:fixed;width:372px;height:min(78vh,720px);min-width:300px;min-height:260px;display:flex;flex-direction:column;background:#f7f8fb;border:2px solid #0b0d12;border-radius:0;box-shadow:5px 5px 0 #0b0d12;color:#0b0d12;font-size:12px;line-height:1.4;overflow:hidden;resize:both}
+.se-head{display:flex;align-items:center;gap:6px;padding:8px 10px;background:#0b0d12;border-bottom:3px solid #1f4bff;cursor:move;touch-action:none}
+.se-head b{flex:1;font-size:13px;color:#fff;letter-spacing:.04em!important}
+.se-head b::before{content:'';display:inline-block;width:10px;height:10px;margin-right:6px;background:#1f4bff;clip-path:polygon(50% 0%,60% 40%,100% 50%,60% 60%,50% 100%,40% 60%,0% 50%,40% 40%)}
+.se-ib{background:#fff;border:1px solid #0b0d12;border-radius:0;padding:3px 8px;cursor:pointer}
+.se-ib:hover{background:#dfe6ff}.se-ib:disabled{opacity:.35;cursor:default}
+.se-tabs{display:flex;border-top:2px solid #0b0d12;background:#0b0d12}
+.se-tabs button{flex:1;padding:8px 2px;background:none;border:0;border-top:3px solid transparent;cursor:pointer;color:#c8d0e4;font-weight:700}
+.se-tabs button.on{color:#fff;border-top-color:#fff;background:#1f4bff}
+.se-body{flex:1;overflow:auto;padding:10px;background:repeating-linear-gradient(0deg,transparent 0 23px,rgba(11,13,18,.035) 23px 24px)}
+.se-sec{margin:12px 0 6px;padding-bottom:3px;border-bottom:2px solid #0b0d12;color:#1f4bff;font-weight:800}
 .se-row{display:flex;align-items:center;gap:6px;margin:5px 0}
-.se-row>label{width:84px;flex:none;color:#9bb7cc}
-.se-row input[type=color]{width:30px;height:24px;padding:0;border:1px solid #2b4d72;background:none;flex:none}
+.se-row>label{width:84px;flex:none;color:#5a6478;font-weight:600}
+.se-row input[type=color]{width:30px;height:24px;padding:0;border:1px solid #0b0d12;background:none;flex:none}
 .se-row input[type=range]{flex:1;min-width:0}
-.se-txt{flex:1;min-width:0;background:#0d1a2e;border:1px solid #27476b;border-radius:5px;padding:4px 6px}
+.se-txt{flex:1;min-width:0;background:#fff;border:1px solid #0b0d12;border-radius:0;padding:4px 6px;color:#0b0d12}
 .se-val{width:44px;text-align:right;flex:none}
-.se-x{width:22px;flex:none;background:none;border:0;color:#f4c15d;cursor:pointer}
+.se-x{width:22px;flex:none;background:none;border:0;color:#e5173f;cursor:pointer;font-weight:900}
 .se-xph{width:22px;flex:none}
-.se-btn{background:#13365e;border:1px solid #2f6aa8;border-radius:6px;padding:6px 10px;cursor:pointer}
-.se-btn:hover{background:#1a4a80}.se-btn.on{background:#0e7490;border-color:#38e1ff;color:#fff}
-.se-btn.warn{background:#4a1522;border-color:#a8344f}
-.se-chip{display:inline-block;margin:2px;padding:2px 7px;border:1px solid #2b4d72;border-radius:11px;cursor:pointer;background:#0d1a2e}
-.se-chip.on{background:#0e7490;border-color:#38e1ff;color:#fff}
-.se-hint{color:#7f9bb0;font-size:11px;margin:4px 0}
-.se-card{border:1px solid #1d3552;border-radius:7px;padding:7px;margin:6px 0;background:#0d1626}
+.se-btn{background:#fff;border:1.5px solid #0b0d12;border-radius:0;padding:6px 10px;cursor:pointer;font-weight:700;box-shadow:2px 2px 0 #0b0d12}
+.se-btn:hover{background:#dfe6ff}.se-btn.on{background:#1f4bff;border-color:#0b0d12;color:#fff}.se-btn.on *{color:#fff}
+.se-btn.warn{background:#fff0f3;border-color:#e5173f;color:#a0112c}
+.se-chip{display:inline-block;margin:2px;padding:2px 7px;border:1px solid #0b0d12;border-radius:0;cursor:pointer;background:#fff}
+.se-chip.on{background:#1f4bff;border-color:#0b0d12;color:#fff}
+.se-hint{color:#5a6478;font-size:11px;margin:4px 0}
+.se-card{border:1px solid #0b0d12;border-left:4px solid #1f4bff;border-radius:0;padding:7px;margin:6px 0;background:#fff}
 .se-flex{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-.se-launch{position:fixed;left:10px;bottom:10px;width:34px;height:34px;border-radius:50%;background:#0b1730;border:1px solid #38e1ff;color:#7fe7ff;cursor:pointer;opacity:.55;font-size:16px;line-height:1}
+.se-launch{position:fixed;left:300px;bottom:12px;width:auto;height:30px;padding:0 12px;font:600 12px 'Noto Sans KR',sans-serif;border-radius:8px;background:#fff;border:1px solid rgba(11,13,18,.18);box-shadow:0 6px 16px -6px rgba(11,13,18,.35);color:#1f4bff;cursor:pointer;opacity:.9;font-size:16px;line-height:1}
 .se-launch:hover{opacity:1}
-.se-ov{position:fixed;border:2px solid #f4c15d;background:rgba(244,193,93,.08);pointer-events:none}
+.se-ov{position:fixed;border:2px solid #e5173f;background:rgba(229,23,63,.07);pointer-events:none}
 .se-ov.adj{pointer-events:auto;cursor:move}
-.se-ov .tag{position:absolute;left:-2px;top:-20px;background:#f4c15d;color:#111;font-size:11px;padding:1px 6px;border-radius:3px 3px 0 0;white-space:nowrap}
-.se-ov .grip{position:absolute;right:-9px;bottom:-9px;width:16px;height:16px;background:#f4c15d;border:2px solid #111;border-radius:3px;cursor:nwse-resize;pointer-events:auto}
-.se-hov{position:fixed;border:2px dashed #38e1ff;background:rgba(56,225,255,.1);pointer-events:none}
+.se-ov .tag{position:absolute;left:-2px;top:-20px;background:#e5173f;color:#fff;font-size:11px;padding:1px 6px;white-space:nowrap}
+.se-ov .grip{position:absolute;right:-9px;bottom:-9px;width:16px;height:16px;background:#e5173f;border:2px solid #fff;cursor:nwse-resize;pointer-events:auto}
+.se-hov{position:fixed;border:2px dashed #1f4bff;background:rgba(31,75,255,.1);pointer-events:none}
 html.se-picking,html.se-picking *:not([${ED}]):not([${ED}] *){cursor:crosshair!important}
 `;
 
@@ -920,7 +922,7 @@ export default function SiteEditor({ showLauncher = true }) {
       });
     const json = JSON.stringify({ active: true, rev: Date.now(), theme: d.theme, rules, custom: d.custom, images: imgs, force: forceOpt });
     if (json.length > SHARE_MAX) {
-      return flash(`공유 용량이 큽니다(${Math.round(json.length / 1024)}KB). 배경 이미지를 작게 줄이거나 이미지 주소(URL)로 바꿔 주세요.`);
+      return flash(`공유 용량이 큽니다(${Math.round(json.length / 1024)}KB). 배경 이미지를 작게 줄이거나 개수를 줄여 주세요.`);
     }
     ctx.publish(json);
     flash(`전원에게 적용했습니다. (${Math.round(json.length / 1024)}KB)`);
@@ -948,7 +950,7 @@ export default function SiteEditor({ showLauncher = true }) {
 
       {showLauncher && !open && (
         <button type="button" className="se-launch" title="홈페이지 편집 (Ctrl+Shift+E)" onClick={() => setOpen(true)} style={{ zIndex: Z }}>
-          🎨
+          편집
         </button>
       )}
 
@@ -981,20 +983,6 @@ export default function SiteEditor({ showLauncher = true }) {
             <button type="button" className="se-ib" title="닫기" onClick={() => { stopAll(); setOpen(false); }}>
               ✕
             </button>
-          </div>
-          <div className="se-tabs">
-            {[
-              ['el', '요소'],
-              ['theme', '테마'],
-              ['rules', `규칙 ${data.rules.length}`],
-              ['pre', '프리셋'],
-              ['room', shared ? '공유 ●' : '공유'],
-              ['css', 'CSS'],
-            ].map(([k, t]) => (
-              <button key={k} type="button" className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>
-                {t}
-              </button>
-            ))}
           </div>
 
           <div className="se-body">
@@ -1034,7 +1022,7 @@ export default function SiteEditor({ showLauncher = true }) {
                   <>
                     <div className="se-card">
                       <div className="se-flex">
-                        <span className="se-mono" style={{ color: '#7fe7ff' }}>
+                        <span className="se-mono" style={{ color: '#1f4bff' }}>
                           {target.tag}
                           {(target.classes || []).slice(0, 2).map((c) => '.' + c).join('')}
                         </span>
@@ -1122,11 +1110,6 @@ export default function SiteEditor({ showLauncher = true }) {
                         <input type="file" accept="image/*" hidden onChange={(e) => { uploadImage(e.target.files[0], (id) => setProps({ bgImage: id, bgUrl: undefined })); e.target.value = ''; }} />
                       </label>
                       <Reset show={!!(P.bgImage || P.bgUrl)} onClick={() => reset('bgImage', 'bgUrl', 'bgSize')} />
-                    </div>
-                    <div className="se-row">
-                      <label>이미지 주소</label>
-                      <input className="se-txt se-mono" placeholder="https://…" value={P.bgUrl || ''} onChange={(e) => setProps({ bgUrl: e.target.value, bgImage: undefined }, 'bgUrl')} />
-                      <span className="se-xph" />
                     </div>
                     {(P.bgImage || P.bgUrl) && (
                       <SelRow label="채우기" value={P.bgSize} options={[['cover', '꽉 채우기'], ['contain', '전체 보이기'], ['100% 100%', '늘리기'], ['auto', '원본 크기']]} onChange={(v) => setProp('bgSize', v)} onReset={() => reset('bgSize')} />
@@ -1339,6 +1322,21 @@ export default function SiteEditor({ showLauncher = true }) {
                 />
               </>
             )}
+          </div>
+
+          <div className="se-tabs">
+            {[
+              ['el', '요소'],
+              ['theme', '테마'],
+              ['rules', `규칙 ${data.rules.length}`],
+              ['pre', '프리셋'],
+              ['room', shared ? '공유 ●' : '공유'],
+              ['css', 'CSS'],
+            ].map(([k, t]) => (
+              <button key={k} type="button" className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>
+                {t}
+              </button>
+            ))}
           </div>
         </div>
       )}

@@ -838,7 +838,7 @@ const INITIAL_MESSAGES = [
     seq: 1,
     channelId: 'main',
     senderId: 'char-gm',
-    senderName: 'SYSTEM // ARCHIVE',
+    senderName: '시스템',
     senderColor: '#0047ff',
     text: '테이블탑 세션이 준비되었습니다. 좌측 [단서 · 핸드아웃 보관함]과 우측 판정 창을 이용해 수사를 진행하세요.',
     time: '18:00',
@@ -878,7 +878,7 @@ const INITIAL_CHANNELS = [
 const INITIAL_CUTIN_PRESETS = [
   {
     id: 'ci-crit',
-    title: 'CRITICAL // 대성공 연출',
+    title: '대성공 연출',
     subtitle: '진실의 파편이 선명하게 드러납니다.',
     keyword: '대성공',
     layout: 'banner',
@@ -888,7 +888,7 @@ const INITIAL_CUTIN_PRESETS = [
   },
   {
     id: 'ci-fumble',
-    title: 'FUMBLE // 대실패 연출',
+    title: '대실패 연출',
     subtitle: '예기치 못한 불길한 사태가 벌어집니다.',
     keyword: '대실패',
     layout: 'center',
@@ -1688,9 +1688,6 @@ function MapFloatingWindow({
         }`}
       >
         <div className="flex items-center gap-1.5 font-black text-white truncate min-w-0">
-          <span className="px-1 py-0.2 bg-[#0047ff] text-white font-mono text-[9px] font-black shrink-0">
-            SYS
-          </span>
           {icon}
           <span className="truncate">{title}</span>
         </div>
@@ -2621,7 +2618,7 @@ function DiceRoller({
    GAME THEME CSS + SWISS-TECH BLUEPRINT DESIGN + TURN ORDER HUD (UNCHANGED)
    ============================================================================ */
 const GAME_THEME_CSS = `
-@import url('https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;700&family=Noto+Sans+KR:wght@400;700;900&family=Noto+Serif+KR:wght@400;700&family=Nanum+Pen+Script&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;700&family=Rajdhani:wght@500;700&family=Noto+Sans+KR:wght@400;700;900&family=Noto+Serif+KR:wght@400;700&family=Nanum+Pen+Script&display=swap');
 .blueprint-cut-br{clip-path:polygon(0 0,100% 0,100% calc(100% - 14px),calc(100% - 14px) 100%,0 100%)}
 .blueprint-cut-tr{clip-path:polygon(0 0,calc(100% - 14px) 0,100% 14px,100% 100%,0 100%)}
 .blueprint-grid-bg{
@@ -2640,60 +2637,110 @@ const GAME_THEME_CSS = `
 .blueprint-star-spark{
   clip-path:polygon(50% 0%,60% 40%,100% 50%,60% 60%,50% 100%,40% 60%,0% 50%,40% 40%);
 }
-.gamefx{--ac:#38e1ff;--ln:rgba(56,225,255,.32);--bg:rgba(7,14,26,.92);--tx:#e6f4ff;--mu:#8fb3c9;
-  font-family:'Rajdhani','Noto Sans KR',sans-serif;color:var(--tx);background:#050811}
-.gamefx main{background:var(--stage-bg, radial-gradient(ellipse at 50% -10%,#0d2b52 0%,#060b16 72%))!important}
-.gamefx :is(.bg-white,.bg-white\\/95,.bg-slate-50,.bg-slate-50\\/60,.bg-slate-50\\/70,.bg-slate-100,.bg-slate-200,.bg-sky-50,.bg-sky-100,.blueprint-grid-bg){background:var(--bg)!important;backdrop-filter:blur(6px)}
+/* ===== 인외 공조 수사국 · 라이트 (밝은 테마 고정) =====
+   변수: --ac 강조(코발트) --ink 선/글자 --slab 검은 띠 --paper 바탕 --edge 테두리 --sh 그림자 */
+.gamefx{--ac:#1f4bff;--ink:#0b0d12;--slab:#0b0d12;--paper:#eceff4;--edge:2px;--sh:3px;
+  --bg:rgba(247,248,251,.96);--tx:#0b0d12;--mu:#5a6478;--ln:rgba(11,13,18,.3);--btn:#1f4bff;
+  --grid:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='48' height='48'><path d='M24 20.5v7M20.5 24h7' stroke='%231f4bff' stroke-opacity='.5' stroke-width='1'/><path d='M0 .5h48M.5 0v48' stroke='%230b0d12' stroke-opacity='.045'/></svg>");
+  font-family:'Noto Sans KR',sans-serif;color:var(--tx);background:var(--paper)}
+.gamefx main{background:var(--stage-bg, var(--grid) 0 0/48px 48px, var(--paper))!important}
+.gamefx .blueprint-grid-bg{background:var(--grid) 0 0/48px 48px, var(--bg)!important}
+.gamefx .font-mono{font-family:'IBM Plex Mono',ui-monospace,monospace}
+
+/* 면 · 글자 · 선 */
+.gamefx :is(.bg-white,.bg-white\\/95,.bg-white\\/90,.bg-slate-50,.bg-slate-50\\/60,.bg-slate-50\\/70,.bg-slate-100,.bg-sky-50,.bg-sky-100){background:var(--bg)!important}
+.gamefx :is(.bg-slate-200,.bg-white\\/80,.bg-white\\/60,.bg-\\[\\#f4f6fa\\],.bg-\\[\\#f8fafc\\]){background:rgba(11,13,18,.06)!important}
 .gamefx :is(.text-slate-900,.text-slate-800,.text-slate-700){color:var(--tx)!important}
 .gamefx :is(.text-slate-600,.text-slate-500,.text-slate-400){color:var(--mu)!important}
 .gamefx :is(.text-sky-700,.text-sky-800,.text-sky-900){color:var(--ac)!important}
 .gamefx :is(.border-slate-100,.border-slate-200,.border-slate-300){border-color:var(--ln)!important}
-.gamefx .bg-sky-600,.gamefx .bg-\\[\\#0047ff\\]{background:linear-gradient(135deg,var(--btn,#0047ff),color-mix(in srgb,var(--btn,#0047ff) 55%,#0284c7))!important;box-shadow:0 0 12px color-mix(in srgb,var(--btn,#0047ff) 45%,transparent);color:#fff!important}
-.gamefx :is(.hover\\:bg-sky-50:hover,.hover\\:bg-sky-100:hover,.hover\\:bg-slate-200:hover){background:rgba(56,225,255,.16)!important}
-.gamefx :is(input,textarea,select){background:rgba(255,255,255,.07)!important;color:var(--tx)!important;border-color:var(--ln)!important}
-.gamefx option{background:#0a1626}
-.gamefx :is(aside,.no-board-zoom.fixed){box-shadow:0 0 0 1px var(--ln),0 0 26px rgba(0,71,255,.18)!important}
-.gamefx ::-webkit-scrollbar{width:6px}
-/* ★ v9: 창 · 시트도 테마에 맞춤 */
-.gamefx :is(.bg-blue-50,.bg-emerald-50,.bg-rose-50,.bg-slate-200,.bg-white\\/80,.bg-white\\/60,.bg-blue-100,.bg-\\[\\#f4f6fa\\],.bg-\\[\\#f8fafc\\]){background:rgba(255,255,255,.06)!important}
-.gamefx .vtt-window{background:var(--window-bg, var(--bg))!important;border-color:color-mix(in srgb,var(--ac) 70%,#000)!important;box-shadow:0 0 0 1px var(--ln),0 10px 40px rgba(0,0,0,.55),0 0 22px color-mix(in srgb,var(--ac) 22%,transparent)!important}
-.gamefx .vtt-window__head{background:linear-gradient(90deg,rgba(2,6,14,.96),color-mix(in srgb,var(--ac) 14%,rgba(2,6,14,.92)))!important;border-bottom-color:var(--ac)!important}
-.gamefx .vtt-window__body{background:transparent!important}
-.gamefx .coc-sheet-body{background:var(--sheet-bg, transparent)!important}
-.gamefx .sheet-section{background:rgba(3,8,18,.55)!important;border-color:var(--ln)!important;backdrop-filter:blur(4px)}
-.gamefx .sheet-section__head{background:linear-gradient(90deg,color-mix(in srgb,var(--ac) 26%,transparent),transparent 85%)!important;border-bottom:1px solid color-mix(in srgb,var(--ac) 60%,transparent)!important;color:var(--tx)!important}
-.gamefx .sheet-section__head :is(span){color:inherit}
-.gamefx .sheet-num{background:rgba(0,0,0,.35)!important;border-color:color-mix(in srgb,var(--ac) 45%,transparent)!important;color:var(--tx)!important}
-.gamefx .sheet-num:focus{border-color:var(--ac)!important;box-shadow:0 0 0 2px color-mix(in srgb,var(--ac) 25%,transparent)}
-.gamefx .ccf-composer{background:color-mix(in srgb,var(--bg) 92%,#000)!important;border-color:var(--ln)!important}
-.gamefx .ccf-composer .ccf-input{background:transparent!important;border-color:var(--ln)!important}
-.gamefx .chat-msg{background:rgba(255,255,255,.04)!important}.gamefx ::-webkit-scrollbar-thumb{background:var(--ln);border-radius:3px}
+.gamefx :is(.border-\\[\\#0a0d14\\]){border-color:var(--ink)!important}
+.gamefx :is(.border-\\[\\#0047ff\\],.border-sky-400){border-color:var(--ac)!important}
+.gamefx :is(.hover\\:bg-sky-50:hover,.hover\\:bg-sky-100:hover,.hover\\:bg-slate-200:hover){background:color-mix(in srgb,var(--ac) 12%,transparent)!important}
+.gamefx :is(.bg-sky-600,.bg-\\[\\#0047ff\\]){background:var(--btn)!important;color:#fff!important}
+.gamefx .bg-\\[\\#0047ff\\]\\/25{background:color-mix(in srgb,var(--btn) 18%,transparent)!important}
+.gamefx :is(.text-\\[\\#0047ff\\]){color:var(--ac)!important}
+.gamefx .blueprint-stripes{background-image:repeating-linear-gradient(-45deg,var(--ac),var(--ac) 3px,transparent 3px,transparent 7px)}
 
-/* TURN ORDER HUD (PRESERVED EXACTLY AS REQUESTED) */
-.turn-hud{position:absolute;top:14px;left:0;z-index:30;display:flex;flex-direction:column;gap:4px;width:295px;max-height:calc(100vh - 150px);overflow-y:auto;pointer-events:auto}
-.turn-hud__round{font:700 11px Rajdhani,sans-serif;letter-spacing:.22em;color:#7dd3fc;padding:4px 14px;border-left:4px solid #38bdf8;background:linear-gradient(90deg,rgba(2,6,14,.95) 0%,rgba(6,13,26,.78) 65%,rgba(6,13,26,0) 100%)}
-.turn-slot{transition:transform .25s ease,filter .25s ease}
-.turn-slot.is-now{filter:drop-shadow(0 4px 14px rgba(56,225,255,.35));transform:translateX(6px)}
-.turn-card{--c:#38bdf8;position:relative;display:flex;align-items:center;gap:10px;width:270px;height:46px;padding:0 28px 0 12px;border:0;border-left:4px solid var(--c);color:#f1f5f9;text-align:left;cursor:pointer;overflow:hidden;
-  background:linear-gradient(90deg,rgba(2,5,12,.97) 0%,rgba(8,14,26,.9) 52%,rgba(8,14,26,.42) 82%,rgba(8,14,26,0) 100%);transition:all .25s ease}
-.is-now .turn-card{width:295px;height:66px;border-left-width:5px;
-  background:linear-gradient(90deg,rgba(3,9,20,.98) 0%,rgba(12,34,62,.92) 55%,rgba(12,34,62,.45) 84%,rgba(12,34,62,0) 100%);color:#fff}
-.turn-card__bg{position:absolute;inset:0;width:85%;height:100%;object-fit:cover;object-position:center 22%;opacity:.55;pointer-events:none;
-  -webkit-mask-image:linear-gradient(90deg,rgba(0,0,0,.9) 25%,rgba(0,0,0,.35) 72%,transparent 100%);
-  mask-image:linear-gradient(90deg,rgba(0,0,0,.9) 25%,rgba(0,0,0,.35) 72%,transparent 100%)}
-.is-now .turn-card__bg{opacity:.78}
-.turn-card__dex{position:relative;z-index:2;flex:none;min-width:42px;font:700 18px Rajdhani,sans-serif;line-height:1;color:#60a5fa;text-shadow:0 1px 6px rgba(0,0,0,.95)}
-.is-now .turn-card__dex{font-size:22px;color:#38bdf8}
+/* 검은 띠(타이틀 바 · 탭 바) */
+.gamefx .bg-\\[\\#0a0d14\\]{background:var(--slab)!important;color:#fff}
+.gamefx .bg-\\[\\#0a0d14\\] :is(.text-slate-200,.text-slate-300,.text-slate-400,.text-slate-500){color:#c8d0e4!important}
+.gamefx .bg-\\[\\#0a0d14\\] :is(.text-sky-400,.text-sky-300,.text-sky-200){color:#9db6ff!important}
+.gamefx .bg-\\[\\#0a0d14\\] :is(.bg-\\[\\#0047ff\\],.bg-sky-600){background:var(--ac)!important}
+
+/* 입력칸 */
+.gamefx :is(input,textarea,select):not([type=color]):not([type=range]):not([type=checkbox]):not([type=radio]):not([class*=bg-slate-9]):not([class*=bg-black]){background:#fff!important;color:var(--tx)!important;border-color:var(--ink)!important}
+.gamefx :is(input,textarea,select):focus{outline:2px solid var(--ac);outline-offset:-1px}
+.gamefx ::-webkit-scrollbar{width:8px;height:8px}
+.gamefx ::-webkit-scrollbar-thumb{background:var(--ink);border:2px solid var(--paper)}
+.gamefx ::-webkit-scrollbar-track{background:rgba(11,13,18,.06)}
+
+/* 상단 바: 흰 종이 + 잉크 선 + 코발트 밑줄 */
+.gamefx header,.gamefx header.bg-\\[\\#0a0d14\\]{background:var(--bg)!important;color:var(--tx);border-bottom:var(--edge) solid var(--ink)!important;box-shadow:0 4px 0 var(--ac);position:relative}
+.gamefx header.bg-\\[\\#0a0d14\\] .text-white:not([class*=bg-]){color:var(--tx)!important}
+.gamefx header.bg-\\[\\#0a0d14\\] :is(.text-slate-200,.text-slate-300,.text-slate-400){color:var(--tx)!important}
+.gamefx header.bg-\\[\\#0a0d14\\] .bg-white\\/5{background:#fff!important;border-color:var(--ink)!important}
+.gamefx header.bg-\\[\\#0a0d14\\] :is(.hover\\:bg-white\\/15:hover,.hover\\:bg-white\\/10:hover){background:color-mix(in srgb,var(--ac) 14%,#fff)!important}
+.gamefx header.bg-\\[\\#0a0d14\\] .bg-\\[\\#0047ff\\]\\/25{background:color-mix(in srgb,var(--ac) 14%,#fff)!important;color:var(--ac)!important}
+.gamefx header.bg-\\[\\#0a0d14\\] .text-sky-200,.gamefx header.bg-\\[\\#0a0d14\\] .text-sky-300{color:var(--ac)!important}
+.gamefx header.bg-\\[\\#0a0d14\\] .emblem-img{height:30px;width:auto;object-fit:contain}
+
+/* 패널 · 창 */
+.gamefx :is(aside,.no-board-zoom.fixed){box-shadow:none!important}
+.gamefx aside{border-color:var(--ink)!important}
+.gamefx .vtt-window{background:var(--window-bg, var(--bg))!important;border:var(--edge) solid var(--ink)!important;box-shadow:var(--sh) var(--sh) 0 var(--ink)!important}
+.gamefx .vtt-window__head{background:var(--slab)!important;color:#fff;border-bottom:3px solid var(--ac)!important}
+.gamefx .vtt-window__head::before{content:'';flex:none;width:11px;height:11px;margin-right:6px;background:var(--ac);clip-path:polygon(50% 0%,60% 40%,100% 50%,60% 60%,50% 100%,40% 60%,0% 50%,40% 40%)}
+.gamefx .vtt-window__body{background:transparent!important}
+.gamefx[data-marks="1"] .vtt-window::after{content:'';position:absolute;inset:5px;pointer-events:none;opacity:.55;
+  background:
+  linear-gradient(var(--ac),var(--ac)) 0 0/10px 1.5px no-repeat,linear-gradient(var(--ac),var(--ac)) 0 0/1.5px 10px no-repeat,
+  linear-gradient(var(--ac),var(--ac)) 100% 0/10px 1.5px no-repeat,linear-gradient(var(--ac),var(--ac)) 100% 0/1.5px 10px no-repeat,
+  linear-gradient(var(--ac),var(--ac)) 0 100%/10px 1.5px no-repeat,linear-gradient(var(--ac),var(--ac)) 0 100%/1.5px 10px no-repeat,
+  linear-gradient(var(--ac),var(--ac)) 100% 100%/10px 1.5px no-repeat,linear-gradient(var(--ac),var(--ac)) 100% 100%/1.5px 10px no-repeat}
+.gamefx .coc-sheet-body{background:var(--sheet-bg, transparent)!important}
+.gamefx .sheet-section{position:relative;background:var(--bg)!important;border:var(--edge) solid var(--ink)!important}
+.gamefx .sheet-section__head{background:var(--slab)!important;color:#fff!important;border-bottom:3px solid var(--ac)!important}
+.gamefx .sheet-section__head :is(span){color:inherit!important}
+.gamefx[data-deco="1"] .sheet-section__head::after{content:'+ + + +';margin-left:auto;font:700 10px 'IBM Plex Mono',monospace;letter-spacing:.3em;color:var(--ac);opacity:.9}
+.gamefx .sheet-num{background:#fff!important;border-color:var(--ink)!important;color:var(--tx)!important}
+.gamefx .sheet-num:focus{border-color:var(--ac)!important;box-shadow:0 0 0 2px color-mix(in srgb,var(--ac) 30%,transparent)}
+
+/* 채팅 */
+.gamefx .ccf-composer{background:var(--bg)!important;border-color:var(--ink)!important;border-top:var(--edge) solid var(--ink)!important}
+.gamefx .ccf-composer .ccf-input{background:#fff!important;border-color:var(--ink)!important}
+.gamefx .chat-msg{background:#fff!important;border:1px solid var(--ln)!important;border-left:4px solid var(--ac)!important;color:var(--tx)}
+
+/* 탭 바(아래쪽 고정) */
+.gamefx .vtt-tabs{border-top:var(--edge) solid var(--ink)!important;border-bottom:0!important}
+.gamefx .vtt-tabs button{letter-spacing:.04em}
+
+/* 장식: 별 · 십자 · 바코드 (장식 끄면 숨김) */
+.gamefx[data-deco="0"] :is(.blueprint-star-spark,.blueprint-barcode,.blueprint-stripes){display:none!important}
+
+/* 턴 순서 HUD (밝은 버전) */
+.turn-hud{position:absolute;top:14px;left:0;z-index:30;display:flex;flex-direction:column;gap:6px;width:295px;max-height:calc(100vh - 150px);overflow-y:auto;pointer-events:auto}
+.turn-hud__round{width:fit-content;font:700 11px 'IBM Plex Mono',monospace;letter-spacing:.2em;color:#fff;padding:4px 12px 4px 10px;border-left:6px solid var(--ac,#1f4bff);background:var(--slab,#0b0d12)}
+.turn-slot{transition:transform .25s ease}
+.turn-slot.is-now{transform:translateX(8px)}
+.turn-card{--c:#1f4bff;position:relative;display:flex;align-items:center;gap:10px;width:270px;height:46px;padding:0 28px 0 12px;border:var(--edge,2px) solid var(--ink,#0b0d12);border-left:6px solid var(--c);color:var(--tx,#0b0d12);text-align:left;cursor:pointer;overflow:hidden;
+  background:#fff;box-shadow:var(--sh,3px) var(--sh,3px) 0 var(--ink,#0b0d12);transition:all .25s ease}
+.is-now .turn-card{width:295px;height:66px;background:var(--ac,#1f4bff);color:#fff;border-left-color:var(--slab,#0b0d12)}
+.turn-card__bg{position:absolute;inset:0;width:85%;height:100%;object-fit:cover;object-position:center 22%;opacity:.35;pointer-events:none;filter:grayscale(1) contrast(1.15);mix-blend-mode:multiply;
+  -webkit-mask-image:linear-gradient(90deg,#000 25%,rgba(0,0,0,.35) 72%,transparent 100%);mask-image:linear-gradient(90deg,#000 25%,rgba(0,0,0,.35) 72%,transparent 100%)}
+.is-now .turn-card__bg{opacity:.55;mix-blend-mode:luminosity}
+.turn-card__dex{position:relative;z-index:2;flex:none;min-width:42px;font:700 18px 'IBM Plex Mono',monospace;line-height:1;color:var(--ac,#1f4bff)}
+.is-now .turn-card__dex{font-size:24px;color:#fff}
 .turn-card__info{position:relative;z-index:2;flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
-.turn-card__name{font-weight:800;font-size:12px;color:#fff;text-shadow:0 1px 4px rgba(0,0,0,.95);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.turn-card__name{font-weight:900;font-size:12px;color:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .is-now .turn-card__name{font-size:14px}
-.turn-card__sub{font:700 9px Rajdhani,sans-serif;letter-spacing:.12em;color:#93c5fd;text-transform:uppercase;text-shadow:0 1px 3px rgba(0,0,0,.9)}
-.turn-card__hp{position:relative;z-index:2;width:110px;height:4px;background:rgba(15,23,42,.85);border:1px solid rgba(96,165,250,.45);transform:skewX(-18deg);overflow:hidden}
-.turn-card__hp i{display:block;height:100%;background:linear-gradient(90deg,#3b82f6,#60a5fa)}
-.turn-next{width:230px;margin-top:2px;padding:6px 14px;border:0;border-left:4px solid #38bdf8;text-align:left;
-  background:linear-gradient(90deg,rgba(2,132,199,.88) 0%,rgba(2,132,199,.35) 75%,transparent 100%);
-  color:#fff;font:700 12px Rajdhani,sans-serif;letter-spacing:.16em;cursor:pointer;transition:opacity .2s}
-.turn-next:hover{opacity:.9}
+.turn-card__sub{font:700 9px 'IBM Plex Mono',monospace;letter-spacing:.12em;color:var(--mu,#5a6478);text-transform:uppercase}
+.is-now .turn-card__sub{color:#dbe4ff}
+.turn-card__hp{position:relative;z-index:2;width:110px;height:5px;background:#fff;border:1px solid var(--ink,#0b0d12);transform:skewX(-18deg);overflow:hidden}
+.turn-card__hp i{display:block;height:100%;background:var(--c)}
+.turn-next{width:230px;margin-top:2px;padding:6px 14px;border:var(--edge,2px) solid var(--ink,#0b0d12);text-align:left;background:var(--slab,#0b0d12);color:#fff;
+  font:700 12px 'IBM Plex Mono',monospace;letter-spacing:.16em;cursor:pointer;transition:background .2s}
+.turn-next:hover{background:var(--ac,#1f4bff)}
 
 .dice-result{animation:diceIn .3s ease-out}
 .cutin-standing{animation:cutinStandIn .55s cubic-bezier(.2,1,.3,1) both}
@@ -2704,6 +2751,179 @@ const GAME_THEME_CSS = `
 @keyframes cutinTextIn{from{opacity:0;transform:translateX(12%)}to{opacity:1;transform:translateX(0)}}
 .dlg-collapsed{height:auto!important}
 @keyframes diceIn{from{opacity:0;transform:translate(-50%,-8px) scale(.94)}to{opacity:1;transform:translate(-50%,0) scale(1)}}
+/* ===== 다듬기 레이어: 얇은 선 · 부드러운 면 · 여백 (위 규칙을 덮어씀) ===== */
+.gamefx{--edge:1px;--paper:#f3f5f9;--bg:rgba(255,255,255,.94);--ln:rgba(11,13,18,.14);--soft:0 1px 2px rgba(11,13,18,.06),0 6px 18px -6px rgba(11,13,18,.14);--r:6px;
+  --grid:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='56' height='56'><path d='M28 25v6M25 28h6' stroke='%231f4bff' stroke-opacity='.28' stroke-width='1'/></svg>")}
+.gamefx main{background:var(--stage-bg, var(--grid) 0 0/56px 56px, var(--paper))!important}
+.gamefx .blueprint-grid-bg{background:var(--grid) 0 0/56px 56px, var(--bg)!important}
+.gamefx ::-webkit-scrollbar{width:6px;height:6px}
+.gamefx ::-webkit-scrollbar-thumb{background:rgba(11,13,18,.28);border:0;border-radius:3px}
+.gamefx ::-webkit-scrollbar-track{background:transparent}
+
+/* 상단 바 */
+.gamefx header{background:rgba(255,255,255,.92)!important;backdrop-filter:blur(8px);border-bottom:1px solid var(--ln)!important;box-shadow:0 1px 0 var(--ln),0 8px 24px -16px rgba(11,13,18,.25)}
+.gamefx header::after{content:'';position:absolute;left:0;bottom:-1px;width:120px;height:2px;background:var(--ac)}
+.gamefx header .bg-white\\/5{background:#fff!important;border:1px solid var(--ln)!important;border-radius:var(--r)}
+.gamefx header button{border-radius:var(--r)}
+.gamefx header button:hover{border-color:var(--ac)!important}
+
+/* 패널 · 창 */
+.gamefx aside{border-color:var(--ln)!important;background:var(--bg)!important}
+.gamefx .vtt-window{border:1px solid var(--ln)!important;border-radius:8px;box-shadow:0 2px 4px rgba(11,13,18,.05),0 18px 40px -12px rgba(11,13,18,.28)!important;overflow:hidden}
+.gamefx .vtt-window__head{background:linear-gradient(#fff,#f4f6fb)!important;color:var(--tx)!important;border-bottom:1px solid var(--ln)!important;border-top:3px solid var(--ac)!important;letter-spacing:.02em}
+.gamefx .vtt-window__head :is(span,svg,button){color:inherit}
+.gamefx .vtt-window__head::before{background:var(--ac);width:9px;height:9px}
+.gamefx[data-marks="1"] .vtt-window::after{inset:7px;opacity:.35}
+.gamefx .sheet-section{border:1px solid var(--ln)!important;border-radius:var(--r);overflow:hidden;box-shadow:var(--soft)}
+.gamefx .sheet-section__head{background:linear-gradient(#fff,#f1f4fa)!important;color:var(--tx)!important;border-bottom:1px solid var(--ln)!important;border-left:3px solid var(--ac);font-size:12px;letter-spacing:.06em}
+.gamefx[data-deco="1"] .sheet-section__head::after{opacity:.6}
+.gamefx .sheet-num{border:1px solid var(--ln)!important;border-radius:4px}
+
+/* 입력칸 · 버튼 */
+.gamefx :is(input,textarea,select):not([type=color]):not([type=range]):not([type=checkbox]):not([type=radio]):not([class*=bg-slate-9]):not([class*=bg-black]){border:1px solid var(--ln)!important;border-radius:var(--r);transition:border-color .15s,box-shadow .15s}
+.gamefx :is(input,textarea,select):focus{outline:0;border-color:var(--ac)!important;box-shadow:0 0 0 3px color-mix(in srgb,var(--ac) 18%,transparent)}
+.gamefx :is(.bg-sky-600,.bg-\\[\\#0047ff\\]){border-radius:var(--r)}
+.gamefx button{transition:background .15s,border-color .15s,color .15s,transform .1s}
+.gamefx button:active{transform:translateY(1px)}
+
+/* 채팅 */
+.gamefx .ccf-composer{border-top:1px solid var(--ln)!important;background:#fff!important}
+.gamefx .ccf-composer .ccf-input{border:1px solid var(--ln)!important;border-radius:var(--r)}
+.gamefx .chat-msg{border:1px solid var(--ln)!important;border-left:3px solid var(--ac)!important;border-radius:var(--r);box-shadow:var(--soft)}
+
+/* 탭 바 */
+.gamefx .vtt-tabs{border-top:1px solid var(--ln)!important;background:#fff}
+.gamefx .vtt-tabs button{font-size:12px;border-radius:0}
+
+
+/* 턴 카드 · 파티 바 */
+.turn-card{border:1px solid var(--ln)!important;border-left:4px solid var(--c)!important;border-radius:6px;box-shadow:var(--soft)!important;background:#fff}
+.is-now .turn-card{border-color:var(--ac)!important;box-shadow:0 10px 24px -8px color-mix(in srgb,var(--ac) 55%,transparent)!important}
+.turn-card__hp{transform:none;border-radius:3px;border-color:var(--ln)}
+.turn-next{border:0!important;border-radius:6px;font-size:11px}
+.turn-hud__round{border-radius:0 6px 6px 0;font-size:10px}
+
+/* ===== 다듬기 2: 하드 그림자 · 두꺼운 테두리 · 검은 머리띠 정리 ===== */
+.gamefx :is([class*="0px_#0047ff]"],[class*="0px_#0a0d14]"]){box-shadow:var(--soft)!important}
+.gamefx .border-2:is([class*="border-[#0a0d14]"],.border-slate-300,.border-slate-200){border-width:1px!important;border-color:var(--ln)!important;border-radius:var(--r)}
+.gamefx .border-b-2{border-bottom-width:1px!important}
+.gamefx .border-r-2{border-right-width:1px!important}
+.gamefx .border-l-2{border-left-width:1px!important}
+.gamefx :is(.border-r-2,.border-l-2).border-\\[\\#0a0d14\\]{border-color:var(--ln)!important}
+.gamefx .blueprint-cut-br{clip-path:none!important;border-radius:var(--r)}
+.gamefx .quick-status-card{background:rgba(255,255,255,.96)!important;border-radius:var(--r);transition:transform .15s,box-shadow .15s,border-color .15s}
+.gamefx .quick-status-card:hover{transform:translateX(3px);border-color:var(--ac)!important}
+.gamefx .quick-status-card > div:first-child{border-radius:4px}
+
+/* 검은 머리띠 → 밝은 머리띠 (패널 · 대화창) */
+.gamefx div.bg-\\[\\#0a0d14\\].border-b-2,.gamefx div.bg-\\[\\#0a0d14\\].border-b{background:linear-gradient(#fff,#f2f5fa)!important;color:var(--tx)!important;border-bottom:1px solid var(--ln)!important;box-shadow:inset 3px 0 0 var(--ac)}
+.gamefx div.bg-\\[\\#0a0d14\\].border-b-2 :is(.text-white,.text-slate-200,.text-slate-300,.text-slate-400,.text-slate-500),
+.gamefx div.bg-\\[\\#0a0d14\\].border-b-2 .text-white{color:var(--tx)!important}
+.gamefx div.bg-\\[\\#0a0d14\\].border-b-2 :is(.text-sky-400,.text-sky-300,.text-sky-200,.text-\\[\\#0047ff\\]){color:var(--ac)!important}
+.gamefx div.bg-\\[\\#0a0d14\\].border-b-2 :is(button,.bg-white\\/10,.bg-white\\/5){background:#fff!important;border:1px solid var(--ln)!important;color:var(--tx)!important;border-radius:4px}
+
+/* 상단 바 선 */
+.gamefx header.border-b-2{border-bottom:1px solid var(--ln)!important;box-shadow:0 8px 24px -16px rgba(11,13,18,.25)}
+
+/* 하단 도구 막대: 흰 알약 */
+.gamefx .bottom-toolbar{background:rgba(255,255,255,.94)!important;color:var(--tx)!important;border:1px solid var(--ln)!important;border-radius:12px;box-shadow:0 12px 32px -10px rgba(11,13,18,.35)!important;padding:5px 6px}
+.gamefx .bottom-toolbar button:not([class*="bg-yellow"]):not([class*="bg-amber"]){background:rgba(11,13,18,.05)!important;color:var(--tx)!important;border-radius:8px}
+.gamefx .bottom-toolbar button:not([class*="bg-yellow"]):not([class*="bg-amber"]):hover{background:color-mix(in srgb,var(--ac) 14%,#fff)!important;color:var(--ac)!important}
+
+/* 토큰 이름표 · 시점 표시 */
+.gamefx .bg-\\[\\#0a0d14\\]\\/85{background:rgba(11,13,18,.82)!important;border-radius:4px;border-color:transparent!important;backdrop-filter:blur(4px)}
+.gamefx main > div:first-child [class*="blueprint"]{border-radius:var(--r)}
+
+/* 입력부 · 우측 탭 바: 밝게 */
+.gamefx div.p-2.bg-\\[\\#0a0d14\\].border-t-2{background:#fff!important;border-top:1px solid var(--ln)!important}
+.gamefx .vtt-tabs.bg-\\[\\#0a0d14\\]{background:#fff!important;color:var(--tx)!important;border-top:1px solid var(--ln)!important;box-shadow:inset 0 2px 0 var(--ac)}
+.gamefx .vtt-tabs.bg-\\[\\#0a0d14\\] button:not([class*="bg-"]){color:var(--mu)!important}
+.gamefx .vtt-tabs.bg-\\[\\#0a0d14\\] button:not([class*="bg-"]):hover{color:var(--ac)!important}
+.gamefx .vtt-tabs button.border-t-2{border-top-width:2px}
+
+/* 시트 머리띠 · 어두운 선택칸 */
+.gamefx .sheet-section__head :is(.text-white,.text-slate-200,.text-slate-300){color:var(--tx)!important}
+.gamefx .sheet-section__head .text-slate-400{color:var(--mu)!important}
+.gamefx select.bg-slate-900{background:#fff!important;color:var(--tx)!important;border:1px solid var(--ln)!important;border-radius:4px}
+.gamefx .sheet-section{background:#fff!important}
+.gamefx .sheet-section__head::after{color:var(--ac)}
+
+/* 동그라미 제거: 패널(핸드아웃 보관함 · 채팅)의 원형 버튼을 각진 모양으로 */
+.gamefx aside .rounded-full{border-radius:4px!important}
+.gamefx aside button.rounded-full{border:1px solid var(--ln)!important;background:#fff!important;color:var(--mu)!important;box-shadow:none!important}
+.gamefx aside button.rounded-full:hover{border-color:var(--ac)!important;color:var(--ac)!important}
+
+/* 시트 +/- 버튼: 작은 사각 스테퍼 */
+.gamefx .vtt-window button.rounded-full.w-6.h-6{width:22px!important;height:22px!important;border-radius:4px!important;border:1px solid var(--ln)!important;background:#fff!important;box-shadow:none!important;font-size:15px;font-weight:700;line-height:1;padding:0;transition:background .12s,border-color .12s,color .12s}
+.gamefx .vtt-window button.rounded-full.w-6.h-6[class*="bg-rose"]{color:#e0245e!important}
+.gamefx .vtt-window button.rounded-full.w-6.h-6[class*="bg-emerald"]{color:#0f9d6e!important}
+.gamefx .vtt-window button.rounded-full.w-6.h-6[class*="bg-rose"]:hover{background:#fdecf2!important;border-color:#e0245e!important}
+.gamefx .vtt-window button.rounded-full.w-6.h-6[class*="bg-emerald"]:hover{background:#e6f7f0!important;border-color:#0f9d6e!important}
+.gamefx .vtt-window button.rounded-full.w-6.h-6.bg-\\\\[\\\\#0047ff\\\\]{background:var(--ac)!important;border-color:var(--ac)!important;color:#fff!important}
+.gamefx .vtt-window button.rounded-full.w-6.h-6:disabled{opacity:.35}
+
+/* 시트 ± 버튼: 둥근 빨강/초록 → 얇은 사각 버튼 */
+.gamefx button.rounded-full.w-6.h-6{width:24px!important;height:24px!important;border-radius:5px!important;border:1px solid var(--ln)!important;background:#fff!important;box-shadow:none!important;font-weight:700;font-size:15px;transition:background .15s,border-color .15s,color .15s}
+.gamefx button.rounded-full.w-6.h-6.bg-rose-500{color:#d6264a!important}
+.gamefx button.rounded-full.w-6.h-6.bg-emerald-500{color:#0f9d6b!important}
+.gamefx button.rounded-full.w-6.h-6.bg-rose-500:hover{background:#fff1f4!important;border-color:#d6264a!important}
+.gamefx button.rounded-full.w-6.h-6.bg-emerald-500:hover{background:#edfbf5!important;border-color:#0f9d6b!important}
+.gamefx button.rounded-full.w-6.h-6.bg-\\[\\#0047ff\\]{background:var(--ac)!important;color:#fff!important;border-color:var(--ac)!important;font-size:12px}
+
+/* 핸드아웃 보관함 · 채팅: 동그라미 제거 (점은 숨기고, 나머지는 사각으로) */
+.gamefx aside :is(span,i,div).rounded-full:empty{display:none!important}
+.gamefx aside .rounded-full{border-radius:4px!important}
+.gamefx aside button.rounded-full{background:#fff!important;border:1px solid var(--ln)!important;color:var(--mu)!important}
+.gamefx aside button.rounded-full.w-6.h-6.shrink-0.bg-white{display:none!important}
+
+/* ===== 다듬기 3: '디자인한 티'가 나는 장식 제거 ===== */
+/* 의미 없는 장식(별·바코드·사선·십자·모서리 표식)은 항상 숨김 */
+.gamefx :is(.blueprint-star-spark,.blueprint-barcode,.blueprint-stripes){display:none!important}
+.gamefx .vtt-window::after,.gamefx[data-marks] .vtt-window::after{display:none!important}
+.gamefx .sheet-section__head::after,.gamefx[data-deco] .sheet-section__head::after{display:none!important}
+.gamefx{--grid:none;--soft:0 1px 2px rgba(11,13,18,.06)}
+.gamefx main{background:var(--stage-bg, #f4f5f7)!important}
+.gamefx .blueprint-grid-bg{background:var(--bg)!important}
+.gamefx aside.blueprint-grid-bg{background:#fff!important}
+
+/* 왼쪽 파란 막대 · 파란 밑줄 · 그라데이션 제거 → 평평한 흰 면 + 얇은 선 */
+.gamefx header::after{display:none}
+.gamefx .vtt-window__head{background:#fff!important;border-top:0!important;box-shadow:none!important}
+.gamefx .vtt-window__head::before{display:none}
+.gamefx div.bg-\\[\\#0a0d14\\].border-b-2,.gamefx div.bg-\\[\\#0a0d14\\].border-b{background:#fff!important;box-shadow:none!important}
+.gamefx .sheet-section__head{background:#f7f8fa!important;border-left:0!important;letter-spacing:0;font-size:12px}
+.gamefx .chat-msg{border:1px solid var(--ln)!important;border-radius:8px;box-shadow:none}
+.gamefx .vtt-tabs.bg-\\[\\#0a0d14\\]{box-shadow:none}
+.gamefx .vtt-tabs button.border-t-2{border-top-width:2px}
+.gamefx .vtt-window{box-shadow:0 1px 3px rgba(11,13,18,.08),0 12px 32px -12px rgba(11,13,18,.25)!important}
+.gamefx .sheet-section{box-shadow:none}
+.gamefx .quick-status-card{box-shadow:none!important}
+.gamefx .turn-card{box-shadow:none!important}
+
+/* 과한 굵기 · 자간 · 작은 영문 대문자 느낌 완화 */
+.gamefx .font-black{font-weight:700}
+.gamefx .font-extrabold{font-weight:600}
+.gamefx .font-mono{letter-spacing:0}
+.gamefx .uppercase{text-transform:none}
+.gamefx .tracking-widest,.gamefx .tracking-wider{letter-spacing:.02em}
+
+/* 토큰 이름표 */
+.gamefx .bg-\\[\\#0a0d14\\]\\/85{background:rgba(255,255,255,.92)!important;color:var(--tx)!important;border:1px solid var(--ln)!important}
+
+/* 시스템 메시지 · 진행도 바 */
+.gamefx .chat-system{border-radius:6px}
+.gamefx .chat-system:hover{background:rgba(11,13,18,.04)}
+.gamefx .progress-fill{background:var(--ac)!important}
+.gamefx .progress-track{background:rgba(11,13,18,.1)!important}
+
+/* 입력부 래퍼 · 시스템 메시지 · 진행도 */
+.gamefx div.p-1\\.5.bg-\\[\\#0a0d14\\].border-t-2{background:#fff!important;border-top:1px solid var(--ln)!important}
+.gamefx .ccf-composer{background:#fff!important}
+.gamefx .chat-system{border-radius:6px}
+.gamefx .chat-system:hover{background:rgba(11,13,18,.04)}
+.gamefx .progress-fill{background:var(--ac)!important}
+.gamefx .progress-track{background:rgba(11,13,18,.1)!important}
+
 `;
 
 /** 좌측 검은 그라데이션 컷인 스타일 턴 순서 HUD (원본 그대로 유지) */
@@ -2730,7 +2950,7 @@ function TurnOrderHUD({
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="turn-hud__round">ACTION ORDER · ROUND {round}</div>
+      <div className="turn-hud__round">행동 순서 · {round}라운드</div>
       {ordered.map((e, i) => {
         const ch = e.charId ? characters[e.charId] : null;
         const img =
@@ -4219,7 +4439,6 @@ function ResourceGauge({
         className="sheet-section__head px-2 py-1 bg-[#0a0d14] text-white border-b-2 flex items-center justify-between gap-1"
       >
         <span className="text-[11px] font-black tracking-tight">{label}</span>
-        <span className="text-[9px] font-mono text-slate-400 uppercase">{en}</span>
       </div>
       <div className="px-2 pt-2 pb-1 flex items-center gap-1.5">
         {canEdit && (
@@ -4279,7 +4498,6 @@ function SheetSection({ title, en, right, children, className = '' }) {
       <div className="sheet-section__head px-2.5 py-1 bg-[#0a0d14] text-white flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="text-[11px] font-black truncate">{title}</span>
-          {en && <span className="text-[9px] font-mono text-slate-400 uppercase">{en}</span>}
         </div>
         {right}
       </div>
@@ -4390,7 +4608,7 @@ function CocSheetWindow({
         </div>
       }
     >
-      <div className="space-y-2.5">
+      <div className="flex flex-col gap-2.5">
         {/* 헤더: 초상 + 이름 + 직업 */}
         <div className="flex items-stretch gap-2.5">
           <div
@@ -4476,7 +4694,7 @@ function CocSheetWindow({
         </div>
 
         {/* 탭 */}
-        <div className="flex flex-wrap bg-[#0a0d14] p-1 gap-0.5 font-extrabold text-[11px]">
+        <div className="vtt-tabs order-last sticky bottom-0 z-10 flex flex-wrap bg-[#0a0d14] p-1 gap-0.5 font-extrabold text-[11px]">
           {SHEET_TABS.map((t) => (
             <button
               key={t.id}
@@ -4720,7 +4938,7 @@ function CocSheetWindow({
               ].map(([lb, en, val]) => (
                 <div key={lb} className="sheet-section bg-white border-2 border-slate-300">
                   <div className="sheet-section__head px-1 py-0.5 bg-[#0a0d14] text-white text-[10px] font-black">
-                    {lb} <span className="text-[8px] font-mono text-slate-400">{en}</span>
+                    {lb}
                   </div>
                   <div className="py-1 font-mono font-black text-sm text-slate-900">{val}</div>
                 </div>
@@ -5667,25 +5885,7 @@ function PanelManagerWindow({
                 }}
               />
             </label>
-            <input
-              type="text"
-              value={urlDraft}
-              onChange={(e) => setUrlDraft(e.target.value)}
-              placeholder="또는 이미지 주소 (https://...)"
-              className="flex-1 min-w-0 bg-white border border-slate-300 px-2 py-1 text-[11px]"
-            />
-            <button
-              type="button"
-              onClick={() => {
-                const u = urlDraft.trim();
-                if (!/^https?:\/\//i.test(u)) return;
-                onCreateFromUrl(u, newLayer);
-                setUrlDraft('');
-              }}
-              className="px-2 py-1 bg-[#0a0d14] text-white text-[11px] font-extrabold shrink-0"
-            >
-              추가
-            </button>
+
           </div>
           <div className="text-[10px] text-slate-500 leading-snug">
             맵에서 패널을 끌어 옮기고, 오른쪽 아래 모서리로 크기를 바꿔요 (Shift 비율 유지, Alt 격자 무시). 잠근 패널은 클릭되지 않아서 그 위로 맵을 움직일 수 있어요.
@@ -5841,32 +6041,41 @@ function PanelManagerWindow({
    ★ v9: UI 디자인 편집 창 (색 · 글꼴 · 영역별 배경 이미지, 내 화면 / 방 전체)
    ============================================================================ */
 const THEME_DEFAULTS = {
-  ac: '#38e1ff',
-  bg: '#070e1a',
-  bgAlpha: 0.92,
-  tx: '#e6f4ff',
-  mu: '#8fb3c9',
-  ln: '#38e1ff',
-  btn: '#0047ff',
-  font: 'rajdhani',
-  overlay: 0.55,
+  ac: '#1f4bff',
+  bg: '#f7f8fb',
+  bgAlpha: 0.96,
+  tx: '#0b0d12',
+  mu: '#5a6478',
+  ln: '#0b0d12',
+  btn: '#1f4bff',
+  slab: '#0b0d12',
+  paper: '#eceff4',
+  font: 'bureau',
+  overlay: 0.4,
+  edge: 2,
+  shadow: 3,
+  deco: true,
+  marks: true,
 };
 const THEME_FONTS = {
-  rajdhani: { label: '기본 (Rajdhani + 고딕)', css: "'Rajdhani','Noto Sans KR',sans-serif" },
+  bureau: { label: '수사국 (Noto Sans KR 굵게)', css: "'Noto Sans KR','IBM Plex Mono',sans-serif" },
+  mono: { label: '기록물 (IBM Plex Mono + 고딕)', css: "'IBM Plex Mono','Noto Sans KR',monospace" },
   sans: { label: '고딕 (Noto Sans KR)', css: "'Noto Sans KR',sans-serif" },
   serif: { label: '명조 (Noto Serif KR)', css: "'Noto Serif KR',serif" },
   pen: { label: '손글씨 (Nanum Pen Script)', css: "'Nanum Pen Script','Noto Sans KR',cursive" },
-  mono: { label: '고정폭 (D2Coding 느낌)', css: "ui-monospace,'Noto Sans KR',monospace" },
 };
+/* 밝은 테마 고정: 모든 프리셋은 밝은 바탕 */
 const THEME_PRESETS = [
-  { name: '네온 시안', vars: { ac: '#38e1ff', bg: '#070e1a', tx: '#e6f4ff', mu: '#8fb3c9', ln: '#38e1ff', btn: '#0047ff' } },
-  { name: '핏빛 저택', vars: { ac: '#ff4d5e', bg: '#140709', tx: '#fbe9ea', mu: '#c79a9e', ln: '#ff4d5e', btn: '#b3122a' } },
-  { name: '고서 · 양피지', vars: { ac: '#d9a441', bg: '#1d150b', tx: '#f5e9d3', mu: '#bfa985', ln: '#d9a441', btn: '#8a5a14' } },
-  { name: '심해 에메랄드', vars: { ac: '#34f5b4', bg: '#04140f', tx: '#e3fff5', mu: '#8cc4b1', ln: '#34f5b4', btn: '#0b7a55' } },
-  { name: '보랏빛 꿈', vars: { ac: '#c08bff', bg: '#100a1c', tx: '#f1e8ff', mu: '#a996c4', ln: '#c08bff', btn: '#6d28d9' } },
+  { name: '수사국 블루', vars: { ac: '#1f4bff', bg: '#f7f8fb', tx: '#0b0d12', mu: '#5a6478', ln: '#0b0d12', btn: '#1f4bff', slab: '#0b0d12', paper: '#eceff4' } },
+  { name: '공조 모노', vars: { ac: '#2b2f3a', bg: '#f6f6f6', tx: '#0b0d12', mu: '#666b75', ln: '#0b0d12', btn: '#2b2f3a', slab: '#0b0d12', paper: '#e7e7e7' } },
+  { name: '인외 레드 라벨', vars: { ac: '#e5173f', bg: '#faf7f5', tx: '#140a0c', mu: '#7a6468', ln: '#140a0c', btn: '#e5173f', slab: '#140a0c', paper: '#f1ebe7' } },
+  { name: '증거 테이프 옐로', vars: { ac: '#e0a800', bg: '#fbfaf3', tx: '#14130a', mu: '#6f6c52', ln: '#14130a', btn: '#14130a', slab: '#14130a', paper: '#f1efdc' } },
+  { name: '감식반 청록', vars: { ac: '#008f8f', bg: '#f4faf9', tx: '#07191a', mu: '#4f6f70', ln: '#07191a', btn: '#007a7a', slab: '#07191a', paper: '#e3efee' } },
 ];
 const THEME_IMAGE_AREAS = [
-  ['loginBg', '시작 화면', '1920 × 1080'],
+  ['emblem', '로고 · 엠블럼 (상단 바 왼쪽)', '256 × 256 PNG'],
+  ['stampArt', '인장 · 일러스트 (메인 화면 오른쪽 아래)', '600 × 800 PNG'],
+  ['loginBg', '시작 화면 배경', '1920 × 1080'],
   ['stageBg', '메인 화면 (맵 바깥 배경)', '1920 × 1080'],
   ['sheetBg', '탐사자 시트', '820 × 900'],
   ['windowBg', '창 (핸드아웃 · 목록 등)', '600 × 600'],
@@ -5878,6 +6087,25 @@ const THEME_IMAGE_AREAS = [
   ['dialogueBoxBg', '대사창', '760 × 225'],
 ];
 
+function colorLum(hex) {
+  const h = String(hex || '').replace('#', '');
+  const f = h.length === 3 ? h.split('').map((c) => c + c).join('') : h.padEnd(6, '0');
+  const n = parseInt(f.slice(0, 6), 16) || 0;
+  return (0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255;
+}
+/** 밝은 테마 고정: 예전에 저장된 어두운 색 설정은 밝은 기본값으로 되돌려 적용 */
+function sanitizeThemeVars(t) {
+  const th = { ...THEME_DEFAULTS, ...(t || {}) };
+  if (colorLum(th.bg) < 0.6) { th.bg = THEME_DEFAULTS.bg; th.bgAlpha = THEME_DEFAULTS.bgAlpha; }
+  if (colorLum(th.tx) > 0.45) th.tx = THEME_DEFAULTS.tx;
+  if (colorLum(th.mu) > 0.7) th.mu = THEME_DEFAULTS.mu;
+  if (colorLum(th.ln) > 0.5) th.ln = THEME_DEFAULTS.ln;
+  if (colorLum(th.paper) < 0.6) th.paper = THEME_DEFAULTS.paper;
+  if (colorLum(th.slab) > 0.5) th.slab = THEME_DEFAULTS.slab;
+  if (th.font === 'rajdhani') th.font = 'bureau';
+  return th;
+}
+
 function hexToRgba(hex, a) {
   const h = String(hex || '').replace('#', '');
   const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h.padEnd(6, '0');
@@ -5886,17 +6114,22 @@ function hexToRgba(hex, a) {
 }
 
 function buildThemeCssVars(t) {
-  const th = { ...THEME_DEFAULTS, ...(t || {}) };
+  const th = sanitizeThemeVars(t);
   return {
     '--ac': th.ac,
-    '--bg': hexToRgba(th.bg, th.bgAlpha ?? 0.92),
+    '--bg': hexToRgba(th.bg, th.bgAlpha ?? 0.96),
     '--tx': th.tx,
     '--mu': th.mu,
-    '--ln': hexToRgba(th.ln, 0.32),
+    '--ln': hexToRgba(th.ln, 0.3),
+    '--ink': th.ln,
     '--btn': th.btn,
-    '--ov': String(th.overlay ?? 0.55),
-    '--ov-rgba': hexToRgba(th.bg, th.overlay ?? 0.55),
-    fontFamily: (THEME_FONTS[th.font] || THEME_FONTS.rajdhani).css,
+    '--slab': th.slab,
+    '--paper': th.paper,
+    '--edge': `${Math.max(0, Math.min(5, Number(th.edge ?? 2)))}px`,
+    '--sh': `${Math.max(0, Math.min(10, Number(th.shadow ?? 3)))}px`,
+    '--ov': String(th.overlay ?? 0.4),
+    '--ov-rgba': hexToRgba(th.paper, th.overlay ?? 0.4),
+    fontFamily: (THEME_FONTS[th.font] || THEME_FONTS.bureau).css,
   };
 }
 
@@ -5907,23 +6140,24 @@ function DesignEditorWindow({
   personalImages,
   roomImages,
   editMode,
-  gameThemeEnabled,
   onClose,
   onChangePersonalVars,
   onResetPersonal,
   onSaveRoom,
   onSetImage,
   onToggleEditMode,
-  onEnableDarkTheme,
+  onApplyTemplate,
 }) {
   const [scope, setScope] = useState('me');
   const [tab, setTab] = useState('color');
   const [roomDraft, setRoomDraft] = useState(() => ({ vars: { ...(roomVars || {}) } }));
   const [busyKey, setBusyKey] = useState('');
+  const [templates, setTemplates] = useState([]);
+  const [tplName, setTplName] = useState('');
+  const [tplMsg, setTplMsg] = useState('');
+  const importRef = useRef(null);
   const isRoom = scope === 'room' && isGm;
-  const vars = isRoom
-    ? { ...THEME_DEFAULTS, ...roomDraft.vars }
-    : { ...THEME_DEFAULTS, ...(roomVars || {}), ...(personalVars || {}) };
+  const vars = sanitizeThemeVars(isRoom ? roomDraft.vars : { ...(roomVars || {}), ...(personalVars || {}) });
   const setVar = (k, v) => {
     if (isRoom) setRoomDraft((d) => ({ ...d, vars: { ...d.vars, [k]: v } }));
     else onChangePersonalVars({ ...(personalVars || {}), [k]: v });
@@ -5934,6 +6168,97 @@ function DesignEditorWindow({
   };
   const images = isRoom ? roomImages || {} : personalImages || {};
 
+  useEffect(() => {
+    let alive = true;
+    idbGet('uiTemplates_v1').then((v) => {
+      if (alive && Array.isArray(v)) setTemplates(v);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  const persistTemplates = async (next) => {
+    setTemplates(next);
+    try { await idbSet('uiTemplates_v1', next); } catch { setTplMsg('이 브라우저에 저장하지 못했어요 (저장 공간 부족).'); }
+  };
+  const flash = (m) => { setTplMsg(m); setTimeout(() => setTplMsg(''), 3500); };
+  const builtIns = THEME_PRESETS.map((p, i) => ({
+    id: `builtin-${i}`, name: p.name, builtin: true, vars: { ...THEME_DEFAULTS, ...p.vars }, images: {},
+  }));
+  const snapshot = () => ({ vars: { ...vars }, images: { ...images } });
+  const saveNew = async (nameIn, base) => {
+    const name = (nameIn || '').trim() || `내 템플릿 ${templates.length + 1}`;
+    const snap = base || snapshot();
+    await persistTemplates([...templates, { id: `tpl-${Date.now()}`, name, ts: Date.now(), vars: snap.vars, images: snap.images }]);
+    setTplName('');
+    flash(`'${name}' 템플릿을 저장했어요.`);
+  };
+  const overwrite = async (t) => {
+    await persistTemplates(templates.map((x) => (x.id === t.id ? { ...x, ts: Date.now(), ...snapshot() } : x)));
+    flash(`'${t.name}'에 지금 디자인을 덮어썼어요.`);
+  };
+  const rename = async (t) => {
+    const nm = window.prompt('템플릿 이름', t.name);
+    if (!nm || !nm.trim()) return;
+    await persistTemplates(templates.map((x) => (x.id === t.id ? { ...x, name: nm.trim() } : x)));
+  };
+  const remove = async (t) => {
+    if (!window.confirm(`'${t.name}' 템플릿을 지울까요?`)) return;
+    await persistTemplates(templates.filter((x) => x.id !== t.id));
+  };
+  const exportTpl = (t) => {
+    const blob = new Blob([JSON.stringify({ type: 'vtt-ui-template', version: 1, name: t.name, vars: t.vars, images: t.images || {} })], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `ui-template-${String(t.name).replace(/[^\w가-힣 -]/g, '')}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+  const importTpl = async (file) => {
+    if (!file) return;
+    try {
+      const j = JSON.parse(await file.text());
+      if (j.type !== 'vtt-ui-template' || typeof j.vars !== 'object') throw new Error('bad');
+      await saveNew(j.name || file.name.replace(/\.json$/i, ''), { vars: j.vars, images: j.images || {} });
+    } catch { flash('템플릿 파일이 아니에요.'); }
+  };
+  const tplRow = (t) => (
+    <div key={t.id} className="border border-slate-300 bg-white p-1.5 space-y-1">
+      <div className="flex items-center gap-1.5">
+        <span className="w-4 h-4 shrink-0 border border-slate-400" style={{ background: t.vars.ac }} />
+        <span className="w-4 h-4 shrink-0 border border-slate-400" style={{ background: t.vars.slab || '#0b0d12' }} />
+        <span className="w-4 h-4 shrink-0 border border-slate-400" style={{ background: t.vars.paper || '#eceff4' }} />
+        <div className="flex-1 min-w-0 text-[11px] font-extrabold text-slate-800 truncate">{t.name}</div>
+        {t.builtin && <span className="text-[9px] font-mono text-slate-400 shrink-0">기본 제공</span>}
+        {!t.builtin && Object.keys(t.images || {}).length > 0 && (
+          <span className="text-[9px] font-mono text-slate-400 shrink-0">이미지 {Object.keys(t.images).length}</span>
+        )}
+      </div>
+      <div className="flex flex-wrap gap-1 text-[10px] font-extrabold">
+        <button type="button" onClick={() => onApplyTemplate(t, isRoom ? 'room' : 'me')} className="px-2 py-0.5 bg-[#0047ff] text-white">
+          {isRoom ? '방 전체에 적용' : '내 화면에 적용'}
+        </button>
+        {t.builtin ? (
+          <button type="button" onClick={() => saveNew(`${t.name} 복사본`, { vars: t.vars, images: {} })} className="px-2 py-0.5 border border-slate-400 text-slate-700">
+            내 템플릿으로 복제 (수정 가능)
+          </button>
+        ) : (
+          <>
+            <button type="button" onClick={() => overwrite(t)} className="px-2 py-0.5 border border-slate-400 text-slate-700">지금 디자인으로 덮어쓰기</button>
+            <button type="button" onClick={() => rename(t)} className="px-2 py-0.5 border border-slate-400 text-slate-700">이름</button>
+            <button type="button" onClick={() => exportTpl(t)} className="px-2 py-0.5 border border-slate-400 text-slate-700">파일로 저장</button>
+            <button type="button" onClick={() => remove(t)} className="px-1.5 py-0.5 text-slate-400 hover:text-rose-600"><Trash2 className="w-3 h-3" /></button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+  const slide = ({ k, lb, min, max, step, unit }) => (
+    <label key={k} className="flex items-center gap-2 bg-white border border-slate-200 px-2 py-1 col-span-2">
+      <span className="text-slate-700 w-24">{lb}</span>
+      <input type="range" min={min} max={max} step={step} value={vars[k]} onChange={(e) => setVar(k, Number(e.target.value))} className="flex-1" />
+      <span className="font-mono w-12 text-right">{unit === '%' ? `${Math.round(vars[k] * 100)}%` : `${vars[k]}${unit || ''}`}</span>
+    </label>
+  );
+
   return (
     <MapFloatingWindow
       title="UI 디자인 편집"
@@ -5943,27 +6268,14 @@ function DesignEditorWindow({
       onClose={onClose}
     >
       <div className="space-y-2.5">
-        {!gameThemeEnabled && (
-          <div className="p-2 bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-900 flex items-center justify-between gap-2">
-            <span>색 · 글꼴은 다크 테마에서 적용돼요.</span>
-            <button type="button" onClick={onEnableDarkTheme} className="px-2 py-0.5 bg-amber-400 text-amber-950">
-              다크 테마 켜기
-            </button>
-          </div>
-        )}
         <div className="flex items-center gap-1 text-[11px] font-extrabold">
           <span className="text-slate-500 mr-1">적용 범위</span>
-          {[
-            ['me', '내 화면만'],
-            ...(isGm ? [['room', '방 전체 기본값 (GM)']] : []),
-          ].map(([id, lb]) => (
+          {[['me', '내 화면만'], ...(isGm ? [['room', '방 전체 기본값 (GM)']] : [])].map(([id, lb]) => (
             <button
               key={id}
               type="button"
               onClick={() => setScope(id)}
-              className={`px-2 py-1 border ${
-                scope === id ? 'bg-[#0047ff] text-white border-[#0047ff]' : 'bg-white text-slate-600 border-slate-300'
-              }`}
+              className={`px-2 py-1 border ${scope === id ? 'bg-[#0047ff] text-white border-[#0047ff]' : 'bg-white text-slate-600 border-slate-300'}`}
             >
               {lb}
             </button>
@@ -5975,22 +6287,6 @@ function DesignEditorWindow({
             : '이 기기(브라우저)에만 저장되고 바로 적용돼요.'}
         </div>
 
-        <div className="grid grid-cols-2 bg-[#0a0d14] p-1 font-extrabold text-[11px]">
-          {[
-            ['color', '색 · 글꼴'],
-            ['image', '배경 이미지'],
-          ].map(([id, lb]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setTab(id)}
-              className={`py-1 ${tab === id ? 'bg-[#0047ff] text-white' : 'text-slate-300 hover:text-white'}`}
-            >
-              {lb}
-            </button>
-          ))}
-        </div>
-
         {tab === 'color' && (
           <div className="space-y-2">
             <div className="flex flex-wrap gap-1">
@@ -6000,7 +6296,7 @@ function DesignEditorWindow({
                   type="button"
                   onClick={() => applyPreset(p)}
                   style={{ background: p.vars.bg, color: p.vars.ac, borderColor: p.vars.ac }}
-                  className="px-2 py-1 border text-[10px] font-black"
+                  className="px-2 py-1 border-2 text-[10px] font-black"
                 >
                   {p.name}
                 </button>
@@ -6008,12 +6304,14 @@ function DesignEditorWindow({
             </div>
             <div className="grid grid-cols-2 gap-1.5 text-[11px] font-bold">
               {[
-                ['ac', '강조색'],
+                ['ac', '강조색 (파랑 띠)'],
+                ['btn', '버튼 색'],
+                ['slab', '어두운 포인트 색'],
+                ['paper', '바탕 종이색'],
                 ['bg', '패널 색'],
                 ['tx', '글자 색'],
                 ['mu', '보조 글자 색'],
-                ['ln', '테두리 색'],
-                ['btn', '버튼 색'],
+                ['ln', '선 · 테두리 색'],
               ].map(([k, lb]) => (
                 <label key={k} className="flex items-center gap-2 bg-white border border-slate-200 px-2 py-1">
                   <input type="color" value={vars[k]} onChange={(e) => setVar(k, e.target.value)} className="w-7 h-6" />
@@ -6021,43 +6319,13 @@ function DesignEditorWindow({
                   <span className="ml-auto font-mono text-[10px] text-slate-400">{vars[k]}</span>
                 </label>
               ))}
+              {slide({ k: 'bgAlpha', lb: '패널 불투명도', min: 0.5, max: 1, step: 0.02, unit: '%' })}
+              {slide({ k: 'overlay', lb: '이미지 흐리게', min: 0, max: 0.95, step: 0.05, unit: '%' })}
               <label className="flex items-center gap-2 bg-white border border-slate-200 px-2 py-1 col-span-2">
-                <span className="text-slate-700 w-20">패널 불투명도</span>
-                <input
-                  type="range"
-                  min="0.4"
-                  max="1"
-                  step="0.02"
-                  value={vars.bgAlpha}
-                  onChange={(e) => setVar('bgAlpha', Number(e.target.value))}
-                  className="flex-1"
-                />
-                <span className="font-mono w-10 text-right">{Math.round(vars.bgAlpha * 100)}%</span>
-              </label>
-              <label className="flex items-center gap-2 bg-white border border-slate-200 px-2 py-1 col-span-2">
-                <span className="text-slate-700 w-20">이미지 어둡게</span>
-                <input
-                  type="range"
-                  min="0"
-                  max="0.95"
-                  step="0.05"
-                  value={vars.overlay}
-                  onChange={(e) => setVar('overlay', Number(e.target.value))}
-                  className="flex-1"
-                />
-                <span className="font-mono w-10 text-right">{Math.round(vars.overlay * 100)}%</span>
-              </label>
-              <label className="flex items-center gap-2 bg-white border border-slate-200 px-2 py-1 col-span-2">
-                <span className="text-slate-700 w-20">글꼴</span>
-                <select
-                  value={vars.font}
-                  onChange={(e) => setVar('font', e.target.value)}
-                  className="flex-1 bg-white border border-slate-300 px-1 py-0.5"
-                >
+                <span className="text-slate-700 w-24">글꼴</span>
+                <select value={vars.font} onChange={(e) => setVar('font', e.target.value)} className="flex-1 bg-white border border-slate-300 px-1 py-0.5">
                   {Object.entries(THEME_FONTS).map(([id, f]) => (
-                    <option key={id} value={id}>
-                      {f.label}
-                    </option>
+                    <option key={id} value={id}>{f.label}</option>
                   ))}
                 </select>
               </label>
@@ -6067,6 +6335,7 @@ function DesignEditorWindow({
 
         {tab === 'image' && (
           <div className="space-y-1.5 max-h-[52vh] overflow-y-auto pr-1">
+            <div className="text-[10px] text-slate-500 leading-snug">모든 이미지는 파일로 올려요 (주소 입력 없음). PNG를 올리면 투명 배경이 유지돼요.</div>
             {THEME_IMAGE_AREAS.map(([key, lb, size]) => (
               <div key={key} className="flex items-center gap-2 bg-white border border-slate-200 p-1.5">
                 <div className="w-14 h-9 bg-slate-100 border border-slate-200 overflow-hidden shrink-0">
@@ -6077,7 +6346,7 @@ function DesignEditorWindow({
                   <div className="text-[9px] font-mono text-slate-400">권장 {size}</div>
                 </div>
                 <label className="px-2 py-1 bg-[#0047ff] text-white text-[10px] font-extrabold cursor-pointer shrink-0">
-                  {busyKey === key ? '올리는 중' : images[key] ? '교체' : '등록'}
+                  {busyKey === key ? '올리는 중' : images[key] ? '교체' : '업로드'}
                   <input
                     type="file"
                     accept="image/*"
@@ -6093,12 +6362,7 @@ function DesignEditorWindow({
                   />
                 </label>
                 {images[key] && (
-                  <button
-                    type="button"
-                    onClick={() => onSetImage(key, null, isRoom ? 'room' : 'me')}
-                    className="px-1.5 py-1 text-slate-400 hover:text-rose-600 shrink-0"
-                    title="지우기"
-                  >
+                  <button type="button" onClick={() => onSetImage(key, null, isRoom ? 'room' : 'me')} className="px-1.5 py-1 text-slate-400 hover:text-rose-600 shrink-0" title="지우기">
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 )}
@@ -6107,33 +6371,54 @@ function DesignEditorWindow({
             <button
               type="button"
               onClick={onToggleEditMode}
-              className={`w-full py-1.5 text-[11px] font-extrabold border ${
-                editMode ? 'bg-[#0047ff] text-white border-[#0047ff]' : 'bg-white text-slate-700 border-slate-300'
-              }`}
+              className={`w-full py-1.5 text-[11px] font-extrabold border ${editMode ? 'bg-[#0047ff] text-white border-[#0047ff]' : 'bg-white text-slate-700 border-slate-300'}`}
             >
               {editMode ? '화면에서 영역 눌러 바꾸기: 켜짐' : '화면에서 영역을 직접 눌러 바꾸기'}
             </button>
           </div>
         )}
 
+        {tab === 'tpl' && (
+          <div className="space-y-2 max-h-[52vh] overflow-y-auto pr-1">
+            <div className="text-[10px] text-slate-500 leading-snug">
+              지금 색·글꼴·이미지 설정을 통째로 저장해 두고, 언제든 불러와 고칠 수 있어요. 불러온 뒤 다른 탭에서 바꾸고 [덮어쓰기]를 누르면 그 템플릿이 갱신돼요.
+            </div>
+            <div className="flex gap-1">
+              <input value={tplName} onChange={(e) => setTplName(e.target.value)} placeholder="템플릿 이름 (예: 1회차 사건 파일)" className="flex-1 min-w-0 border border-slate-300 px-2 py-1 text-[11px]" />
+              <button type="button" onClick={() => saveNew(tplName)} className="px-2.5 py-1 bg-[#0047ff] text-white text-[11px] font-extrabold shrink-0">지금 디자인 저장</button>
+            </div>
+            <div className="flex gap-1 text-[10px] font-extrabold">
+              <button type="button" onClick={() => importRef.current?.click()} className="px-2 py-1 border border-slate-400 text-slate-700">파일에서 불러오기</button>
+              <input ref={importRef} type="file" accept="application/json,.json" className="hidden" onChange={(e) => { importTpl(e.target.files?.[0]); e.target.value = ''; }} />
+              {tplMsg && <span className="py-1 text-[#0047ff]">{tplMsg}</span>}
+            </div>
+            <div className="text-[10px] font-black text-slate-500 pt-1">내 템플릿 {templates.length}개</div>
+            {templates.length === 0 && <div className="text-[11px] text-slate-400 font-bold py-1">아직 저장한 템플릿이 없어요.</div>}
+            {templates.map((t) => tplRow(t))}
+            <div className="text-[10px] font-black text-slate-500 pt-1">기본 제공 (수정하려면 복제)</div>
+            {builtIns.map((t) => tplRow(t))}
+          </div>
+        )}
+
         <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200">
           {isRoom ? (
-            <button
-              type="button"
-              onClick={() => onSaveRoom(roomDraft.vars)}
-              className="flex-1 py-1.5 bg-[#0047ff] text-white font-black text-[11px]"
-            >
+            <button type="button" onClick={() => onSaveRoom(roomDraft.vars)} className="flex-1 py-1.5 bg-[#0047ff] text-white font-black text-[11px]">
               방 전체에 저장
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={onResetPersonal}
-              className="px-3 py-1.5 bg-slate-200 text-slate-700 font-bold text-[11px]"
-            >
+            <button type="button" onClick={onResetPersonal} className="px-3 py-1.5 bg-slate-200 text-slate-700 font-bold text-[11px]">
               내 색 · 글꼴 설정 초기화
             </button>
           )}
+        </div>
+
+        {/* 탭: 아래쪽 */}
+        <div className="vtt-tabs grid grid-cols-3 bg-[#0a0d14] p-1 font-extrabold text-[11px] -mx-1 -mb-1">
+          {[['color', '색 · 글꼴'], ['image', '이미지 업로드'], ['tpl', '템플릿']].map(([id, lb]) => (
+            <button key={id} type="button" onClick={() => setTab(id)} className={`py-1.5 ${tab === id ? 'bg-[#0047ff] text-white' : 'text-slate-300 hover:text-white'}`}>
+              {lb}
+            </button>
+          ))}
         </div>
       </div>
     </MapFloatingWindow>
@@ -6175,7 +6460,7 @@ function AppInner() {
 
   // Room Metadata & GM Ownership
   const [roomTitle, setRoomTitle] = useState(
-    '새로운 방 // ARCHIVE-07'
+    '새로운 방'
   );
   const [editingRoomTitle, setEditingRoomTitle] = useState(false);
   const [roomTitleDraft, setRoomTitleDraft] = useState('');
@@ -6344,7 +6629,7 @@ function AppInner() {
     return () => ro.disconnect();
   }, [bottomDockOpen, currentUser]);
   const [cinemaFocusMode, setCinemaFocusMode] = useState(false);
-  const [gameThemeEnabled, setGameThemeEnabled] = useState(true);
+  const gameThemeEnabled = true; // 밝은 '수사국' 테마 고정 (다크 테마 제거)
 
   // Board Camera, Tools, Pings
   const [boardZoom, setBoardZoom] = useState(1);
@@ -6392,7 +6677,7 @@ function AppInner() {
   const [speakerCutin, setSpeakerCutin] = useState({
     id: 'sp-init',
     charId: 'char-gm',
-    charName: 'SYSTEM // ARCHIVE',
+    charName: '시스템',
     color: '#0047ff',
     expression: 'normal',
     showStanding: true,
@@ -6483,7 +6768,7 @@ function AppInner() {
   const [scenarioSpeakerMode, setScenarioSpeakerMode] = useState('narration');
   const [streamIntervalSec, setStreamIntervalSec] = useState(4);
   const [streamStatus, setStreamStatus] = useState('idle');
-  const [scenarioProgressPublic, setScenarioProgressPublic] = useState(false);
+  const [scenarioProgressPublic, setScenarioProgressPublic] = useState(true);
   const [scenarioProgressView, setScenarioProgressView] = useState(null);
   const [sfxLibrary, setSfxLibrary] = useState({ list: [], hiddenBuiltins: [] });
   const [newSfxLabel, setNewSfxLabel] = useState('');
@@ -7567,11 +7852,41 @@ const unsubChars = onSnapshot(
       const cleanText = String(rawText || '').trim();
       if (!cleanText) return;
 
+      // /system 문구 : 코코포리아식 시스템 메시지 (캐릭터 없이, 가운데 회색 글자로 표시)
+      const sysMatch = cleanText.match(/^\/(?:system|시스템)\s+([\s\S]+)$/i);
+      if (sysMatch) {
+        const sysText = sysMatch[1].trim();
+        if (!sysText) return;
+        const curCh = channels.find((c) => c.id === activeChannelId);
+        const sysAllowed =
+          curCh && !curCh.allowedSeats.includes('all') ? curCh.allowedSeats : null;
+        const sysId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        seenMessageIdsRef.current.add(sysId);
+        const sysMsg = {
+          id: sysId,
+          seq: Date.now(),
+          channelId: activeChannelId,
+          senderId: 'system',
+          senderName: '시스템',
+          senderColor: '#64748b',
+          authorUserId: currentUser?.id,
+          authorUid: auth?.currentUser?.uid || '',
+          isSystem: true,
+          text: sysText,
+          time: new Date().toTimeString().slice(0, 5),
+          isSecret: false,
+          allowedSeats: sysAllowed,
+        };
+        setMessages((prev) => [...prev, sysMsg]);
+        if (!options.localOnly) syncMessageDoc(sysMsg);
+        return;
+      }
+
       const isNarration = Boolean(options.isNarration);
       const speaker = isNarration
         ? {
             id: 'char-gm',
-            name: 'NARRATION // GM',
+            name: '나레이션',
             color: '#0047ff',
             expression: 'normal',
             showCutinStanding: false,
@@ -8248,7 +8563,7 @@ const unsubChars = onSnapshot(
   useEffect(() => {
     if (!isGm) return;
     const t = setTimeout(() => {
-      const payload = scenarioProgressPublic
+      const payload = scenarioProgressPublic && scenarioProgress.total > 0
         ? {
             pct: scenarioProgress.pct,
             chapterIdx: scenarioProgress.chapterIdx,
@@ -8899,6 +9214,10 @@ const unsubChars = onSnapshot(
     if (effectiveSkin.windowBg) st['--window-bg'] = layer(effectiveSkin.windowBg);
     return st;
   }, [gameThemeEnabled, effectiveThemeVars, effectiveSkin]);
+  const themeFlags = useMemo(() => {
+    const t = sanitizeThemeVars(effectiveThemeVars);
+    return { deco: t.deco === false ? '0' : '1', marks: t.marks === false ? '0' : '1' };
+  }, [effectiveThemeVars]);
   const savePersonalTheme = useCallback(async (next) => {
     setPersonalUiTheme(next);
     await idbSet('personalUiTheme', next);
@@ -8920,6 +9239,32 @@ const unsubChars = onSnapshot(
       await savePersonalTheme(next);
     },
     [roomTheme, personalUiTheme, storeImage, syncMetaDoc, showToast, savePersonalTheme]
+  );
+  /** 저장해 둔 디자인 템플릿 적용 (내 화면 / 방 전체) */
+  const applyUiTemplate = useCallback(
+    async (tpl, scope) => {
+      const imgs = { ...(tpl.images || {}) };
+      if (scope === 'room') {
+        const out = {};
+        for (const [k, v] of Object.entries(imgs)) {
+          if (!v) continue;
+          if (String(v).startsWith('data:')) {
+            try {
+              const blob = await (await fetch(v)).blob();
+              out[k] = await storeImage(new File([blob], `${k}.png`, { type: blob.type || 'image/png' }), 'theme', [1600, 1000, 0.8, true], 2400);
+            } catch { /* 올리지 못한 이미지는 건너뜀 */ }
+          } else out[k] = v;
+        }
+        const next = { ...roomTheme, vars: tpl.vars, images: out };
+        setRoomTheme(next);
+        syncMetaDoc('theme', { roomTheme: next });
+        showToast(`방 전체에 '${tpl.name}' 디자인을 적용했어요.`);
+        return;
+      }
+      await savePersonalTheme({ ...imgs, themeVars: tpl.vars });
+      showToast(`'${tpl.name}' 디자인을 내 화면에 적용했어요.`);
+    },
+    [roomTheme, storeImage, syncMetaDoc, showToast, savePersonalTheme]
   );
   useEffect(() => {
     try {
@@ -9190,95 +9535,41 @@ const unsubChars = onSnapshot(
           ...(themeRootStyle || {}),
           ...(effectiveSkin.loginBg
             ? {
-                backgroundImage: `linear-gradient(rgba(5,8,17,0.45), rgba(5,8,17,0.45)), url("${effectiveSkin.loginBg}")`,
+                backgroundImage: `linear-gradient(rgba(236,239,244,0.55), rgba(236,239,244,0.55)), url("${effectiveSkin.loginBg}")`,
                 backgroundSize: 'cover',
                 backgroundPosition: 'center',
               }
             : {}),
         }}
+        data-deco={themeFlags.deco}
+        data-marks={themeFlags.marks}
         className={`${
           gameThemeEnabled ? 'gamefx ' : ''
         }min-h-screen w-full blueprint-grid-bg flex items-center justify-center p-4 font-sans text-slate-900 relative overflow-hidden`}
       >
         <style>{GAME_THEME_CSS}</style>
-        {/* Architectural Corner Registration Marks & Graphic Sparkles */}
-        <div className="pointer-events-none fixed inset-4 border border-[#0047ff]/25 flex flex-col justify-between p-3 text-[10px] font-mono text-[#0047ff]/70">
-          <div className="flex items-start justify-between">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <span className="inline-block w-14 h-2 bg-[#0047ff]" />
-                <span className="inline-block w-6 h-2 bg-[#0a0d14]" />
-                <span>+ TERMINAL 07 // ACCESS GATE</span>
-              </div>
-              <div className="text-[9px] text-slate-400">
-                40° 42&apos; 45.72&quot; N, 74° 0&apos; 21.24&quot; W // ARKHAM ARCHIVE
-              </div>
+        <div className="w-full max-w-md bg-white border border-slate-300 rounded-lg shadow-xl overflow-hidden relative z-10">
+          <div className="px-6 pt-6 pb-4 border-b border-slate-200 flex items-start justify-between gap-3">
+            <div>
+              <p className="text-xs text-slate-500">인외 공조 수사국</p>
+              <h1 className="text-xl font-bold tracking-tight mt-0.5">아컴 테이블탑</h1>
             </div>
-            <div className="text-right space-y-1">
-              <div>SR-22504 // COC 7E</div>
-              <div className="w-24 h-2.5 blueprint-barcode text-[#0047ff]/50 ml-auto" />
-            </div>
-          </div>
-
-          <div className="flex items-end justify-between">
-            <div className="flex items-center gap-2">
-              <span className="w-5 h-5 bg-[#0047ff] blueprint-star-spark inline-block" />
-              <span>SYMBOLIC INTERACTIONISM // B-PLAN</span>
-            </div>
-            <div className="flex items-center gap-3">
-              <span className="w-12 h-3 blueprint-stripes opacity-60" />
-              <span>× × × × ×</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="w-full max-w-md bg-white border-2 border-[#0a0d14] shadow-[10px_10px_0px_#0047ff] blueprint-cut-br overflow-hidden relative z-10">
-          {/* Top Cobalt Micro-Ruler Strip */}
-          <div className="h-2 w-full flex">
-            <div className="w-24 bg-[#0047ff]" />
-            <div className="w-8 bg-[#0a0d14]" />
-            <div className="flex-1 blueprint-stripes opacity-30" />
-          </div>
-
-          <div className="bg-[#0a0d14] text-white px-6 py-4 border-b-4 border-[#0047ff] flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="px-2.5 py-1 bg-[#0047ff] text-white font-mono font-black text-lg tracking-tighter leading-none">
-                07
-              </div>
-              <div>
-                <div className="text-[10px] font-mono font-extrabold tracking-widest text-sky-400 uppercase flex items-center gap-1.5">
-                  <span>SUBJECT LOG // COC 7E</span>
-                  <span className="text-white/30">///</span>
-                </div>
-                <h1 className="text-lg font-black tracking-tight mt-0.5">
-                  아컴 테이블탑 // ARCHIVE-07
-                </h1>
-              </div>
-            </div>
-            <div className="flex flex-col items-end gap-1">
-              <span
-                className={`px-2 py-0.5 text-[10px] font-mono font-extrabold border ${
-                  hasFirebaseConfig
-                    ? 'bg-[#0047ff]/25 text-sky-300 border-[#0047ff]'
-                    : 'bg-amber-500/20 text-amber-300 border-amber-400/40'
-                }`}
-              >
-                {hasFirebaseConfig ? 'SYNC: ONLINE' : 'LOCAL MODE'}
-              </span>
-              <span className="w-14 h-1.5 blueprint-barcode text-sky-400/60" />
-            </div>
+            <span
+              className={`px-2 py-0.5 text-[11px] font-bold border rounded ${
+                hasFirebaseConfig
+                  ? 'bg-[#0047ff]/10 text-[#0047ff] border-[#0047ff]/30'
+                  : 'bg-amber-50 text-amber-700 border-amber-300'
+              }`}
+            >
+              {hasFirebaseConfig ? '온라인' : '로컬 모드'}
+            </span>
           </div>
 
           <form onSubmit={handleSeatLogin} className="p-6 space-y-4 text-xs relative">
-            <div className="flex items-center justify-between text-[9px] font-mono text-slate-400 border-b border-slate-200 pb-1.5">
-              <span>[01] SESSION CONNECTION PARAMETERS</span>
-              <span>READY-TO-FLY &gt;&gt;</span>
-            </div>
 
             <div>
               <label className="block font-extrabold text-slate-800 mb-1 flex items-center justify-between">
                 <span>세션 방 코드 (실시간 멀티 동기화 키)</span>
-                <span className="font-mono text-[10px] text-[#0047ff]">ROOM_ID</span>
               </label>
               <input
                 type="text"
@@ -9292,7 +9583,6 @@ const unsubChars = onSnapshot(
             <div>
               <label className="block font-extrabold text-slate-800 mb-1.5 flex items-center justify-between">
                 <span>참여 좌석 선택</span>
-                <span className="font-mono text-[10px] text-slate-400">SEAT MATRIX [01-05]</span>
               </label>
               <div className="grid grid-cols-5 gap-1.5">
                 {SEAT_LIST.map((seat, idx) => {
@@ -9311,9 +9601,6 @@ const unsubChars = onSnapshot(
                           : 'bg-[#f4f6fa] hover:bg-blue-50 text-slate-800 border-slate-300'
                       }`}
                     >
-                      <span className="text-[8px] font-mono opacity-60">
-                        0{idx + 1}
-                      </span>
                       <span className="font-mono">{seat.label}</span>
                       <span
                         className={`text-[9px] font-bold ${
@@ -9366,15 +9653,9 @@ const unsubChars = onSnapshot(
               type="submit"
               className="w-full py-3 bg-[#0047ff] hover:bg-[#0036cc] text-white font-black text-sm border-2 border-[#0a0d14] shadow-[4px_4px_0px_#0a0d14] transition flex items-center justify-between px-4 tracking-wide"
             >
-              <span className="font-mono text-[10px] opacity-80">INIT // 07</span>
               <span>테이블탑 세션 입장하기</span>
-              <span className="font-mono text-xs">&gt;&gt;&gt;</span>
             </button>
 
-            <div className="pt-1 flex items-center justify-between text-[9px] font-mono text-slate-400">
-              <span>MAGNITUDE CODE // VER.07</span>
-              <span>+ + + +</span>
-            </div>
           </form>
         </div>
       </div>
@@ -9387,6 +9668,8 @@ const unsubChars = onSnapshot(
   return (
     <div
       style={themeRootStyle}
+      data-deco={themeFlags.deco}
+      data-marks={themeFlags.marks}
       className={`${
         gameThemeEnabled ? 'gamefx ' : ''
       }h-screen w-screen overflow-hidden flex flex-col blueprint-grid-bg text-slate-900 font-sans select-none`}
@@ -9456,6 +9739,7 @@ const unsubChars = onSnapshot(
       >
         {/* Left: GM-Editable Room Title, Sync Badge & Clickable 5-Seat 1:1 Whisper Badges */}
         <div className="flex items-center gap-2 min-w-0">
+          {effectiveSkin.emblem && <img src={effectiveSkin.emblem} alt="" className="emblem-img shrink-0" />}
           {editingRoomTitle && isGm ? (
             <form
               onSubmit={(e) => {
@@ -9502,9 +9786,7 @@ const unsubChars = onSnapshot(
                 isGm ? 'cursor-pointer hover:text-sky-300 group' : ''
               }`}
             >
-              <span className="px-1.5 py-0.5 bg-[#0047ff] text-white font-mono text-[10px] font-black shrink-0">
-                07
-              </span>
+
               <span className="truncate max-w-[140px] sm:max-w-[230px]">
                 {roomTitle}
               </span>
@@ -9531,10 +9813,10 @@ const unsubChars = onSnapshot(
             )}
             <span>
               {firestoreSyncStatus === 'connected'
-                ? `SYNC // ${roomId}`
+                ? `온라인 · ${roomId}`
                 : firestoreSyncStatus === 'error'
-                ? 'SYNC ERROR'
-                : `LOCAL // ${roomId}`}
+                ? '동기화 오류'
+                : `로컬 · ${roomId}`}
             </span>
           </span>
 
@@ -9598,6 +9880,27 @@ const unsubChars = onSnapshot(
               );
             })}
           </div>
+
+          {/* 진행도: 좌석 버튼 오른쪽 (GM이 공개한 경우 모든 플레이어에게 표시) */}
+          {scenarioProgressView && (
+            <div
+              className="progress-bar-head hidden lg:flex items-center gap-2 ml-1 pl-3 border-l border-slate-300 text-[11px] min-w-0"
+              title="현재 시나리오 진행도"
+            >
+              <span className="truncate max-w-[200px] font-bold text-slate-700">
+                {scenarioProgressView.chapterTotal > 0
+                  ? `${Math.max(1, (scenarioProgressView.chapterIdx ?? 0) + 1)}장 / ${scenarioProgressView.chapterTotal} · ${scenarioProgressView.chapterTitle || ''}`
+                  : '진행도'}
+              </span>
+              <span className="progress-track relative w-24 h-1.5 bg-slate-200 rounded-full overflow-hidden shrink-0">
+                <span
+                  className="progress-fill absolute left-0 top-0 h-full rounded-full transition-[width] duration-500"
+                  style={{ width: `${scenarioProgressView.pct || 0}%` }}
+                />
+              </span>
+              <span className="font-mono text-slate-500 shrink-0">{scenarioProgressView.pct || 0}%</span>
+            </div>
+          )}
         </div>
 
         {/* Right: Log Viewer, Multi-BGM Player, Tools & Role Badge */}
@@ -10041,24 +10344,6 @@ const unsubChars = onSnapshot(
             <span>UI 디자인</span>
           </button>
 
-          {/* Game FX Theme Toggle */}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setGameThemeEnabled((v) => !v);
-            }}
-            title="사이버 게임 HUD 테마 켜기/끄기"
-            className={`px-2 py-1 text-[11px] font-extrabold border flex items-center gap-1 transition ${
-              gameThemeEnabled
-                ? 'bg-[#0047ff] text-white border-sky-400'
-                : 'bg-white/5 hover:bg-white/15 text-slate-200 border-white/20'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">다크 테마</span>
-          </button>
-
           {/* GM Exclusive Controls */}
           {isGm && (
             <>
@@ -10239,9 +10524,7 @@ const unsubChars = onSnapshot(
           >
             <div className="p-3 border-b-2 border-[#0047ff] bg-[#0a0d14] text-white flex items-center justify-between gap-1.5 min-w-0">
               <div className="flex items-center gap-1.5 font-black text-xs text-white min-w-0">
-                <span className="px-1.5 py-0.5 bg-[#0047ff] font-mono text-[9px] font-black shrink-0">
-                  LOG
-                </span>
+
                 <span className="truncate">단서 · 핸드아웃 보관함</span>
               </div>
               <div className="flex items-center gap-1 shrink-0">
@@ -10278,17 +10561,9 @@ const unsubChars = onSnapshot(
               </div>
             </div>
 
-            {/* Graphic Sub-Header Strip (Inspired by Reference Plan/Do/Check/Act) */}
-            <div className="px-2.5 py-1 bg-white border-b border-slate-200 flex items-center justify-between text-[9px] font-mono text-slate-400">
-              <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 bg-[#0047ff] blueprint-star-spark inline-block" />
-                <span>EVIDENCE ARCHIVE</span>
-              </div>
-              <span className="w-12 h-2 blueprint-stripes opacity-40" />
-            </div>
 
             {/* Filter Tabs */}
-            <div className="px-2 pt-2 pb-1.5 border-b border-slate-300 flex flex-wrap gap-1 text-[11px] font-bold bg-white">
+            <div className="vtt-tabs order-[90] px-2 pt-1.5 pb-1.5 border-t-2 border-slate-300 flex flex-wrap gap-1 text-[11px] font-bold bg-white">
               {[
                 { id: 'all', label: '전체' },
                 { id: 'public', label: '공개 단서' },
@@ -10347,17 +10622,6 @@ const unsubChars = onSnapshot(
                         : 'bg-white border-slate-300 hover:border-[#0047ff]'
                     }`}
                   >
-                    {/* Oversized Blueprint Watermark Number */}
-                    <span
-                      aria-hidden="true"
-                      className={`pointer-events-none absolute -right-1 -bottom-2 font-mono font-black text-4xl leading-none select-none transition-opacity ${
-                        isSelected
-                          ? 'text-[#0047ff]/20'
-                          : 'text-[#0047ff]/10 group-hover:text-[#0047ff]/20'
-                      }`}
-                    >
-                      {indexStr}
-                    </span>
 
                     <div className="flex items-center justify-between gap-1.5 min-w-0 relative z-10">
                       <div className="flex items-center gap-1.5">
@@ -10397,19 +10661,13 @@ const unsubChars = onSnapshot(
                         </span>
                       )}
                     </div>
-                    <div className="flex items-center justify-between text-[8px] font-mono text-slate-400 relative z-10">
-                      <span>FILE // CLUE-{indexStr}</span>
-                      <span>+</span>
-                    </div>
                   </button>
                 );
               })}
             </div>
 
-            {/* Bottom Blueprint Status Bar */}
-            <div className="px-3 py-1.5 bg-white border-t border-slate-300 flex items-center justify-between text-[9px] font-mono text-slate-500">
-              <span>[ARCHIVE: {visibleHandouts.length} ITEMS]</span>
-              <span className="w-14 h-2 blueprint-barcode text-[#0047ff]/60" />
+            <div className="order-[99] px-3 py-1.5 bg-white border-t border-slate-200 text-[11px] text-slate-500">
+              {visibleHandouts.length}개 항목
             </div>
           </aside>
         ) : (
@@ -10564,21 +10822,29 @@ const unsubChars = onSnapshot(
             />
           )}
 
+          {/* 업로드한 인장 · 일러스트 (UI 디자인 > 이미지 업로드) */}
+          {effectiveSkin.stampArt && (
+            <img
+              src={effectiveSkin.stampArt}
+              alt=""
+              className="pointer-events-none absolute right-4 top-14 z-[6] max-h-[42%] max-w-[24%] object-contain opacity-90"
+            />
+          )}
+
           {/* Subtle Swiss-Tech Blueprint Stage Corner Frame */}
           <div className="pointer-events-none absolute inset-3 z-10 flex flex-col justify-between">
             <div className="flex items-start justify-between">
-              <div className="w-4 h-4 border-t-2 border-l-2 border-[#0047ff]/40" />
-              <div className="hidden sm:flex items-center gap-2 px-2.5 py-0.5 bg-white/75 backdrop-blur-xs border border-[#0047ff]/30 text-[9px] font-mono font-bold text-slate-600">
-                <span className="w-2 h-2 bg-[#0047ff] inline-block" />
-                <span>SCENE // {viewScene?.name || 'STAGE'}</span>
-                <span className="text-[#0047ff]">|</span>
-                <span>ROUND {String(roundCount).padStart(2, '0')}</span>
+              <div className="w-4 h-4" />
+              <div className="hidden sm:flex items-center gap-2 px-2.5 py-0.5 bg-white/75 backdrop-blur-xs border border-[#0047ff]/30 text-[11px] font-bold text-slate-600">
+                <span>{viewScene?.name || '무대'}</span>
+                <span className="text-slate-300">·</span>
+                <span>{roundCount}라운드</span>
               </div>
-              <div className="w-4 h-4 border-t-2 border-r-2 border-[#0047ff]/40" />
+              <div className="w-4 h-4" />
             </div>
             <div className="flex items-end justify-between">
-              <div className="w-4 h-4 border-b-2 border-l-2 border-[#0047ff]/40" />
-              <div className="w-4 h-4 border-b-2 border-r-2 border-[#0047ff]/40" />
+              <div className="w-4 h-4" />
+              <div className="w-4 h-4" />
             </div>
           </div>
 
@@ -10773,22 +11039,6 @@ const unsubChars = onSnapshot(
           })()}
 
           {sceneFx && <SceneTransitionOverlay key={sceneFx.id} fx={sceneFx} />}
-          {scenarioProgressView && (
-            <div className="no-board-zoom scenario-progress-chip absolute top-3 left-1/2 -translate-x-1/2 z-20 pointer-events-none">
-              <div className="flex items-center gap-2 px-3 py-1 bg-[#0a0d14]/85 border border-white/15 text-white text-[11px] font-black shadow-lg">
-                <BookOpen className="w-3.5 h-3.5 text-sky-300" />
-                <span className="max-w-[220px] truncate">
-                  {scenarioProgressView.chapterTotal > 0
-                    ? `${Math.max(1, (scenarioProgressView.chapterIdx ?? 0) + 1)}장 / ${scenarioProgressView.chapterTotal} · ${scenarioProgressView.chapterTitle || ''}`
-                    : '진행도'}
-                </span>
-                <span className="w-24 h-1.5 bg-white/15 overflow-hidden">
-                  <span className="block h-full bg-sky-400" style={{ width: `${scenarioProgressView.pct || 0}%` }} />
-                </span>
-                <span className="font-mono text-sky-300">{scenarioProgressView.pct || 0}%</span>
-              </div>
-            </div>
-          )}
           {/* ★ v10: 맵 우클릭 메뉴 */}
           {boardMenu && (
             <div
@@ -11127,7 +11377,7 @@ const unsubChars = onSnapshot(
                       ) : (
                         <div
                           style={{ height: `${pieceW}px`, borderTopColor: ch.color || '#0047ff' }}
-                          className="w-full bg-[#0a0d14]/85 border border-white/20 border-t-4 flex flex-col items-center justify-center gap-0.5"
+                          className="w-full bg-white/90 border border-slate-300 border-t-4 rounded-sm flex flex-col items-center justify-center gap-0.5"
                         >
                           <span
                             style={{ color: ch.color || '#38bdf8' }}
@@ -11137,7 +11387,6 @@ const unsubChars = onSnapshot(
                               {String(ch.name || '?').slice(0, 1)}
                             </span>
                           </span>
-                          <span className="text-[8px] font-mono text-slate-400">NO IMAGE</span>
                         </div>
                       )}
                     </div>
@@ -11272,9 +11521,6 @@ const unsubChars = onSnapshot(
                 {/* Obsidian & Cobalt Header Bar with Graphic Accent Blocks */}
                 <div className="px-4 py-2 bg-[#0a0d14] text-white border-b-2 border-[#0047ff] flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className="px-1.5 py-0.5 bg-[#0047ff] text-white font-mono text-[10px] font-black shrink-0">
-                      LOG // 01
-                    </span>
                     <span
                       style={{
                         color:
@@ -11286,13 +11532,9 @@ const unsubChars = onSnapshot(
                     >
                       {speakerCutin.charName}
                     </span>
-                    <span className="hidden sm:inline font-mono text-[10px] text-slate-400 shrink-0">
-                      // SUBJECT TRANSMISSION
-                    </span>
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
-                    <span className="hidden sm:inline-block w-10 h-2 blueprint-stripes opacity-70" />
                     <div
                       title="스탠딩 크기 (내 화면에만 적용, 이 기기에 저장)"
                       className="flex items-center border border-white/20 text-[10px] font-mono font-black"
@@ -11354,17 +11596,6 @@ const unsubChars = onSnapshot(
                 </div>
                 )}
 
-                {/* Subtle Blueprint Footer Micro-Bar with Barcode & Spark */}
-                <div className={`${dialogueCollapsed ? 'hidden' : 'hidden sm:flex'} px-5 py-1 bg-[#f4f6fa] border-t border-slate-200 items-center justify-between text-[9px] font-mono text-slate-500`}>
-                  <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 bg-[#0047ff] blueprint-star-spark inline-block" />
-                    <span>+ ARCHIVE DIALOGUE STREAM</span>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className="w-14 h-2 blueprint-barcode text-[#0047ff]/50" />
-                    <span>× × × ×</span>
-                  </div>
-                </div>
               </div>
             </div>
           </div>
@@ -12616,7 +12847,7 @@ const unsubChars = onSnapshot(
                       checked={scenarioProgressPublic}
                       onChange={(e) => setScenarioProgressPublic(e.target.checked)}
                     />
-                    플레이어 화면 위쪽에 진척도 보여주기 (장 이름과 %)
+                    플레이어 상단(좌석 버튼 오른쪽)에 진행도 보여주기 (장 이름과 %)
                   </label>
                 </div>
 
@@ -13606,7 +13837,6 @@ const unsubChars = onSnapshot(
               )}
               roomImages={roomTheme.images || {}}
               editMode={uiEditMode}
-              gameThemeEnabled={gameThemeEnabled}
               onClose={() => setDesignEditorOpen(false)}
               onChangePersonalVars={(v) => savePersonalTheme({ ...personalUiTheme, themeVars: v })}
               onResetPersonal={() => {
@@ -13622,7 +13852,7 @@ const unsubChars = onSnapshot(
               }}
               onSetImage={setThemeImage}
               onToggleEditMode={() => setUiEditMode((v) => !v)}
-              onEnableDarkTheme={() => setGameThemeEnabled(true)}
+              onApplyTemplate={applyUiTemplate}
             />
           )}
 
@@ -13859,7 +14089,7 @@ const unsubChars = onSnapshot(
             }`}
           >
             {/* Channel Tabs + Notification Chime Toggle + Quick Sheet + Close Panel */}
-            <div className="px-2 pt-2 bg-[#0a0d14] text-white border-b-2 border-[#0047ff] flex items-center gap-1 overflow-x-auto relative">
+            <div className="vtt-tabs order-[5] px-2 pt-1 bg-[#0a0d14] text-white border-t-2 border-[#0047ff] flex items-center gap-1 overflow-x-auto relative">
               {visibleChannels.map((ch) => {
                 const active = activeChannelId === ch.id;
                 return (
@@ -14031,6 +14261,34 @@ const unsubChars = onSnapshot(
                 const canEditMsg =
                   isGm || m.authorUserId === currentUser?.id;
                 const isEditingThis = editingMsgId === m.id;
+                if (m.isSystem) {
+                  return (
+                    <div
+                      key={m.id}
+                      className="chat-system group relative px-3 py-1.5 text-center text-[12px] leading-relaxed text-slate-500 whitespace-pre-wrap break-words"
+                    >
+                      {m.text}
+                      {canEditMsg && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMessages((prev) => prev.filter((item) => item.id !== m.id));
+                            broadcastEvent('DELETE_MSG', { id: m.id });
+                            if (db && roomId) {
+                              deleteDoc(
+                                doc(db, 'artifacts', APP_NAMESPACE, 'public', 'data', `room_${roomId}_msgs`, m.id)
+                              ).catch((err) => handleFirestoreWriteError(err, '메시지 삭제'));
+                            }
+                          }}
+                          title="삭제"
+                          className="absolute right-0 top-0 hidden group-hover:block px-1 text-[11px] text-slate-400 hover:text-rose-600"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  );
+                }
                 return (
                   <div
                     key={m.id}
@@ -14229,7 +14487,7 @@ const unsubChars = onSnapshot(
                 }
               }}
               style={getCustomBgStyle(effectiveSkin.composerBg, 0.94)}
-              className="p-2 bg-[#0a0d14] border-t-2 border-[#0a0d14] space-y-2 relative"
+              className="order-[10] p-1.5 bg-[#0a0d14] border-t-2 border-[#0a0d14] space-y-1 relative"
             >
               {typingAlert && (
                 <div className="text-[10px] font-bold text-[#0047ff] animate-pulse">
@@ -14314,14 +14572,14 @@ const unsubChars = onSnapshot(
 
               {/* ★ v9: 코코포리아식 입력창 — 아바타 · 이름 · 아이콘 / 주사위 줄 · 전송 / 입력칸 / 안내 줄 */}
               <div className="ccf-composer bg-[#0f1625] border border-white/10 text-slate-100">
-                <div className="flex items-center gap-2 px-2.5 pt-2.5 pb-1.5 relative">
+                <div className="flex items-center gap-2 px-2 pt-1.5 pb-1 relative">
                   <button
                     type="button"
                     disabled={!activeChar || !canEditActiveChar}
                     onClick={() => setExprPickerOpen((v) => !v)}
                     title="표정 바꾸기"
                     style={{ borderColor: activeChar?.color || '#38bdf8' }}
-                    className="w-10 h-10 shrink-0 rounded-[2px] border-2 bg-slate-800 overflow-hidden flex items-center justify-center hover:brightness-110"
+                    className="w-8 h-8 shrink-0 rounded-[2px] border-2 bg-slate-800 overflow-hidden flex items-center justify-center hover:brightness-110"
                   >
                     {activeChar && getStandingUrl(activeChar.id, activeChar.expression || 'normal') ? (
                       <img
@@ -14341,7 +14599,7 @@ const unsubChars = onSnapshot(
                       setActiveCharId(e.target.value);
                       setExprPickerOpen(false);
                     }}
-                    className="flex-1 min-w-0 h-9 bg-[#1a2234] border border-white/10 px-2.5 text-[14px] font-black text-white focus:outline-none focus:border-sky-400"
+                    className="flex-1 min-w-0 h-8 bg-[#1a2234] border border-white/10 px-2.5 text-[14px] font-black text-white focus:outline-none focus:border-sky-400"
                   >
                     {ownedCharacters.map((c) => (
                       <option key={c.id} value={c.id}>
@@ -14517,6 +14775,7 @@ const unsubChars = onSnapshot(
                     <span>:HP-1d3 · HP 감소</span>
                     <span>:SAN-1 · 이성 감소</span>
                     <span>/luck 5 · 행운 소비</span>
+                    <span>/system 문구 · 시스템 메시지</span>
                     <span>/성장 · 성장 판정</span>
                     <span>/opposed 60 vs 50 · 대항</span>
                     <span>/combine 60 50 · 합동</span>
@@ -14532,7 +14791,7 @@ const unsubChars = onSnapshot(
                 )}
 
                 <textarea
-                  rows={4}
+                  rows={2}
                   value={chatInput}
                   onChange={(e) => {
                     setChatInput(e.target.value);
@@ -14568,15 +14827,11 @@ const unsubChars = onSnapshot(
                     }
                   }}
                   placeholder="메시지를 입력"
-                  className="ccf-input block w-full min-h-[96px] max-h-[240px] bg-[#0f1625] border-0 border-t border-white/10 px-3 py-2.5 text-[13px] leading-relaxed text-slate-100 placeholder:text-slate-500 placeholder:font-bold resize-y focus:outline-none"
+                  className="ccf-input block w-full min-h-[48px] max-h-[140px] bg-[#0f1625] border-0 border-t border-white/10 px-3 py-1.5 text-[13px] leading-relaxed text-slate-100 placeholder:text-slate-500 placeholder:font-bold resize-y focus:outline-none"
                 />
-                <div className="px-3 py-1.5 border-t border-white/10 flex items-center justify-between gap-2 text-[10px] text-slate-500">
-                  <span>
-                    Dicebot engine : <span className="underline">CoC 7th 판정</span>
-                    {secretDiceMode && <span className="ml-1.5 text-amber-300 font-bold">· 시크릿</span>}
-                  </span>
-                  <span className="truncate">Enter 전송 · Shift+Enter 줄바꿈</span>
-                </div>
+                {secretDiceMode && (
+                  <div className="px-3 py-1 border-t border-white/10 text-[11px] font-bold text-amber-300">시크릿 다이스 모드</div>
+                )}
               </div>
             </div>
           </aside>
