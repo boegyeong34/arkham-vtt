@@ -70,6 +70,7 @@ import {
   getDocs,
   writeBatch,
 } from 'firebase/firestore';
+import SiteEditor, { SiteEditorBridge } from './SiteEditor';
 
 /* ============================================================================
    FIREBASE INITIALIZATION (SAFE OPTIONAL CONFIG)
@@ -6142,7 +6143,7 @@ function DesignEditorWindow({
 /* ============================================================================
    MAIN APPLICATION COMPONENT
    ============================================================================ */
-export default function App() {
+function AppInner() {
   // Restore persisted session across F5 reload
   const [currentUser, setCurrentUser] = useState(() => {
     try {
@@ -6174,7 +6175,7 @@ export default function App() {
 
   // Room Metadata & GM Ownership
   const [roomTitle, setRoomTitle] = useState(
-    '코버스 저택의 붉은 거울 // ARCHIVE-07'
+    '새로운 방 // ARCHIVE-07'
   );
   const [editingRoomTitle, setEditingRoomTitle] = useState(false);
   const [roomTitleDraft, setRoomTitleDraft] = useState('');
@@ -6995,6 +6996,16 @@ export default function App() {
         [safeWrite]
     );
 
+    // 홈페이지 편집 창과 연결 (GM 여부 / 공유 저장 함수)
+    useEffect(() => {
+        SiteEditorBridge.set({
+            isGm,
+            canPublish: Boolean(db && roomId && currentUser),
+            publish: (json) => syncMetaDoc('uitheme', { uiThemeJson: json }),
+            ...(currentUser ? {} : { roomThemeJson: '' }), // 로그아웃하면 공유 꾸밈도 비움
+        });
+    }, [isGm, roomId, currentUser, syncMetaDoc]);
+
 
     // Firestore Real-Time Listeners (Immediate Room Sync Across All Browsers)
     useEffect(() => {
@@ -7255,6 +7266,9 @@ const unsubChars = onSnapshot(
           }
           if (docId === 'stage' && data.scenarioProgress !== undefined) {
             setScenarioProgressView(data.scenarioProgress);
+          }
+          if (docId === 'uitheme') {
+            SiteEditorBridge.set({ roomThemeJson: data.uiThemeJson || '' });
           }
           if (docId === 'cutin_presets' && data.cutinPresets) {
             setCutinPresets(data.cutinPresets);
@@ -15309,5 +15323,14 @@ const unsubChars = onSnapshot(
         </div>
       )}
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <>
+      <AppInner />
+      <SiteEditor />
+    </>
   );
 }
