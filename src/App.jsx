@@ -8927,6 +8927,30 @@ const unsubChars = onSnapshot(
     }
   });
   const [focusMenuOpen, setFocusMenuOpen] = useState(false);
+  // ★ v8: 연출 집중 때 유튜브 영상을 스테이지 영역에 고정 재생 (채팅이 열려 있으면 채팅 제외, 닫혀 있으면 화면 전체)
+  const [ytHost, setYtHost] = useState(null);
+  const [focusVideoOn, setFocusVideoOn] = useState(() => {
+    try {
+      return localStorage.getItem('arkham_vtt_focus_video_v1') !== 'off';
+    } catch {
+      return true;
+    }
+  });
+  const [focusVideoCover, setFocusVideoCover] = useState(() => {
+    try {
+      return localStorage.getItem('arkham_vtt_focus_cover_v1') === 'cover';
+    } catch {
+      return false;
+    }
+  });
+  const setFocusVideoPref = (key, on) => {
+    try {
+      localStorage.setItem(key, on);
+    } catch {
+      /* 무시 */
+    }
+  };
+  const focusVideoActive = Boolean(cinemaFocusMode && focusVideoOn && activeYoutubeId);
   useEffect(() => {
     if (!focusMenuOpen) return undefined;
     const close = () => setFocusMenuOpen(false);
@@ -10828,41 +10852,46 @@ const unsubChars = onSnapshot(
               </span>
             </button>
 
-            {activeYoutubeId && (
-              <div
-                style={
-                  bgmPopoverOpen
-                    ? {
-                        position: 'fixed',
-                        top: '56px',
-                        right: '24px',
-                        width: '300px',
-                        height: '168px',
-                        zIndex: 60,
-                      }
-                    : {
-                        position: 'fixed',
-                        left: '-9999px',
-                        top: '-9999px',
-                        width: '200px',
-                        height: '120px',
-                      }
-                }
-                className="overflow-hidden shadow-xl border-2 border-[#0047ff] bg-black"
-              >
-                <iframe
-                  ref={ytIframeRef}
-                  key={`${activeYoutubeId}-${bgmLoop}-${bgmSeekOffsetSec}-${bgmUserUnlocked}`}
-                  title="Synced YouTube BGM"
-                  width="100%"
-                  height="100%"
-                  src={`https://www.youtube.com/embed/${activeYoutubeId}?autoplay=1&enablejsapi=1&loop=${
-                    bgmLoop ? 1 : 0
-                  }&playlist=${activeYoutubeId}&start=${bgmSeekOffsetSec}`}
-                  allow="autoplay; encrypted-media"
-                />
-              </div>
-            )}
+            {activeYoutubeId &&
+              ytHost &&
+              createPortal(
+                <div
+                  style={
+                    focusVideoActive
+                      ? { position: 'absolute', inset: 0, zIndex: 34, pointerEvents: 'none', containerType: 'size' }
+                      : bgmPopoverOpen
+                      ? { position: 'fixed', top: '56px', right: '24px', width: '300px', height: '168px', zIndex: 60, pointerEvents: 'auto' }
+                      : { position: 'fixed', left: '-9999px', top: '-9999px', width: '200px', height: '120px' }
+                  }
+                  className={`overflow-hidden bg-black ${focusVideoActive ? '' : 'shadow-xl border-2 border-[#0047ff]'}`}
+                >
+                  <iframe
+                    ref={ytIframeRef}
+                    key={`${activeYoutubeId}-${bgmLoop}-${bgmSeekOffsetSec}-${bgmUserUnlocked}`}
+                    title="Synced YouTube BGM"
+                    width="100%"
+                    height="100%"
+                    style={
+                      focusVideoActive && focusVideoCover
+                        ? {
+                            position: 'absolute',
+                            left: '50%',
+                            top: '50%',
+                            width: 'max(100cqw, 177.78cqh)',
+                            height: 'max(56.25cqw, 100cqh)',
+                            transform: 'translate(-50%, -50%)',
+                            border: 0,
+                          }
+                        : { border: 0 }
+                    }
+                    src={`https://www.youtube.com/embed/${activeYoutubeId}?autoplay=1&enablejsapi=1&loop=${
+                      bgmLoop ? 1 : 0
+                    }&playlist=${activeYoutubeId}&start=${bgmSeekOffsetSec}`}
+                    allow="autoplay; encrypted-media"
+                  />
+                </div>,
+                ytHost
+              )}
 
             {bgmPopoverOpen && (
               <div
@@ -11326,6 +11355,41 @@ const unsubChars = onSnapshot(
                         연출 집중 끝내기
                       </button>
                     )}
+                    <div className="border-t border-slate-200 pt-1.5 space-y-1">
+                      <label className="flex items-start gap-1.5 px-1 cursor-pointer text-slate-700">
+                        <input
+                          type="checkbox"
+                          className="mt-0.5 accent-[#1f4bff]"
+                          checked={focusVideoOn}
+                          onChange={(e) => {
+                            setFocusVideoOn(e.target.checked);
+                            setFocusVideoPref('arkham_vtt_focus_video_v1', e.target.checked ? 'on' : 'off');
+                          }}
+                        />
+                        <span>
+                          <span className="font-bold">영상을 화면에 크게 틀기</span>
+                          <span className="block text-[10px] text-slate-500">
+                            BGM 유튜브 영상이 있으면 자동으로 고정 재생돼요. 채팅이 열려 있으면 채팅은 가리지 않아요.
+                          </span>
+                        </span>
+                      </label>
+                      <label className="flex items-start gap-1.5 px-1 cursor-pointer text-slate-700">
+                        <input
+                          type="checkbox"
+                          className="mt-0.5 accent-[#1f4bff]"
+                          checked={focusVideoCover}
+                          disabled={!focusVideoOn}
+                          onChange={(e) => {
+                            setFocusVideoCover(e.target.checked);
+                            setFocusVideoPref('arkham_vtt_focus_cover_v1', e.target.checked ? 'cover' : 'fit');
+                          }}
+                        />
+                        <span>
+                          <span className="font-bold">빈틈없이 꽉 채우기</span>
+                          <span className="block text-[10px] text-slate-500">영상 가장자리가 조금 잘릴 수 있어요.</span>
+                        </span>
+                      </label>
+                    </div>
                     <div className="px-1 text-[10px] text-slate-500">Tab 키는 마지막으로 고른 방식으로 켜요. 플레이어 화면도 같이 바뀌어요.</div>
                   </div>
                 )}
@@ -14846,6 +14910,8 @@ const unsubChars = onSnapshot(
               onReplaceImage={replacePanelImage}
             />
           )}
+
+          <div ref={setYtHost} className="absolute inset-0 pointer-events-none" aria-hidden="true" />
 
           {/* 6. LOG VIEWER WINDOW */}
           {logViewerOpen && (
