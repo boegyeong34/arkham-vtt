@@ -6425,6 +6425,7 @@ const START_PAGE_DEFAULT = {
   overlay: 0.55,
   align: 'center',
   ar: 16 / 9,
+  fit: 'contain',
   stickers: [],
 };
 const clampNum = (v, lo, hi, d) => {
@@ -6459,6 +6460,7 @@ function normalizeStartPage(o) {
   b.align = ['left', 'center', 'right'].includes(b.align) ? b.align : 'center';
   b.stickers = normalizeStickers(b.stickers);
   b.ar = Math.round(clampNum(b.ar, 1, 3.2, 16 / 9) * 1000) / 1000;
+  b.fit = ['off', 'contain', 'cover'].includes(b.fit) ? b.fit : 'contain';
   return b;
 }
 function parseStartPage(json) {
@@ -6777,7 +6779,7 @@ function StartPagePreview({ sp, selectedId, onSelect, onMove }) {
       />
       <div
         className="bg-white border border-slate-300 rounded-md shadow-lg"
-        style={{ width: `${Math.min(60, 49.8 / (sp.ar || 16 / 9))}%`, minWidth: 150, position: 'relative', zIndex: 10, pointerEvents: 'none' }}
+        style={sp.fit === 'off' ? { width: `${Math.min(60, 49.8 / (sp.ar || 16 / 9))}%`, minWidth: 150, position: 'relative', zIndex: 10, pointerEvents: 'none' } : { width: '28%', position: 'relative', zIndex: 10, pointerEvents: 'none' }}
       >
         <div className="px-3 pt-2.5 pb-2 border-b border-slate-200">
           {sp.kicker ? <div className="text-[8px] text-slate-500">{sp.kicker}</div> : null}
@@ -6891,6 +6893,26 @@ function AdminStartTab({ startPage, onSave, onUploadBg, onUploadSticker, roomId 
             지금 내 화면 비율로 ({((window.innerWidth || 1600) / (window.innerHeight || 900)).toFixed(2)}:1)
           </button>
           <span className="text-[11px] text-slate-400 ml-auto font-mono">{(draft.ar || 16 / 9).toFixed(2)}:1</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 mb-2">
+          <span className="text-[11px] text-slate-500">배치 방식</span>
+          {[
+            ['contain', '똑같이 · 전체 보이기', '카드·배경·스티커가 한 덩어리로 줄고 늘어요. 어떤 화면에서도 배치가 같고, 남는 곳은 여백이에요.'],
+            ['cover', '똑같이 · 꽉 채우기', '같은 배치로 화면을 꽉 채워요. 화면 비율이 다르면 가장자리가 잘려요.'],
+            ['off', '카드는 원래 크기', '배경·스티커만 비율을 맞추고, 입장 카드는 화면 가운데 원래 크기로 둬요.'],
+          ].map(([v, t, tip]) => (
+            <button
+              key={v}
+              type="button"
+              title={tip}
+              onClick={() => set('fit', v)}
+              className={`px-2 py-0.5 text-[11px] font-bold border rounded ${
+                (draft.fit || 'contain') === v ? 'bg-[#1f4bff] text-white border-[#1f4bff]' : 'bg-white text-slate-600 border-slate-300'
+              }`}
+            >
+              {t}
+            </button>
+          ))}
         </div>
         <StartPagePreview sp={normalizeStartPage(draft)} selectedId={sel} onSelect={setSel} onMove={moveSt} />
         <p className="text-[11px] text-slate-500 mt-2 leading-relaxed">
@@ -8113,6 +8135,15 @@ function AppInner() {
   const synthGainRef = useRef(null);
 
   // GM Scenario Auto-Direction Controller State
+  const [vpSize, setVpSize] = useState(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 1600,
+    h: typeof window !== 'undefined' ? window.innerHeight : 900,
+  }));
+  useEffect(() => {
+    const on = () => setVpSize({ w: window.innerWidth, h: window.innerHeight });
+    window.addEventListener('resize', on);
+    return () => window.removeEventListener('resize', on);
+  }, []);
   const [scenarioWindowOpen, setScenarioWindowOpen] = useState(false);
   const [scenarioTab, setScenarioTab] = useState('stream');
   const [scenarioText, setScenarioText] = useState(SCENARIO_SAMPLE);
@@ -11311,31 +11342,7 @@ const unsubChars = onSnapshot(
      RENDER 1: SEAT LOGIN GATE (SWISS-TECH COBALT & OBSIDIAN TERMINAL)
      ========================================================================== */
   if (!currentUser) {
-    return (
-      <div
-        style={{
-          ...(themeRootStyle || {}),
-          ...(!startPage.bg && effectiveSkin.loginBg
-            ? {
-                backgroundImage: `linear-gradient(rgba(236,239,244,0.55), rgba(236,239,244,0.55)), url("${effectiveSkin.loginBg}")`,
-                backgroundSize: 'cover',
-                backgroundPosition: 'center',
-              }
-            : {}),
-          ...(startPage.align === 'left'
-            ? { justifyContent: 'flex-start', paddingLeft: '8vw' }
-            : startPage.align === 'right'
-            ? { justifyContent: 'flex-end', paddingRight: '8vw' }
-            : {}),
-        }}
-        data-deco={themeFlags.deco}
-        data-marks={themeFlags.marks}
-        className={`${
-          gameThemeEnabled ? 'gamefx ' : ''
-        }min-h-screen w-full blueprint-grid-bg flex items-center justify-center p-4 font-sans text-slate-900 relative overflow-hidden`}
-      >
-        <style>{GAME_THEME_CSS}</style>
-        <StartStage sp={startPage} front={false} bgUrl={startPage.bg} />
+    const loginCard = (
         <div className="w-full max-w-md bg-white border border-slate-300 rounded-lg shadow-xl overflow-hidden relative z-10">
           <div className="px-6 pt-6 pb-4 border-b border-slate-200 flex items-start justify-between gap-3">
             <div>
@@ -11452,7 +11459,74 @@ const unsubChars = onSnapshot(
 
           </form>
         </div>
-        <StartStage sp={startPage} front bgUrl="" />
+    );
+    const stageW = 1600;
+    const stageAr = startPage.ar || 16 / 9;
+    const stageH = stageW / stageAr;
+    const stageScale =
+      startPage.fit === 'cover'
+        ? Math.max(vpSize.w / stageW, vpSize.h / stageH)
+        : Math.min(vpSize.w / stageW, vpSize.h / stageH);
+    const stagePlace = startPage.align === 'left' ? 'flex-start' : startPage.align === 'right' ? 'flex-end' : 'center';
+    return (
+      <div
+        style={{
+          ...(themeRootStyle || {}),
+          ...(!startPage.bg && effectiveSkin.loginBg
+            ? {
+                backgroundImage: `linear-gradient(rgba(236,239,244,0.55), rgba(236,239,244,0.55)), url("${effectiveSkin.loginBg}")`,
+                backgroundSize: 'cover',
+                backgroundPosition: 'center',
+              }
+            : {}),
+          ...(startPage.align === 'left'
+            ? { justifyContent: 'flex-start', paddingLeft: '8vw' }
+            : startPage.align === 'right'
+            ? { justifyContent: 'flex-end', paddingRight: '8vw' }
+            : {}),
+        }}
+        data-deco={themeFlags.deco}
+        data-marks={themeFlags.marks}
+        className={`${
+          gameThemeEnabled ? 'gamefx ' : ''
+        }min-h-screen w-full blueprint-grid-bg flex items-center justify-center p-4 font-sans text-slate-900 relative overflow-hidden`}
+      >
+        <style>{GAME_THEME_CSS}</style>
+        {startPage.fit === 'off' ? (
+          <>
+            <StartStage sp={startPage} front={false} bgUrl={startPage.bg} />
+            {loginCard}
+            <StartStage sp={startPage} front bgUrl="" />
+          </>
+        ) : (
+          <div
+            data-start-stage
+            style={{
+              position: 'absolute',
+              left: '50%',
+              top: '50%',
+              width: stageW,
+              height: stageH,
+              transform: `translate(-50%, -50%) scale(${stageScale})`,
+              transformOrigin: 'center center',
+              overflow: 'hidden',
+              boxShadow: startPage.fit === 'contain' ? '0 0 0 1px rgba(15,23,42,.12), 0 14px 44px rgba(15,23,42,.2)' : undefined,
+              ...(startPage.bg
+                ? {
+                    backgroundImage: `linear-gradient(rgba(236,239,244,${startPage.overlay}), rgba(236,239,244,${startPage.overlay})), url("${startPage.bg}")`,
+                    backgroundSize: 'cover',
+                    backgroundPosition: 'center',
+                  }
+                : {}),
+            }}
+          >
+            <StickerLayer stickers={startPage.stickers} front={false} />
+            <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: stagePlace, padding: '0 8%', zIndex: 10 }}>
+              <div style={{ width: 448 }}>{loginCard}</div>
+            </div>
+            <StickerLayer stickers={startPage.stickers} front />
+          </div>
+        )}
       </div>
     );
   }
