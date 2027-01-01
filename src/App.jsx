@@ -4595,6 +4595,8 @@ function CocSheetWindow({
   onUploadStanding,
   onUploadExpressionsBulk,
   onRemoveStanding,
+  localStandingCount = 0,
+  onShareLocalStandings,
   onUploadToken,
   onRemoveToken,
   onDeleteChar,
@@ -5400,6 +5402,18 @@ function CocSheetWindow({
             <div className="text-[10px] text-slate-500 font-bold">
               카드를 누르면 바로 그 표정으로 바뀌어요. 등록한 이미지는 방에 있는 모두에게 보입니다. 파일 이름이 표정 이름이 돼요.
             </div>
+            {canEdit && localStandingCount > 0 && (
+              <div className="p-2 bg-amber-50 border border-amber-300 flex items-center justify-between gap-2 text-[11px] text-amber-900">
+                <span>이 기기에만 저장돼 있던 이미지가 {localStandingCount}장 있어요. 다른 사람에게는 보이지 않아요.</span>
+                <button
+                  type="button"
+                  onClick={onShareLocalStandings}
+                  className="px-2 py-1 bg-white border border-amber-400 font-bold shrink-0 hover:bg-amber-100"
+                >
+                  모두에게 공유하기
+                </button>
+              </div>
+            )}
 
             <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-[46vh] overflow-y-auto pr-1">
               {exprList.map((ex) => {
@@ -8913,6 +8927,12 @@ const unsubChars = onSnapshot(
     }
   });
   const [focusMenuOpen, setFocusMenuOpen] = useState(false);
+  useEffect(() => {
+    if (!focusMenuOpen) return undefined;
+    const close = () => setFocusMenuOpen(false);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [focusMenuOpen]);
   const focusChatClosedRef = useRef(false);
   const applyCinemaFocusLocal = useCallback((focused, closeChat) => {
     setCinemaFocusMode(focused);
@@ -9179,6 +9199,10 @@ const unsubChars = onSnapshot(
           return {};
         }
         if (['핸드아웃', '단서', 'handout'].includes(cmd)) {
+          if (!isGm) {
+            showToast('핸드아웃 공개는 GM만 할 수 있어요.');
+            return {};
+          }
           const ho = handouts.find((h) => String(h.title || '').toLowerCase().includes(q));
           if (!ho) {
             showToast(`⚠️ 핸드아웃 '${arg}'을(를) 찾지 못했어요.`);
@@ -9424,11 +9448,24 @@ const unsubChars = onSnapshot(
         showToast('이미지를 읽지 못했어요.');
         return false;
       }
+      // Storage가 꺼져 있으면 이미지가 문서 안에 직접 저장되는데, 문서 한도(1MB)를 넘으면 저장이 거절돼요.
+      let finalUrl = dataUrl;
+      if (String(finalUrl).startsWith('data:') && finalUrl.length > 900000) {
+        try {
+          finalUrl = await compressImageFileToDataUrl(file, 640, 960, 0.8, false);
+        } catch {
+          /* 아래에서 크기 검사 */
+        }
+        if (!finalUrl || finalUrl.length > 900000) {
+          showToast('이미지가 너무 커서 저장하지 못했어요. 더 작은 이미지를 쓰거나 Storage를 켜 주세요.');
+          return false;
+        }
+      }
       const docObj = {
         id: `${charId}__${exprId}`,
         charId,
         exprId,
-        url: dataUrl,
+        url: finalUrl,
         ts: Date.now(),
       };
       const ok = syncStandingDoc(docObj);
@@ -9439,6 +9476,49 @@ const unsubChars = onSnapshot(
     },
     [syncStandingDoc, showToast, storeImage]
   );
+
+  // ★ v7: 예전에 '이 기기에만' 저장돼 있던 스탠딩/토큰 (내 캐릭터 것만)
+  const localOnlyStandings = useMemo(() => {
+    const out = [];
+    Object.entries(personalStandings || {}).forEach(([cid, m]) => {
+      const ch = characters[cid];
+      if (!ch || !(isGm || ch.ownerSeat === userRole)) return;
+      Object.entries(m || {}).forEach(([exprId, url]) => {
+        if (url && typeof url === 'string' && !sharedStandings?.[cid]?.[exprId]) out.push({ cid, exprId, url });
+      });
+    });
+    return out;
+  }, [personalStandings, sharedStandings, characters, isGm, userRole]);
+  const shareLocalStandings = useCallback(async () => {
+    const items = localOnlyStandings;
+    if (!items.length) return;
+    showToast(`이 기기에만 있던 이미지 ${items.length}장을 올리는 중이에요…`);
+    const done = [];
+    for (const it of items) {
+      try {
+        const blob = await (await fetch(it.url)).blob();
+        const f = new File([blob], `${it.exprId}.png`, { type: blob.type || 'image/png' });
+        if (await uploadStandingImage(it.cid, it.exprId, f, { silent: true })) done.push(it);
+      } catch {
+        /* 실패한 이미지는 그대로 남겨 둠 */
+      }
+    }
+    if (done.length) {
+      const next = { ...personalStandings };
+      done.forEach(({ cid, exprId }) => {
+        if (!next[cid]) return;
+        next[cid] = { ...next[cid] };
+        delete next[cid][exprId];
+        if (!Object.keys(next[cid]).length) delete next[cid];
+      });
+      setPersonalStandings(next);
+      idbSet('personalStandings', next);
+    }
+    showToast(
+      `${done.length}장을 모두에게 공유했어요.` +
+        (done.length < items.length ? ` (${items.length - done.length}장은 올리지 못했어요)` : '')
+    );
+  }, [localOnlyStandings, personalStandings, uploadStandingImage, showToast]);
 
   const removeStandingImage = useCallback(
     (charId, exprId) => {
@@ -9786,6 +9866,44 @@ const unsubChars = onSnapshot(
         return true;
       }),
     [messages, activeChannelId, isGm, userRole, currentUser?.id]
+  );
+
+  // ★ v7: 화면에는 최근 300개만 들고 있으므로, 로그 뷰어 · HTML 저장은 서버의 전체 채팅을 받아 사용
+  const [fullLogs, setFullLogs] = useState(null);
+  const [fullLogsBusy, setFullLogsBusy] = useState(false);
+  const fetchFullLogs = useCallback(
+    async (announce = true) => {
+      if (!db || !roomId) return null;
+      setFullLogsBusy(true);
+      try {
+        const snap = await getDocs(
+          collection(db, 'artifacts', APP_NAMESPACE, 'public', 'data', `room_${roomId}_msgs`)
+        );
+        const all = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+        const have = new Set(all.map((m) => m.id));
+        messages.forEach((m) => {
+          if (!have.has(m.id)) all.push(m);
+        });
+        const chOk = new Set(visibleChannels.map((c) => c.id));
+        const list = all.filter((m) => {
+          if (isGm) return true;
+          if (!chOk.has(m.channelId)) return false;
+          if (m.isSecret && m.authorUserId !== currentUser?.id) return false;
+          if (m.allowedSeats && !m.allowedSeats.includes(userRole)) return false;
+          return true;
+        });
+        list.sort((a, b) => (a.seq || 0) - (b.seq || 0));
+        setFullLogs(list);
+        if (announce) showToast(`서버에서 전체 로그 ${list.length}개를 불러왔어요.`);
+        return list;
+      } catch {
+        showToast('전체 로그를 받지 못했어요. 지금 화면에 있는 로그로 진행합니다.');
+        return null;
+      } finally {
+        setFullLogsBusy(false);
+      }
+    },
+    [roomId, messages, visibleChannels, isGm, userRole, currentUser?.id, showToast]
   );
 
   const visibleHandouts = useMemo(
@@ -10500,7 +10618,7 @@ const unsubChars = onSnapshot(
           if (uiEditMode) setDesignEditorOpen(true);
         }}
         style={getCustomBgStyle(effectiveSkin.topBarBg, 0.9)}
-        className={`h-12 px-2 sm:px-3 bg-[#0a0d14] text-white border-b-2 border-[#0047ff] flex items-center justify-between gap-1.5 shrink-0 z-30 ${
+        className={`h-12 px-2 sm:px-3 bg-[#0a0d14] text-white border-b-2 border-[#0047ff] flex items-center justify-between gap-1.5 shrink-0 ${focusMenuOpen ? 'z-[95]' : 'z-30'} ${
           uiEditMode ? 'ring-2 ring-inset ring-sky-400 cursor-pointer' : ''
         }`}
       >
@@ -11178,9 +11296,9 @@ const unsubChars = onSnapshot(
                 {focusMenuOpen && (
                   <div
                     onClick={(e) => e.stopPropagation()}
-                    className="absolute right-0 top-full mt-1 z-[60] w-56 bg-[#0a0d14] border border-sky-400/60 shadow-2xl p-1.5 space-y-1 text-[11px]"
+                    className="absolute right-0 top-full mt-1 z-[60] w-60 bg-white border border-slate-300 rounded-md shadow-2xl p-1.5 space-y-1 text-[11px] text-slate-800"
                   >
-                    <div className="px-1 text-[10px] font-black text-sky-300">연출 집중을 켤 때</div>
+                    <div className="px-1 text-[11px] font-bold text-slate-500">연출 집중을 켤 때</div>
                     {[
                       [false, '채팅은 남기고 닫기', '단서함 · 상태 카드 · 툴바만 접어요'],
                       [true, '채팅까지 모두 닫기', '맵과 스탠딩만 보이게 해요'],
@@ -11191,24 +11309,24 @@ const unsubChars = onSnapshot(
                         onClick={() => toggleCinemaFocus(true, closeChat)}
                         className={`w-full text-left px-2 py-1.5 border ${
                           focusCloseChat === closeChat
-                            ? 'border-sky-400 bg-[#0047ff]/30 text-white'
-                            : 'border-white/10 text-slate-200 hover:bg-white/10'
+                            ? 'border-[#1f4bff] bg-blue-50 text-[#1f4bff]'
+                            : 'border-slate-200 text-slate-700 hover:bg-slate-50'
                         }`}
                       >
                         <div className="font-black">{label}</div>
-                        <div className="text-[9px] text-slate-400">{sub}</div>
+                        <div className="text-[10px] text-slate-500">{sub}</div>
                       </button>
                     ))}
                     {cinemaFocusMode && (
                       <button
                         type="button"
                         onClick={() => toggleCinemaFocus(false)}
-                        className="w-full px-2 py-1 bg-white text-slate-900 font-black"
+                        className="w-full px-2 py-1.5 bg-[#1f4bff] text-white font-bold rounded"
                       >
                         연출 집중 끝내기
                       </button>
                     )}
-                    <div className="px-1 text-[9px] text-slate-500">Tab 키는 마지막으로 고른 방식으로 켜요. 플레이어 화면도 같이 바뀌어요.</div>
+                    <div className="px-1 text-[10px] text-slate-500">Tab 키는 마지막으로 고른 방식으로 켜요. 플레이어 화면도 같이 바뀌어요.</div>
                   </div>
                 )}
               </div>
@@ -14522,6 +14640,8 @@ const unsubChars = onSnapshot(
               onUploadStanding={(cid, exprId, f) => uploadStandingImage(cid, exprId, f)}
               onUploadExpressionsBulk={(files) => uploadExpressionsBulk(sheetChar.id, files)}
               onRemoveStanding={removeStandingImage}
+              localStandingCount={localOnlyStandings.length}
+              onShareLocalStandings={shareLocalStandings}
               onUploadToken={(cid, f) => uploadStandingImage(cid, '__token', f)}
               onRemoveToken={(cid) => removeStandingImage(cid, '__token')}
               onDeleteChar={() => deleteCharacter(sheetChar.id)}
@@ -14734,7 +14854,10 @@ const unsubChars = onSnapshot(
               icon={<BookOpen className="w-3.5 h-3.5 text-sky-400" />}
               initialPos={{ x: 300, y: 76 }}
               initialWidth={500}
-              onClose={() => setLogViewerOpen(false)}
+              onClose={() => {
+                setLogViewerOpen(false);
+                setFullLogs(null);
+              }}
               headerExtra={
                 <div className="flex items-center gap-1">
                   <label
@@ -14805,8 +14928,9 @@ const unsubChars = onSnapshot(
 
                   <button
                     type="button"
-                    onClick={() => {
-                      const list = (importedLogs || messages).filter(
+                    onClick={async () => {
+                      const src = importedLogs || fullLogs || (await fetchFullLogs(false)) || messages;
+                      const list = src.filter(
                         (m) =>
                           !logExcludeSecret ||
                           (!m.isSecret &&
@@ -14869,6 +14993,24 @@ const unsubChars = onSnapshot(
                   </div>
                 )}
 
+                {!importedLogs && db && (
+                  <div className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                    <span>
+                      {fullLogs
+                        ? `서버의 전체 로그 ${fullLogs.length}개를 보는 중 (화면에는 최근 500개까지만 표시, 저장 파일에는 전부 포함)`
+                        : '지금은 최근 300개만 보여요. 저장하면 전체가 담깁니다.'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={fullLogsBusy}
+                      onClick={() => (fullLogs ? fetchFullLogs() : fetchFullLogs())}
+                      className="px-2 py-0.5 border border-slate-300 bg-white font-bold shrink-0 hover:border-[#0047ff] hover:text-[#0047ff]"
+                    >
+                      {fullLogsBusy ? '받는 중…' : fullLogs ? '새로 받기' : '전체 불러오기'}
+                    </button>
+                  </div>
+                )}
+
                 <div className="flex items-center gap-1.5">
                   <input
                     type="text"
@@ -14892,7 +15034,7 @@ const unsubChars = onSnapshot(
                 </div>
 
                 <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 border border-slate-200 bg-white p-2 space-y-1.5 select-text">
-                  {(importedLogs || messages)
+                  {(importedLogs || fullLogs || messages)
                     .filter((m) => {
                       if (
                         logChannelFilter !== 'all' &&
@@ -14906,6 +15048,7 @@ const unsubChars = onSnapshot(
                         (m.text || '').toLowerCase().includes(q)
                       );
                     })
+                    .slice(-500)
                     .map((m) => (
                       <div key={m.id} className="pt-1.5 first:pt-0 text-xs">
                         <div className="flex items-center justify-between text-[10px] text-slate-400">
