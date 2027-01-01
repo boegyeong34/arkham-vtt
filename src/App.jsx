@@ -6116,7 +6116,29 @@ const START_PAGE_DEFAULT = {
   bg: '',
   overlay: 0.55,
   align: 'center',
+  stickers: [],
 };
+const clampNum = (v, lo, hi, d) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d;
+};
+function normalizeSticker(o) {
+  if (!o || typeof o !== 'object' || typeof o.url !== 'string' || !o.url) return null;
+  return {
+    id: String(o.id || `st-${Math.random().toString(36).slice(2, 8)}`),
+    url: o.url,
+    x: clampNum(o.x, -10, 110, 50),
+    y: clampNum(o.y, -10, 110, 20),
+    w: clampNum(o.w, 3, 90, 20),
+    rot: clampNum(o.rot, -180, 180, 0),
+    op: clampNum(o.op, 0.1, 1, 1),
+    style: ['plain', 'photo', 'tape'].includes(o.style) ? o.style : 'plain',
+    front: Boolean(o.front),
+  };
+}
+function normalizeStickers(list) {
+  return (Array.isArray(list) ? list : []).map(normalizeSticker).filter(Boolean).slice(0, 16);
+}
 function normalizeStartPage(o) {
   const b = { ...START_PAGE_DEFAULT, ...(o && typeof o === 'object' ? o : {}) };
   b.kicker = String(b.kicker ?? '').slice(0, 40);
@@ -6126,6 +6148,7 @@ function normalizeStartPage(o) {
   b.bg = typeof b.bg === 'string' ? b.bg : '';
   b.overlay = Math.max(0, Math.min(0.9, Number(b.overlay) || 0));
   b.align = ['left', 'center', 'right'].includes(b.align) ? b.align : 'center';
+  b.stickers = normalizeStickers(b.stickers);
   return b;
 }
 function parseStartPage(json) {
@@ -6226,8 +6249,139 @@ function PopupWindow({ win, title, onClose, rootStyle, children }) {
   );
 }
 
-/** 시작 페이지 미리보기 (실제 화면의 축소판) */
-function StartPagePreview({ sp }) {
+const svgUrl = (svg) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+const STAMP_FONT = "'Noto Sans KR','Malgun Gothic','Apple SD Gothic Neo',sans-serif";
+const STICKER_PRESETS = [
+  {
+    label: '극비',
+    w: 20,
+    rot: -8,
+    url: svgUrl(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="360" height="160" viewBox="0 0 360 160"><rect x="8" y="8" width="344" height="144" rx="10" fill="none" stroke="#d62839" stroke-width="10"/><rect x="24" y="24" width="312" height="112" rx="4" fill="none" stroke="#d62839" stroke-width="3"/><text x="188" y="106" font-family="${STAMP_FONT}" font-size="84" font-weight="900" fill="#d62839" text-anchor="middle" letter-spacing="14">극비</text></svg>`
+    ),
+  },
+  {
+    label: '수사 중',
+    w: 22,
+    rot: 6,
+    url: svgUrl(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="420" height="150" viewBox="0 0 420 150"><rect x="8" y="8" width="404" height="134" rx="8" fill="none" stroke="#1f4bff" stroke-width="9"/><text x="210" y="98" font-family="${STAMP_FONT}" font-size="70" font-weight="900" fill="#1f4bff" text-anchor="middle" letter-spacing="8">수사 중</text></svg>`
+    ),
+  },
+  {
+    label: '증거물',
+    w: 16,
+    rot: -4,
+    url: svgUrl(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="140" viewBox="0 0 300 140"><path d="M30 6 H286 Q294 6 294 14 V126 Q294 134 286 134 H30 L6 70 Z" fill="#f6e27a" stroke="#0b0d12" stroke-width="5"/><circle cx="34" cy="70" r="9" fill="#fff" stroke="#0b0d12" stroke-width="4"/><text x="170" y="90" font-family="${STAMP_FONT}" font-size="56" font-weight="900" fill="#0b0d12" text-anchor="middle">증거물</text></svg>`
+    ),
+  },
+  {
+    label: '테이프',
+    w: 18,
+    rot: -12,
+    url: svgUrl(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="90" viewBox="0 0 320 90"><polygon points="0,8 12,0 22,10 34,0 46,10 58,0 70,10 82,0 94,10 106,0 118,10 130,0 142,10 154,0 166,10 178,0 190,10 202,0 214,10 226,0 238,10 250,0 262,10 274,0 286,10 298,0 310,10 320,2 320,82 310,90 298,80 286,90 274,80 262,90 250,80 238,90 226,80 214,90 202,80 190,90 178,80 166,90 154,80 142,90 130,80 118,90 106,80 94,90 82,80 70,90 58,80 46,90 34,80 22,90 12,80 0,88" fill="rgba(241,226,150,0.85)"/></svg>`
+    ),
+  },
+  {
+    label: '클립',
+    w: 6,
+    rot: 14,
+    url: svgUrl(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="200" viewBox="0 0 80 200"><path d="M56 70 V150 a24 24 0 0 1 -48 0 V40 a18 18 0 0 1 36 0 V140 a8 8 0 0 1 -16 0 V70" fill="none" stroke="#8a93a6" stroke-width="7" stroke-linecap="round"/></svg>`
+    ),
+  },
+  {
+    label: '붉은 동그라미',
+    w: 16,
+    rot: -6,
+    url: svgUrl(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="220" viewBox="0 0 300 220"><path d="M150 20 C 60 14 14 70 22 118 C 32 178 120 204 192 194 C 262 184 292 128 274 80 C 258 36 200 14 120 24" fill="none" stroke="#e11d48" stroke-width="10" stroke-linecap="round"/></svg>`
+    ),
+  },
+];
+
+/** 스티커 한 장. 크기 단위는 cqw(스티커 자기 너비 기준)라 어떤 화면 크기에서도 모양이 같아요. */
+function StickerItem({ st, interactive, selected, onPointerDown }) {
+  const img = (
+    <img src={st.url} alt="" draggable={false} style={{ display: 'block', width: '100%', height: 'auto' }} />
+  );
+  const framed = st.style === 'photo' || st.style === 'tape';
+  return (
+    <div
+      data-sticker={st.id}
+      onPointerDown={onPointerDown}
+      style={{
+        position: 'absolute',
+        left: `${st.x}%`,
+        top: `${st.y}%`,
+        width: `${st.w}%`,
+        transform: `translate(-50%, -50%) rotate(${st.rot}deg)`,
+        opacity: st.op,
+        containerType: 'inline-size',
+        pointerEvents: interactive ? 'auto' : 'none',
+        cursor: interactive ? 'move' : undefined,
+        touchAction: 'none',
+        userSelect: 'none',
+        outline: selected ? '2px dashed #1f4bff' : 'none',
+        outlineOffset: 4,
+      }}
+    >
+      {framed ? (
+        <div
+          style={{
+            background: '#fff',
+            padding: '3cqw 3cqw 9cqw',
+            boxShadow: '0 1.2cqw 3.4cqw rgba(0,0,0,.28)',
+            position: 'relative',
+          }}
+        >
+          {img}
+          {st.style === 'tape' ? (
+            <div
+              style={{
+                position: 'absolute',
+                top: '-4cqw',
+                left: '50%',
+                width: '34cqw',
+                height: '9cqw',
+                transform: 'translateX(-50%) rotate(-3deg)',
+                background: 'rgba(240,226,160,.82)',
+                boxShadow: '0 .3cqw 1cqw rgba(0,0,0,.15)',
+              }}
+            />
+          ) : null}
+        </div>
+      ) : (
+        <div style={{ filter: 'drop-shadow(0 .8cqw 1.4cqw rgba(0,0,0,.3))' }}>{img}</div>
+      )}
+    </div>
+  );
+}
+
+/** 카드 뒤(front=false) 또는 카드 위(front=true)에 깔리는 스티커 층 */
+function StickerLayer({ stickers, front, interactive, selectedId, onItemPointerDown }) {
+  const list = (stickers || []).filter((s) => Boolean(s.front) === Boolean(front));
+  if (!list.length) return null;
+  return (
+    <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', pointerEvents: 'none', zIndex: front ? 20 : 5 }}>
+      {list.map((st) => (
+        <StickerItem
+          key={st.id}
+          st={st}
+          interactive={interactive}
+          selected={selectedId === st.id}
+          onPointerDown={onItemPointerDown ? (e) => onItemPointerDown(e, st) : undefined}
+        />
+      ))}
+    </div>
+  );
+}
+
+/** 시작 페이지 미리보기 (실제 화면의 축소판). 스티커는 끌어서 옮길 수 있어요. */
+function StartPagePreview({ sp, selectedId, onSelect, onMove }) {
+  const ref = useRef(null);
   const bg = sp.bg
     ? {
         backgroundImage: `linear-gradient(rgba(236,239,244,${sp.overlay}), rgba(236,239,244,${sp.overlay})), url("${sp.bg}")`,
@@ -6237,12 +6391,52 @@ function StartPagePreview({ sp }) {
     : {};
   const place =
     sp.align === 'left' ? 'flex-start' : sp.align === 'right' ? 'flex-end' : 'center';
+  const interactive = Boolean(onMove);
+  const startDrag = (e, st) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onSelect && onSelect(st.id);
+    if (!onMove || !ref.current) return;
+    const win = (e.currentTarget.ownerDocument && e.currentTarget.ownerDocument.defaultView) || window;
+    const rect = ref.current.getBoundingClientRect();
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const ox = st.x;
+    const oy = st.y;
+    const mv = (ev) => {
+      onMove(
+        st.id,
+        Math.max(-5, Math.min(105, ox + ((ev.clientX - sx) / rect.width) * 100)),
+        Math.max(-5, Math.min(105, oy + ((ev.clientY - sy) / rect.height) * 100))
+      );
+    };
+    const up = () => {
+      win.removeEventListener('pointermove', mv);
+      win.removeEventListener('pointerup', up);
+    };
+    win.addEventListener('pointermove', mv);
+    win.addEventListener('pointerup', up);
+  };
   return (
     <div
-      className="blueprint-grid-bg border border-slate-300 rounded-md overflow-hidden flex items-center"
+      ref={ref}
+      onPointerDown={(e) => {
+        if (e.target === e.currentTarget && onSelect) onSelect(null);
+      }}
+      className="blueprint-grid-bg border border-slate-300 rounded-md overflow-hidden flex items-center relative"
       style={{ aspectRatio: '16 / 9', justifyContent: place, padding: '0 8%', ...bg }}
     >
-      <div className="bg-white border border-slate-300 rounded-md shadow-lg" style={{ width: '44%' }}>
+      <StickerLayer
+        stickers={sp.stickers}
+        front={false}
+        interactive={interactive}
+        selectedId={selectedId}
+        onItemPointerDown={interactive ? startDrag : undefined}
+      />
+      <div
+        className="bg-white border border-slate-300 rounded-md shadow-lg"
+        style={{ width: '44%', position: 'relative', zIndex: 10, pointerEvents: 'none' }}
+      >
         <div className="px-3 pt-2.5 pb-2 border-b border-slate-200">
           {sp.kicker ? <div className="text-[8px] text-slate-500">{sp.kicker}</div> : null}
           <div className="text-[12px] font-bold tracking-tight">{sp.title}</div>
@@ -6262,19 +6456,57 @@ function StartPagePreview({ sp }) {
           </div>
         </div>
       </div>
+      <StickerLayer
+        stickers={sp.stickers}
+        front
+        interactive={interactive}
+        selectedId={selectedId}
+        onItemPointerDown={interactive ? startDrag : undefined}
+      />
     </div>
   );
 }
 
-function AdminStartTab({ startPage, onSave, onUploadBg, roomId }) {
+function AdminStartTab({ startPage, onSave, onUploadBg, onUploadSticker, roomId }) {
   const [draft, setDraft] = useState(startPage);
   const [busy, setBusy] = useState(false);
+  const [stBusy, setStBusy] = useState(false);
+  const [sel, setSel] = useState(null);
   const key = JSON.stringify(startPage);
   useEffect(() => {
     setDraft(startPage);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   const set = (k, v) => setDraft((d) => ({ ...d, [k]: v }));
+  const stickers = draft.stickers || [];
+  const selSt = stickers.find((x) => x.id === sel) || null;
+  const patchSt = (id, patch) =>
+    setDraft((d) => ({ ...d, stickers: (d.stickers || []).map((x) => (x.id === id ? { ...x, ...patch } : x)) }));
+  const moveSt = (id, x, y) => patchSt(id, { x, y });
+  const addSt = (url, extra = {}) => {
+    const id = `st-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    setDraft((d) => {
+      const list = d.stickers || [];
+      if (list.length >= 16) return d;
+      const st = normalizeSticker({ url, x: 50, y: 20, w: 20, rot: 0, op: 1, style: 'plain', front: false, ...extra, id });
+      return st ? { ...d, stickers: [...list, st] } : d;
+    });
+    setSel(id);
+  };
+  const removeSt = (id) => {
+    setDraft((d) => ({ ...d, stickers: (d.stickers || []).filter((x) => x.id !== id) }));
+    setSel(null);
+  };
+  const reorderSt = (id, toEnd) =>
+    setDraft((d) => {
+      const list = [...(d.stickers || [])];
+      const i = list.findIndex((x) => x.id === id);
+      if (i < 0) return d;
+      const [it] = list.splice(i, 1);
+      if (toEnd) list.push(it);
+      else list.unshift(it);
+      return { ...d, stickers: list };
+    });
   const dirty = JSON.stringify(normalizeStartPage(draft)) !== key;
   const card = 'p-3 bg-white border border-slate-200 rounded-md';
   const lab = 'block text-[12px] font-bold text-slate-700 mb-1';
@@ -6285,11 +6517,130 @@ function AdminStartTab({ startPage, onSave, onUploadBg, roomId }) {
     <div className="space-y-3">
       <div className={card}>
         <div className="text-[13px] font-bold text-slate-800 mb-2">미리보기</div>
-        <StartPagePreview sp={normalizeStartPage(draft)} />
+        <StartPagePreview sp={normalizeStartPage(draft)} selectedId={sel} onSelect={setSel} onMove={moveSt} />
         <p className="text-[11px] text-slate-500 mt-2 leading-relaxed">
           방 코드 <b>{roomId || '(방 코드)'}</b> 로 들어오는 모든 사람의 시작 페이지에 적용돼요. 입장하기 전 화면이라, 방 코드를
           입력하면 그 방의 꾸밈으로 바뀝니다.
         </p>
+      </div>
+
+      <div className={`${card} space-y-2.5`}>
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-[13px] font-bold text-slate-800">
+            스티커 · 사진 <span className="font-normal text-slate-500">{stickers.length} / 16</span>
+          </div>
+          <label className={`${btn} cursor-pointer`}>
+            {stBusy ? '올리는 중…' : '사진 · 이미지 올리기'}
+            <input
+              type="file"
+              accept="image/*"
+              multiple
+              className="hidden"
+              onChange={async (e) => {
+                const files = Array.from(e.target.files || []);
+                e.target.value = '';
+                if (!files.length) return;
+                setStBusy(true);
+                try {
+                  let i = 0;
+                  for (const f of files) {
+                    const url = await onUploadSticker(f);
+                    if (url) {
+                      addSt(url, {
+                        x: 30 + i * 14,
+                        y: 22 + i * 8,
+                        style: f.type === 'image/jpeg' ? 'photo' : 'plain',
+                        rot: i % 2 ? 5 : -5,
+                      });
+                      i += 1;
+                    }
+                  }
+                } finally {
+                  setStBusy(false);
+                }
+              }}
+            />
+          </label>
+        </div>
+        <p className="text-[11px] text-slate-500 leading-relaxed">
+          위 미리보기에서 스티커를 끌어 옮기세요. 투명 배경 PNG는 원본 그대로, 사진은 "사진 테두리"나 "테이프"를 고르면 붙인 느낌이 나요.
+        </p>
+        <div className="flex flex-wrap gap-1.5">
+          {STICKER_PRESETS.map((p) => (
+            <button
+              key={p.label}
+              type="button"
+              title={`${p.label} 스티커 붙이기`}
+              onClick={() => addSt(p.url, { w: p.w, rot: p.rot })}
+              className="px-1.5 py-1 border border-slate-300 rounded bg-white hover:border-[#1f4bff] flex items-center gap-1.5"
+            >
+              <img src={p.url} alt="" draggable={false} style={{ height: 22, width: 'auto', maxWidth: 56 }} />
+              <span className="text-[11px] font-bold text-slate-700">{p.label}</span>
+            </button>
+          ))}
+        </div>
+
+        {selSt ? (
+          <div className="p-2.5 border border-[#1f4bff]/40 bg-blue-50/40 rounded space-y-2">
+            <div className="flex items-center gap-2">
+              <img src={selSt.url} alt="" draggable={false} style={{ height: 34, width: 'auto', maxWidth: 70 }} />
+              <span className="text-[12px] font-bold text-slate-700 flex-1">선택한 스티커</span>
+              <button type="button" className={btn} onClick={() => addSt(selSt.url, { ...selSt, id: undefined, x: selSt.x + 4, y: selSt.y + 4 })}>
+                복제
+              </button>
+              <button
+                type="button"
+                className={`${btn} !text-rose-600`}
+                onClick={() => removeSt(selSt.id)}
+              >
+                삭제
+              </button>
+            </div>
+            <div className="grid grid-cols-[64px_1fr_40px] items-center gap-x-2 gap-y-1 text-[11px] text-slate-600">
+              <span>크기</span>
+              <input type="range" min={3} max={80} value={Math.round(selSt.w)} onChange={(e) => patchSt(selSt.id, { w: Number(e.target.value) })} className="accent-[#1f4bff]" />
+              <span className="text-right font-mono">{Math.round(selSt.w)}%</span>
+              <span>회전</span>
+              <input type="range" min={-180} max={180} value={Math.round(selSt.rot)} onChange={(e) => patchSt(selSt.id, { rot: Number(e.target.value) })} className="accent-[#1f4bff]" />
+              <span className="text-right font-mono">{Math.round(selSt.rot)}°</span>
+              <span>투명도</span>
+              <input type="range" min={10} max={100} value={Math.round(selSt.op * 100)} onChange={(e) => patchSt(selSt.id, { op: Number(e.target.value) / 100 })} className="accent-[#1f4bff]" />
+              <span className="text-right font-mono">{Math.round(selSt.op * 100)}%</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                ['plain', '원본'],
+                ['photo', '사진 테두리'],
+                ['tape', '테이프'],
+              ].map(([v, t]) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => patchSt(selSt.id, { style: v })}
+                  className={`px-2.5 py-1 text-[11px] font-bold border rounded ${
+                    selSt.style === v ? 'bg-[#1f4bff] text-white border-[#1f4bff]' : 'bg-white text-slate-600 border-slate-300'
+                  }`}
+                >
+                  {t}
+                </button>
+              ))}
+              <label className="ml-auto flex items-center gap-1 text-[11px] text-slate-600 cursor-pointer">
+                <input type="checkbox" className="accent-[#1f4bff]" checked={selSt.front} onChange={(e) => patchSt(selSt.id, { front: e.target.checked })} />
+                카드 위에 놓기
+              </label>
+            </div>
+            <div className="flex gap-1.5">
+              <button type="button" className={btn} onClick={() => reorderSt(selSt.id, true)}>
+                맨 앞으로
+              </button>
+              <button type="button" className={btn} onClick={() => reorderSt(selSt.id, false)}>
+                맨 뒤로
+              </button>
+            </div>
+          </div>
+        ) : stickers.length ? (
+          <p className="text-[11px] text-slate-400">미리보기에서 스티커를 누르면 크기 · 회전 · 삭제를 고를 수 있어요.</p>
+        ) : null}
       </div>
 
       <div className={`${card} space-y-2.5`}>
@@ -6439,6 +6790,7 @@ function AdminConsoleWindow({
   startPage,
   onSaveStartPage,
   onUploadStartBg,
+  onUploadStartSticker,
   roomId,
 }) {
   const tabs = [
@@ -6467,7 +6819,7 @@ function AdminConsoleWindow({
           {tab === 'design' && designNode}
 
           {tab === 'start' && (
-            <AdminStartTab startPage={startPage} onSave={onSaveStartPage} onUploadBg={onUploadStartBg} roomId={roomId} />
+            <AdminStartTab startPage={startPage} onSave={onSaveStartPage} onUploadBg={onUploadStartBg} onUploadSticker={onUploadStartSticker} roomId={roomId} />
           )}
 
           {tab === 'element' && (
@@ -10175,16 +10527,40 @@ const unsubChars = onSnapshot(
   const saveStartPage = useCallback(
     (sp) => {
       const clean = normalizeStartPage(sp);
+      const json = JSON.stringify(clean);
+      if (json.length > 950000) {
+        showToast('배경 · 스티커 용량이 너무 커서 저장하지 못했어요. 일부를 줄이거나 지워 주세요. (Storage를 켜면 훨씬 여유로워요)');
+        return;
+      }
       setStartPage(clean);
       if (roomId) saveStartPageCache(roomId, clean);
-      syncMetaDoc('startpage', { startPageJson: JSON.stringify(clean) });
+      syncMetaDoc('startpage', { startPageJson: json });
       showToast('시작 페이지를 저장했어요. 이 방 코드로 들어오는 모두에게 적용돼요.');
     },
     [roomId, syncMetaDoc, showToast]
   );
   const uploadStartBg = useCallback(
-    async (file) => (file ? await storeImage(file, 'startpage', [1600, 1000, 0.82, true], 2400) : ''),
+    async (file) => (file ? await storeImage(file, 'theme', [1600, 1000, 0.82, true], 2400) : ''),
     [storeImage]
+  );
+  const uploadStartSticker = useCallback(
+    async (file) => {
+      if (!file) return '';
+      let url = await storeImage(file, 'theme', [900, 900, 0.85, false], 1600);
+      if (url && String(url).startsWith('data:') && url.length > 250000) {
+        try {
+          url = await compressImageFileToDataUrl(file, 480, 480, 0.8, false);
+        } catch {
+          /* 아래 크기 검사 */
+        }
+        if (!url || url.length > 250000) {
+          showToast('이미지가 커서 붙이지 못했어요. 더 작은 이미지를 쓰거나 Storage를 켜 주세요.');
+          return '';
+        }
+      }
+      return url;
+    },
+    [storeImage, showToast]
   );
   const setThemeImage = useCallback(
     async (key, file, scope) => {
@@ -10538,6 +10914,7 @@ const unsubChars = onSnapshot(
         }min-h-screen w-full blueprint-grid-bg flex items-center justify-center p-4 font-sans text-slate-900 relative overflow-hidden`}
       >
         <style>{GAME_THEME_CSS}</style>
+        <StickerLayer stickers={startPage.stickers} front={false} />
         <div className="w-full max-w-md bg-white border border-slate-300 rounded-lg shadow-xl overflow-hidden relative z-10">
           <div className="px-6 pt-6 pb-4 border-b border-slate-200 flex items-start justify-between gap-3">
             <div>
@@ -10654,6 +11031,7 @@ const unsubChars = onSnapshot(
 
           </form>
         </div>
+        <StickerLayer stickers={startPage.stickers} front />
       </div>
     );
   }
@@ -14903,6 +15281,7 @@ const unsubChars = onSnapshot(
               startPage={startPage}
               onSaveStartPage={saveStartPage}
               onUploadStartBg={uploadStartBg}
+              onUploadStartSticker={uploadStartSticker}
               roomId={roomId}
               designNode={
                 <DesignEditorWindow
