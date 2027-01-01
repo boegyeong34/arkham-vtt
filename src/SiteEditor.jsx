@@ -135,7 +135,58 @@ async function idbAll() {
   }
 }
 
+/* 움직이는 이미지(APNG · GIF · 애니메이션 WebP)인지 파일 머리말로 확인 */
+export async function isAnimatedImageFile(file) {
+  try {
+    if (!file || !/^image\/(png|apng|gif|webp)/i.test(file.type || '')) return false;
+    const buf = new Uint8Array(await file.slice(0, Math.min(file.size, 2 * 1024 * 1024)).arrayBuffer());
+    // PNG: IDAT 앞에 acTL 조각이 있으면 APNG
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+      let p = 8;
+      while (p + 8 <= buf.length) {
+        const len = ((buf[p] << 24) | (buf[p + 1] << 16) | (buf[p + 2] << 8) | buf[p + 3]) >>> 0;
+        const type = String.fromCharCode(buf[p + 4], buf[p + 5], buf[p + 6], buf[p + 7]);
+        if (type === 'acTL') return true;
+        if (type === 'IDAT' || type === 'IEND') return false;
+        p += 12 + len;
+      }
+      return false;
+    }
+    // GIF: 그림 제어 블록이 2개 이상이면 움직이는 GIF
+    if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) {
+      let n = 0;
+      for (let i = 0; i < buf.length - 2; i++) {
+        if (buf[i] === 0x21 && buf[i + 1] === 0xf9 && buf[i + 2] === 0x04 && ++n > 1) return true;
+      }
+      return false;
+    }
+    // WebP: ANIM 조각이 있으면 애니메이션
+    if (buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50) {
+      for (let i = 12; i < buf.length - 4; i++) {
+        if (buf[i] === 0x41 && buf[i + 1] === 0x4e && buf[i + 2] === 0x49 && buf[i + 3] === 0x4d) return true;
+      }
+    }
+  } catch {
+    /* 판별 실패 시 일반 이미지로 처리 */
+  }
+  return false;
+}
+
 function fileToDataUrl(file, maxSide = 1600) {
+  // 움직이는 이미지는 원본 그대로 (3MB 이하)
+  return isAnimatedImageFile(file).then((anim) => {
+    if (anim && file.size <= 3 * 1024 * 1024) {
+      return new Promise((res, rej) => {
+        const fr = new FileReader();
+        fr.onerror = rej;
+        fr.onload = () => res(String(fr.result || ''));
+        fr.readAsDataURL(file);
+      });
+    }
+    return fileToDataUrlStatic(file, maxSide);
+  });
+}
+function fileToDataUrlStatic(file, maxSide = 1600) {
   return new Promise((res, rej) => {
     const fr = new FileReader();
     fr.onerror = rej;
@@ -457,6 +508,7 @@ export default function SiteEditor({ showLauncher = true }) {
     []
   );
   const ctx = useBridge();
+  const canUse = ctx.canUse !== false; // GM이 막으면(플레이어) 편집기를 쓸 수 없음
   const [forceOpt, setForceOpt] = useState(false);
 
   /* ── GM이 방에 공유한 꾸밈 + 내 꾸밈 합치기 ── */
@@ -627,7 +679,7 @@ export default function SiteEditor({ showLauncher = true }) {
     const k = (e) => {
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'e') {
         e.preventDefault();
-        setOpen((v) => !v);
+        if (canUse) setOpen((v) => !v);
       }
       if (open && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !/input|textarea/i.test(e.target.tagName)) {
         e.preventDefault();
@@ -636,7 +688,15 @@ export default function SiteEditor({ showLauncher = true }) {
     };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
-  }, [open, undo]);
+  }, [open, undo, canUse]);
+
+  // 관리자 창의 '요소 편집 시작' 버튼에서 열기 / 권한이 없어지면 닫기
+  useEffect(() => {
+    if (ctx.openTick && canUse) setOpen(true);
+  }, [ctx.openTick, canUse]);
+  useEffect(() => {
+    if (!canUse) setOpen(false);
+  }, [canUse]);
 
   /* ── 요소 선택 ── */
   const chooseEl = useCallback((el, tg) => {
@@ -948,7 +1008,7 @@ export default function SiteEditor({ showLauncher = true }) {
     <div {...{ [ED]: '' }}>
       <style>{EDITOR_CSS}</style>
 
-      {showLauncher && !open && (
+      {showLauncher && canUse && ctx.launcher !== false && !open && (
         <button type="button" className="se-launch" title="홈페이지 편집 (Ctrl+Shift+E)" onClick={() => setOpen(true)} style={{ zIndex: Z }}>
           편집
         </button>

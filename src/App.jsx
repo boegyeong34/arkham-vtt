@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback, useContext, createContext } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Plus,
   Trash2,
@@ -60,6 +61,12 @@ import {
 } from 'firebase/storage';
 import {
   getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  query,
+  orderBy,
+  limitToLast,
   collection,
   doc,
   setDoc,
@@ -70,7 +77,7 @@ import {
   getDocs,
   writeBatch,
 } from 'firebase/firestore';
-import SiteEditor, { SiteEditorBridge } from './SiteEditor';
+import SiteEditor, { SiteEditorBridge, isAnimatedImageFile } from './SiteEditor';
 
 /* ============================================================================
    FIREBASE INITIALIZATION (SAFE OPTIONAL CONFIG)
@@ -109,7 +116,14 @@ try {
     firebaseApp =
       getApps().length > 0 ? getApp() : initializeApp(parsedCfg);
     auth = getAuth(firebaseApp);
-    db = getFirestore(firebaseApp);
+    // 오프라인 캐시: 새로고침/재접속 때 이미 받은 데이터는 다시 읽지 않음 (읽기 비용 절약)
+    try {
+      db = initializeFirestore(firebaseApp, {
+        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+      });
+    } catch {
+      db = getFirestore(firebaseApp);
+    }
     if (parsedCfg.storageBucket) {
       try {
         storage = getStorage(firebaseApp);
@@ -223,7 +237,7 @@ async function hashGmPasscode(roomCode, rawCode) {
     }
     return `plain:${input}`;
 }
-function compressImageFileToDataUrl(
+function compressImageFileToDataUrlStatic(
   file,
   maxWidth = 1024,
   maxHeight = 1024,
@@ -286,12 +300,31 @@ function compressImageFileToDataUrl(
   });
 }
 
+/* 움직이는 이미지(APNG · GIF · WebP 애니메이션)는 캔버스로 다시 그리면 멈춘 그림이 되므로 원본 그대로 쓴다 */
+function rawFileToDataUrl(file) {
+  return new Promise((resolve) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result || ''));
+    r.onerror = () => resolve('');
+    r.readAsDataURL(file);
+  });
+}
+async function compressImageFileToDataUrl(file, ...rest) {
+  // 문서 안에 넣는 경우라 용량 제한(700KB) 안쪽일 때만 원본 유지
+  if (file && file.size <= 700 * 1024 && (await isAnimatedImageFile(file))) return rawFileToDataUrl(file);
+  return compressImageFileToDataUrlStatic(file, ...rest);
+}
+async function resizeImageFileToBlob(file, ...rest) {
+  if (file && file.size <= 9 * 1024 * 1024 && (await isAnimatedImageFile(file))) return file;
+  return resizeImageFileToBlobStatic(file, ...rest);
+}
+
 /* ============================================================================
    ★ v7: FIREBASE STORAGE 이미지 업로드 (실패하면 예전처럼 문서 안에 저장)
    ============================================================================ */
 let storageUnavailableReason = '';
 
-function resizeImageFileToBlob(file, maxW, maxH, quality = 0.9) {
+function resizeImageFileToBlobStatic(file, maxW, maxH, quality = 0.9) {
   return new Promise((resolve) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -340,7 +373,10 @@ async function storeImageFile(file, { roomId, kind, inlineOpts = [1024, 1024, 0.
   if (!file) return { url: '', where: 'none' };
   if (storage && auth?.currentUser && !storageUnavailableReason) {
     try {
-      const small = file.size <= 3 * 1024 * 1024 && /image\/(png|jpe?g|webp|gif)/i.test(file.type || '');
+      const animated = await isAnimatedImageFile(file);
+      const small = animated
+        ? file.size <= 9 * 1024 * 1024
+        : file.size <= 3 * 1024 * 1024 && /image\/(png|jpe?g|webp|gif)/i.test(file.type || '');
       const blob = small ? file : await resizeImageFileToBlob(file, maxEdge, maxEdge, 0.9);
       const ext = (blob.type || file.type || 'image/png').split('/')[1].replace('jpeg', 'jpg') || 'png';
       const safeRoom = String(roomId || 'room').replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -1585,6 +1621,7 @@ function MapFloatingWindow({
   headerExtra,
   children,
   bodyClassName = '',
+  embedded = false,
 }) {
   const [pos, setPos] = useState(initialPos);
   const [size, setSize] = useState(() => ({ w: initialWidth, h: initialHeight }));
@@ -1635,6 +1672,8 @@ function MapFloatingWindow({
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
   };
+
+  if (embedded) return <div className="admin-embed">{children}</div>;
 
   return (
     <div
@@ -2923,6 +2962,14 @@ const GAME_THEME_CSS = `
 .gamefx .chat-system:hover{background:rgba(11,13,18,.04)}
 .gamefx .progress-fill{background:var(--ac)!important}
 .gamefx .progress-track{background:rgba(11,13,18,.1)!important}
+
+/* 관리자 콘솔 */
+.gamefx .admin-console{background:#f7f8fa}
+.gamefx .admin-tabs button{border-radius:0}
+.gamefx .admin-embed{padding:0}
+.gamefx.popup-root{min-height:100vh;background:#f7f8fa;color:#0b0d12}
+.gamefx .admin-popup-body{height:100%}
+.gamefx .admin-popup-body .admin-pane{overflow-y:auto}
 
 `;
 
@@ -6038,6 +6085,518 @@ function PanelManagerWindow({
 }
 
 /* ============================================================================
+   ★ v11: 관리자 콘솔 (GM 전용) — 화면 꾸미기 · 요소 편집 · 공개/권한 · 백업/복구
+   ============================================================================ */
+
+/* ============================================================================
+   ★ v6: 시작 페이지(로그인 화면) 설정 + 별도 브라우저 창(팝업) 렌더러
+   ============================================================================ */
+const START_PAGE_DEFAULT = {
+  kicker: '인외 공조 수사국',
+  title: '아컴 테이블탑',
+  notice: '',
+  buttonLabel: '테이블탑 세션 입장하기',
+  bg: '',
+  overlay: 0.55,
+  align: 'center',
+};
+function normalizeStartPage(o) {
+  const b = { ...START_PAGE_DEFAULT, ...(o && typeof o === 'object' ? o : {}) };
+  b.kicker = String(b.kicker ?? '').slice(0, 40);
+  b.title = String(b.title ?? '').slice(0, 40) || START_PAGE_DEFAULT.title;
+  b.notice = String(b.notice ?? '').slice(0, 400);
+  b.buttonLabel = String(b.buttonLabel ?? '').slice(0, 30) || START_PAGE_DEFAULT.buttonLabel;
+  b.bg = typeof b.bg === 'string' ? b.bg : '';
+  b.overlay = Math.max(0, Math.min(0.9, Number(b.overlay) || 0));
+  b.align = ['left', 'center', 'right'].includes(b.align) ? b.align : 'center';
+  return b;
+}
+function parseStartPage(json) {
+  if (!json) return null;
+  try {
+    return normalizeStartPage(JSON.parse(json));
+  } catch {
+    return null;
+  }
+}
+function loadStartPageCache(room) {
+  try {
+    return parseStartPage(localStorage.getItem(`vtt_startpage_${room}`)) || normalizeStartPage();
+  } catch {
+    return normalizeStartPage();
+  }
+}
+function saveStartPageCache(room, sp) {
+  try {
+    localStorage.setItem(`vtt_startpage_${room}`, JSON.stringify(sp));
+  } catch {
+    /* 용량 초과 등은 무시 */
+  }
+}
+
+/** 팝업 창 안에서 동작하는 prompt/confirm 이 그 창에 뜨도록 알려주는 컨텍스트 */
+const HostWinContext = createContext(null);
+
+/** 별도 브라우저 창에 React 화면을 그려 넣는다. 스타일은 메인 창과 계속 동기화. */
+function PopupWindow({ win, title, onClose, rootStyle, children }) {
+  const [host, setHost] = useState(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    if (!win || win.closed) {
+      closeRef.current && closeRef.current();
+      return undefined;
+    }
+    const doc = win.document;
+    doc.title = title;
+    if (!doc.head.querySelector('meta[charset]')) {
+      const m = doc.createElement('meta');
+      m.setAttribute('charset', 'utf-8');
+      doc.head.appendChild(m);
+    }
+    doc.body.style.margin = '0';
+    const sync = () => {
+      doc.head.querySelectorAll('[data-mirror]').forEach((n) => n.remove());
+      document.querySelectorAll('style, link[rel="stylesheet"]').forEach((n) => {
+        const c = n.cloneNode(true);
+        if (n.tagName === 'LINK') c.href = n.href;
+        c.setAttribute('data-mirror', '1');
+        doc.head.appendChild(c);
+      });
+    };
+    sync();
+    let t = null;
+    const mo = new MutationObserver(() => {
+      clearTimeout(t);
+      t = setTimeout(sync, 250);
+    });
+    mo.observe(document.head, { childList: true, subtree: true, characterData: true });
+    let mount = doc.getElementById('vtt-popup-root');
+    if (!mount) {
+      mount = doc.createElement('div');
+      mount.id = 'vtt-popup-root';
+      doc.body.appendChild(mount);
+    }
+    setHost(mount);
+    const onHide = () => closeRef.current && closeRef.current();
+    win.addEventListener('pagehide', onHide);
+    const poll = setInterval(() => {
+      if (win.closed) {
+        clearInterval(poll);
+        closeRef.current && closeRef.current();
+      }
+    }, 800);
+    return () => {
+      mo.disconnect();
+      clearTimeout(t);
+      clearInterval(poll);
+      try {
+        win.removeEventListener('pagehide', onHide);
+      } catch {
+        /* 이미 닫힘 */
+      }
+    };
+  }, [win, title]);
+  if (!host) return null;
+  return createPortal(
+    <HostWinContext.Provider value={win}>
+      <div className="gamefx popup-root font-sans" style={rootStyle}>
+        <style>{GAME_THEME_CSS}</style>
+        {children}
+      </div>
+    </HostWinContext.Provider>,
+    host
+  );
+}
+
+/** 시작 페이지 미리보기 (실제 화면의 축소판) */
+function StartPagePreview({ sp }) {
+  const bg = sp.bg
+    ? {
+        backgroundImage: `linear-gradient(rgba(236,239,244,${sp.overlay}), rgba(236,239,244,${sp.overlay})), url("${sp.bg}")`,
+        backgroundSize: 'cover',
+        backgroundPosition: 'center',
+      }
+    : {};
+  const place =
+    sp.align === 'left' ? 'flex-start' : sp.align === 'right' ? 'flex-end' : 'center';
+  return (
+    <div
+      className="blueprint-grid-bg border border-slate-300 rounded-md overflow-hidden flex items-center"
+      style={{ aspectRatio: '16 / 9', justifyContent: place, padding: '0 8%', ...bg }}
+    >
+      <div className="bg-white border border-slate-300 rounded-md shadow-lg" style={{ width: '44%' }}>
+        <div className="px-3 pt-2.5 pb-2 border-b border-slate-200">
+          {sp.kicker ? <div className="text-[8px] text-slate-500">{sp.kicker}</div> : null}
+          <div className="text-[12px] font-bold tracking-tight">{sp.title}</div>
+        </div>
+        {sp.notice ? (
+          <div className="px-3 pt-2 text-[8px] text-slate-600 whitespace-pre-wrap leading-snug">{sp.notice}</div>
+        ) : null}
+        <div className="p-3 space-y-1.5">
+          <div className="h-3 bg-[#f4f6fa] border border-slate-200" />
+          <div className="grid grid-cols-5 gap-1">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <div key={i} className="h-3 bg-[#f4f6fa] border border-slate-200" />
+            ))}
+          </div>
+          <div className="h-4 bg-[#0047ff] text-white text-[7px] font-bold flex items-center px-1.5">
+            {sp.buttonLabel}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AdminStartTab({ startPage, onSave, onUploadBg, roomId }) {
+  const [draft, setDraft] = useState(startPage);
+  const [busy, setBusy] = useState(false);
+  const key = JSON.stringify(startPage);
+  useEffect(() => {
+    setDraft(startPage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  const set = (k, v) => setDraft((d) => ({ ...d, [k]: v }));
+  const dirty = JSON.stringify(normalizeStartPage(draft)) !== key;
+  const card = 'p-3 bg-white border border-slate-200 rounded-md';
+  const lab = 'block text-[12px] font-bold text-slate-700 mb-1';
+  const inp = 'w-full px-2 py-1.5 text-[12px] border border-slate-300 rounded bg-white focus:outline-none focus:border-[#1f4bff]';
+  const btn =
+    'px-3 py-1.5 text-[12px] font-bold border border-slate-300 rounded bg-white hover:border-[#1f4bff] hover:text-[#1f4bff]';
+  return (
+    <div className="space-y-3">
+      <div className={card}>
+        <div className="text-[13px] font-bold text-slate-800 mb-2">미리보기</div>
+        <StartPagePreview sp={normalizeStartPage(draft)} />
+        <p className="text-[11px] text-slate-500 mt-2 leading-relaxed">
+          방 코드 <b>{roomId || '(방 코드)'}</b> 로 들어오는 모든 사람의 시작 페이지에 적용돼요. 입장하기 전 화면이라, 방 코드를
+          입력하면 그 방의 꾸밈으로 바뀝니다.
+        </p>
+      </div>
+
+      <div className={`${card} space-y-2.5`}>
+        <div>
+          <label className={lab}>윗줄 글자 (작게)</label>
+          <input className={inp} value={draft.kicker} maxLength={40} onChange={(e) => set('kicker', e.target.value)} />
+        </div>
+        <div>
+          <label className={lab}>제목</label>
+          <input className={inp} value={draft.title} maxLength={40} onChange={(e) => set('title', e.target.value)} />
+        </div>
+        <div>
+          <label className={lab}>안내문 (여러 줄 가능)</label>
+          <textarea
+            className={`${inp} resize-none`}
+            rows={3}
+            maxLength={400}
+            value={draft.notice}
+            onChange={(e) => set('notice', e.target.value)}
+            placeholder="예: 오늘 20시 시작 · 캐릭터 시트는 미리 올려 주세요"
+          />
+        </div>
+        <div>
+          <label className={lab}>입장 버튼 글자</label>
+          <input
+            className={inp}
+            value={draft.buttonLabel}
+            maxLength={30}
+            onChange={(e) => set('buttonLabel', e.target.value)}
+          />
+        </div>
+        <div>
+          <label className={lab}>카드 위치</label>
+          <div className="flex gap-1.5">
+            {[
+              ['left', '왼쪽'],
+              ['center', '가운데'],
+              ['right', '오른쪽'],
+            ].map(([v, t]) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => set('align', v)}
+                className={`flex-1 py-1.5 text-[12px] font-bold border rounded ${
+                  draft.align === v ? 'bg-[#1f4bff] text-white border-[#1f4bff]' : 'bg-white text-slate-600 border-slate-300'
+                }`}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className={`${card} space-y-2.5`}>
+        <div className="text-[13px] font-bold text-slate-800">배경 이미지</div>
+        <div className="flex items-center gap-2 flex-wrap">
+          <label className={`${btn} cursor-pointer`}>
+            {busy ? '올리는 중…' : draft.bg ? '이미지 바꾸기' : '이미지 올리기'}
+            <input
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={async (e) => {
+                const f = e.target.files && e.target.files[0];
+                e.target.value = '';
+                if (!f) return;
+                setBusy(true);
+                try {
+                  const url = await onUploadBg(f);
+                  if (url) set('bg', url);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            />
+          </label>
+          {draft.bg ? (
+            <button type="button" className={btn} onClick={() => set('bg', '')}>
+              이미지 지우기
+            </button>
+          ) : null}
+          <span className="text-[11px] text-slate-500">움직이는 이미지(APNG·GIF)도 올릴 수 있어요.</span>
+        </div>
+        <div>
+          <label className={lab}>
+            배경 흐리게 <span className="font-normal text-slate-500">{Math.round(draft.overlay * 100)}%</span>
+          </label>
+          <input
+            type="range"
+            min={0}
+            max={90}
+            value={Math.round(draft.overlay * 100)}
+            onChange={(e) => set('overlay', Number(e.target.value) / 100)}
+            className="w-full accent-[#1f4bff]"
+          />
+        </div>
+      </div>
+
+      <div className="flex gap-2">
+        <button
+          type="button"
+          disabled={!dirty}
+          onClick={() => onSave(normalizeStartPage(draft))}
+          className={`flex-1 py-2 text-[12px] font-bold rounded border ${
+            dirty ? 'bg-[#1f4bff] text-white border-[#1f4bff]' : 'bg-slate-100 text-slate-400 border-slate-200'
+          }`}
+        >
+          {dirty ? '저장하고 방 전체에 적용' : '저장됨'}
+        </button>
+        <button type="button" className={btn} onClick={() => onSave(normalizeStartPage())}>
+          기본값으로
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function AdminToggle({ checked, onChange, title, desc }) {
+  return (
+    <label className="flex items-start gap-3 p-3 bg-white border border-slate-200 rounded-md cursor-pointer">
+      <input type="checkbox" checked={checked} onChange={onChange} className="mt-1 w-4 h-4 accent-[#1f4bff]" />
+      <span className="min-w-0">
+        <span className="block text-[13px] font-bold text-slate-800">{title}</span>
+        <span className="block text-[12px] text-slate-500 mt-0.5 leading-relaxed">{desc}</span>
+      </span>
+    </label>
+  );
+}
+
+function AdminConsoleWindow({
+  tab,
+  onTab,
+  onClose,
+  popupWin,
+  rootStyle,
+  onToggleMode,
+  designNode,
+  allowPlayerEdit,
+  onToggleAllowPlayerEdit,
+  progressPublic,
+  onToggleProgressPublic,
+  onOpenSiteEditor,
+  onExportBackup,
+  lastErrorText,
+  onClearLastError,
+  startPage,
+  onSaveStartPage,
+  onUploadStartBg,
+  roomId,
+}) {
+  const tabs = [
+    ['design', '디자인'],
+    ['start', '시작 페이지'],
+    ['element', '요소 편집'],
+    ['access', '공개 · 권한'],
+    ['safety', '백업 · 복구'],
+  ];
+  let lastErr = null;
+  try {
+    lastErr = lastErrorText ? JSON.parse(lastErrorText) : null;
+  } catch {
+    lastErr = null;
+  }
+  const card = 'p-3 bg-white border border-slate-200 rounded-md';
+  const btn =
+    'px-3 py-1.5 text-[12px] font-bold border border-slate-300 rounded bg-white hover:border-[#1f4bff] hover:text-[#1f4bff]';
+  const inPopup = Boolean(popupWin);
+  const body = (
+    <div className={`admin-console flex flex-col ${inPopup ? 'admin-popup-body' : ''}`}>
+      <div
+        className="admin-pane p-3 overflow-y-auto"
+        style={inPopup ? { flex: '1 1 auto', minHeight: 0 } : { maxHeight: '64vh', minHeight: 300 }}
+      >
+          {tab === 'design' && designNode}
+
+          {tab === 'start' && (
+            <AdminStartTab startPage={startPage} onSave={onSaveStartPage} onUploadBg={onUploadStartBg} roomId={roomId} />
+          )}
+
+          {tab === 'element' && (
+            <div className="space-y-3">
+              <div className={card}>
+                <div className="text-[13px] font-bold text-slate-800">화면의 요소를 직접 골라서 고치기</div>
+                <p className="text-[12px] text-slate-500 mt-1 leading-relaxed">
+                  버튼, 패널, 글자를 클릭해서 색 · 글꼴 · 크기 · 위치 · 배경 이미지를 바꿉니다. 바꾼 결과는 편집창의
+                  '프리셋' 탭에 저장해 두었다가 다시 불러올 수 있어요.
+                </p>
+                <button type="button" onClick={onOpenSiteEditor} className={`${btn} mt-3`}>
+                  요소 편집 시작
+                </button>
+              </div>
+              <div className={card}>
+                <div className="text-[13px] font-bold text-slate-800">모든 접속자에게 적용하기</div>
+                <p className="text-[12px] text-slate-500 mt-1 leading-relaxed">
+                  편집창의 '공유' 탭에서 "모든 접속자에게 적용"을 누르면 지금 꾸밈이 방 전체에 적용돼요. "고정"을 켜면
+                  플레이어가 끌 수 없습니다.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {tab === 'access' && (
+            <div className="space-y-2">
+              <AdminToggle
+                checked={Boolean(allowPlayerEdit)}
+                onChange={onToggleAllowPlayerEdit}
+                title="플레이어도 자기 화면 꾸미기 허용"
+                desc="꺼져 있으면 플레이어 화면에는 'UI 디자인'과 '편집' 버튼이 보이지 않아요. 켜도 내 화면에만 적용됩니다."
+              />
+              <AdminToggle
+                checked={Boolean(progressPublic)}
+                onChange={onToggleProgressPublic}
+                title="시나리오 진행도를 플레이어에게 공개"
+                desc="상단 좌석 버튼 오른쪽에 '몇 장 / 몇 %'가 표시됩니다. 시나리오를 불러온 경우에만 나타나요."
+              />
+            </div>
+          )}
+
+          {tab === 'safety' && (
+            <div className="space-y-3">
+              <div className={card}>
+                <div className="text-[13px] font-bold text-slate-800">방 전체 백업</div>
+                <p className="text-[12px] text-slate-500 mt-1 leading-relaxed">
+                  캐릭터 · 전체 채팅 · 단서 · 장면을 JSON 파일로 저장합니다. 세션 전후로 한 번씩 받아 두세요. 브라우저 데이터를
+                  지워도 복구할 수 있어요.
+                </p>
+                <button type="button" onClick={onExportBackup} className={`${btn} mt-3`}>
+                  백업 파일 저장
+                </button>
+              </div>
+              <div className={card}>
+                <div className="text-[13px] font-bold text-slate-800">마지막 오류 기록</div>
+                {lastErr ? (
+                  <>
+                    <p className="text-[12px] text-slate-500 mt-1">{lastErr.at}</p>
+                    <pre className="text-[11px] mt-1 p-2 bg-slate-50 border border-slate-200 rounded whitespace-pre-wrap break-words max-h-32 overflow-auto">
+                      {lastErr.msg}
+                    </pre>
+                    <button type="button" onClick={onClearLastError} className={`${btn} mt-2`}>
+                      기록 지우기
+                    </button>
+                  </>
+                ) : (
+                  <p className="text-[12px] text-slate-500 mt-1">기록된 오류가 없어요.</p>
+                )}
+              </div>
+              <div className={card}>
+                <div className="text-[13px] font-bold text-slate-800">내 화면 꾸밈 초기화</div>
+                <p className="text-[12px] text-slate-500 mt-1 leading-relaxed">
+                  편집으로 화면이 이상해졌을 때 이 브라우저의 꾸밈만 지우고 다시 불러옵니다. 주소 끝에 ?noedit를 붙여도
+                  꾸밈 없이 열려요.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      localStorage.removeItem('vtt_site_editor_v1');
+                    } catch {
+                      /* 무시 */
+                    }
+                    window.location.reload();
+                  }}
+                  className={`${btn} mt-3`}
+                >
+                  초기화하고 다시 불러오기
+                </button>
+              </div>
+            </div>
+          )}
+      </div>
+
+      <div className="admin-tabs flex border-t border-slate-200 bg-white">
+        {tabs.map(([id, lb]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => onTab(id)}
+            className={`flex-1 py-2 text-[12px] font-bold border-t-2 ${
+              tab === id ? 'border-[#1f4bff] text-[#1f4bff]' : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            {lb}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
+  if (inPopup) {
+    return (
+      <PopupWindow win={popupWin} title="관리자 · 인외 공조 수사국" onClose={onClose} rootStyle={rootStyle}>
+        <div className="flex flex-col" style={{ height: '100vh' }}>
+          <div className="flex items-center gap-2 px-3 py-2 border-b border-slate-200 bg-white">
+            <ShieldAlert className="w-4 h-4 text-[#1f4bff]" />
+            <span className="text-[13px] font-bold flex-1">관리자</span>
+            <button type="button" onClick={onToggleMode} className={btn}>
+              창 안으로 되돌리기
+            </button>
+          </div>
+          <div className="flex-1 min-h-0">{body}</div>
+        </div>
+      </PopupWindow>
+    );
+  }
+  return (
+    <MapFloatingWindow
+      title="관리자"
+      icon={<ShieldAlert className="w-3.5 h-3.5 text-sky-400" />}
+      initialPos={{ x: 340, y: 64 }}
+      initialWidth={580}
+      onClose={onClose}
+      headerExtra={
+        <button type="button" onClick={onToggleMode} className="px-2 py-0.5 text-[11px] font-bold border border-slate-300 rounded bg-white hover:border-[#1f4bff] hover:text-[#1f4bff]">
+          새 창으로 열기
+        </button>
+      }
+    >
+      {body}
+    </MapFloatingWindow>
+  );
+}
+
+/* ============================================================================
    ★ v9: UI 디자인 편집 창 (색 · 글꼴 · 영역별 배경 이미지, 내 화면 / 방 전체)
    ============================================================================ */
 const THEME_DEFAULTS = {
@@ -6134,6 +6693,7 @@ function buildThemeCssVars(t) {
 }
 
 function DesignEditorWindow({
+  embedded = false,
   isGm,
   personalVars,
   roomVars,
@@ -6148,6 +6708,7 @@ function DesignEditorWindow({
   onToggleEditMode,
   onApplyTemplate,
 }) {
+  const hostWin = useContext(HostWinContext) || window;
   const [scope, setScope] = useState('me');
   const [tab, setTab] = useState('color');
   const [roomDraft, setRoomDraft] = useState(() => ({ vars: { ...(roomVars || {}) } }));
@@ -6196,12 +6757,12 @@ function DesignEditorWindow({
     flash(`'${t.name}'에 지금 디자인을 덮어썼어요.`);
   };
   const rename = async (t) => {
-    const nm = window.prompt('템플릿 이름', t.name);
+    const nm = hostWin.prompt('템플릿 이름', t.name);
     if (!nm || !nm.trim()) return;
     await persistTemplates(templates.map((x) => (x.id === t.id ? { ...x, name: nm.trim() } : x)));
   };
   const remove = async (t) => {
-    if (!window.confirm(`'${t.name}' 템플릿을 지울까요?`)) return;
+    if (!hostWin.confirm(`'${t.name}' 템플릿을 지울까요?`)) return;
     await persistTemplates(templates.filter((x) => x.id !== t.id));
   };
   const exportTpl = (t) => {
@@ -6261,6 +6822,7 @@ function DesignEditorWindow({
 
   return (
     <MapFloatingWindow
+      embedded={embedded}
       title="UI 디자인 편집"
       icon={<Palette className="w-3.5 h-3.5 text-sky-400" />}
       initialPos={{ x: 360, y: 70 }}
@@ -6438,9 +7000,14 @@ function AppInner() {
       return null;
     }
   });
-  const [roomIdInput, setRoomIdInput] = useState(
-    () => currentUser?.roomId || 'arkham-mansion-01'
-  );
+  const [roomIdInput, setRoomIdInput] = useState(() => {
+    if (currentUser?.roomId) return currentUser.roomId;
+    try {
+      return localStorage.getItem('vtt_last_room') || 'arkham-mansion-01';
+    } catch {
+      return 'arkham-mansion-01';
+    }
+  });
   const [selectedSeat, setSelectedSeat] = useState('ho1');
   const [gmCodeInput, setGmCodeInput] = useState('');
   const [nicknameInput, setNicknameInput] = useState('');
@@ -6551,6 +7118,34 @@ function AppInner() {
     }
   });
   const [designEditorOpen, setDesignEditorOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [adminTab, setAdminTab] = useState('design');
+  const [adminWin, setAdminWin] = useState(null);
+  const adminWinRef = useRef(null);
+  const [adminMode, setAdminMode] = useState(() => {
+    try {
+      return localStorage.getItem('vtt_admin_mode') === 'float' ? 'float' : 'window';
+    } catch {
+      return 'window';
+    }
+  });
+  const [startPage, setStartPage] = useState(() => {
+    let r = 'arkham-mansion-01';
+    try {
+      r = localStorage.getItem('vtt_last_room') || r;
+    } catch {
+      /* 무시 */
+    }
+    return loadStartPageCache(r);
+  });
+  const [allowPlayerEdit, setAllowPlayerEdit] = useState(false);
+  const [lastErrorText, setLastErrorText] = useState(() => {
+    try {
+      return localStorage.getItem('vtt_last_error') || '';
+    } catch {
+      return '';
+    }
+  });
   const [uiEditMode, setUiEditMode] = useState(false);
 
   // Docks & Layout State
@@ -7264,7 +7859,8 @@ function AppInner() {
         [safeWrite]
     );
     const syncMessageDoc = useCallback(
-        (msgObj) => safeWrite('msgs', msgObj.id, msgObj, '채팅', 'UPSERT_MSG'),
+        (msgObj) =>
+            safeWrite('msgs', msgObj.id, msgObj.seq == null ? { ...msgObj, seq: Date.now() } : msgObj, '채팅', 'UPSERT_MSG'),
         [safeWrite]
     );
     const syncHandoutDoc = useCallback(
@@ -7287,9 +7883,118 @@ function AppInner() {
             isGm,
             canPublish: Boolean(db && roomId && currentUser),
             publish: (json) => syncMetaDoc('uitheme', { uiThemeJson: json }),
+            canUse: isGm || allowPlayerEdit,
+            launcher: !isGm && allowPlayerEdit, // GM은 관리자 창에서 열고, 허용된 플레이어만 '편집' 버튼이 보임
             ...(currentUser ? {} : { roomThemeJson: '' }), // 로그아웃하면 공유 꾸밈도 비움
         });
-    }, [isGm, roomId, currentUser, syncMetaDoc]);
+    }, [isGm, allowPlayerEdit, roomId, currentUser, syncMetaDoc]);
+
+    // ★ v6: 관리자 콘솔을 별도 브라우저 창(또는 창 안)으로 열기
+    const openAdmin = (tab, forceMode) => {
+        const mode = forceMode || adminMode;
+        if (tab) setAdminTab(tab);
+        let w = null;
+        if (mode === 'window') {
+            try {
+                const left = Math.max(0, (window.screenX || 0) + 80);
+                w = window.open(
+                    '',
+                    'vtt_admin_console',
+                    `popup=yes,width=860,height=900,left=${left},top=60,resizable=yes,scrollbars=yes`
+                );
+            } catch {
+                w = null;
+            }
+            if (!w) showToast('새 창이 차단됐어요. 주소창의 팝업 허용을 켜면 새 창으로 열려요. 지금은 창 안에서 열게요.');
+        }
+        adminWinRef.current = w;
+        setAdminWin(w);
+        setAdminOpen(true);
+        try {
+            w && w.focus();
+        } catch {
+            /* 무시 */
+        }
+    };
+    const closeAdmin = () => {
+        const w = adminWinRef.current;
+        adminWinRef.current = null;
+        setAdminWin(null);
+        setAdminOpen(false);
+        try {
+            if (w && !w.closed) w.close();
+        } catch {
+            /* 무시 */
+        }
+    };
+    const toggleAdminMode = () => {
+        const next = adminMode === 'window' ? 'float' : 'window';
+        setAdminMode(next);
+        try {
+            localStorage.setItem('vtt_admin_mode', next);
+        } catch {
+            /* 무시 */
+        }
+        const old = adminWinRef.current;
+        adminWinRef.current = null;
+        try {
+            if (old && !old.closed) old.close();
+        } catch {
+            /* 무시 */
+        }
+        openAdmin(undefined, next);
+    };
+    useEffect(() => {
+        if (!isGm && adminOpen) closeAdmin();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isGm]);
+    useEffect(
+        () => () => {
+            try {
+                if (adminWinRef.current && !adminWinRef.current.closed) adminWinRef.current.close();
+            } catch {
+                /* 무시 */
+            }
+        },
+        []
+    );
+
+    // ★ v6: 로그인 전 시작 페이지 불러오기 (방 코드를 입력하면 그 방의 꾸밈이 보임)
+    useEffect(() => {
+        if (currentUser) return undefined;
+        const room = (roomIdInput || '').trim() || 'arkham-mansion-01';
+        setStartPage(loadStartPageCache(room));
+        if (!db || !firebaseUser) return undefined;
+        let dead = false;
+        const t = setTimeout(async () => {
+            try {
+                const snap = await getDoc(
+                    doc(db, 'artifacts', APP_NAMESPACE, 'public', 'data', `room_${room}_meta`, 'startpage')
+                );
+                if (dead || !snap.exists()) return;
+                const sp = parseStartPage(snap.data()?.startPageJson);
+                if (sp) {
+                    setStartPage(sp);
+                    saveStartPageCache(room, sp);
+                }
+            } catch {
+                /* 오프라인 등은 캐시로 충분 */
+            }
+        }, 450);
+        return () => {
+            dead = true;
+            clearTimeout(t);
+        };
+    }, [currentUser, roomIdInput, firebaseUser]);
+
+    // GM이 다른 경로로 UI 디자인 창을 열려 하면 관리자 창의 '디자인' 탭으로 안내
+    useEffect(() => {
+        if (isGm && designEditorOpen) {
+            setDesignEditorOpen(false);
+            setAdminTab('design');
+            setAdminOpen(true);
+        }
+    }, [isGm, designEditorOpen]);
 
 
     // Firestore Real-Time Listeners (Immediate Room Sync Across All Browsers)
@@ -7347,7 +8052,7 @@ const unsubChars = onSnapshot(
     );
 
     const unsubMsgs = onSnapshot(
-      baseCol('msgs'),
+      query(baseCol('msgs'), orderBy('seq'), limitToLast(300)),
         (snap) => {
         serverSnapshotReceivedRef.current = true;
         setFirestoreSyncStatus('connected');
@@ -7358,8 +8063,16 @@ const unsubChars = onSnapshot(
         // ★ v5: 변경분을 모아서 setState 한 번으로 반영 (첫 로딩 시 수백 번 재렌더 방지)
         const removedIds = new Set();
         const upserts = new Map();
+        // 최근 300개 창 밖으로 밀려난 오래된 메시지는 화면에 그대로 둔다 (진짜 삭제만 반영)
+        let windowMinSeq = Infinity;
+        snap.docs.forEach((d) => {
+          const q = Number(d.data().seq) || 0;
+          if (q < windowMinSeq) windowMinSeq = q;
+        });
         snap.docChanges().forEach((ch) => {
           if (ch.type === 'removed') {
+            const oldSeq = Number(ch.doc.data().seq) || 0;
+            if (oldSeq && oldSeq < windowMinSeq) return;
             removedIds.add(ch.doc.id);
             return;
           }
@@ -7552,7 +8265,15 @@ const unsubChars = onSnapshot(
           if (docId === 'stage' && data.scenarioProgress !== undefined) {
             setScenarioProgressView(data.scenarioProgress);
           }
+          if (docId === 'startpage') {
+            const sp = parseStartPage(data.startPageJson);
+            if (sp) {
+              setStartPage(sp);
+              saveStartPageCache(roomId, sp);
+            }
+          }
           if (docId === 'uitheme') {
+            setAllowPlayerEdit(Boolean(data.allowPlayerEdit));
             SiteEditorBridge.set({ roomThemeJson: data.uiThemeJson || '' });
           }
           if (docId === 'cutin_presets' && data.cutinPresets) {
@@ -9222,6 +9943,20 @@ const unsubChars = onSnapshot(
     setPersonalUiTheme(next);
     await idbSet('personalUiTheme', next);
   }, []);
+  const saveStartPage = useCallback(
+    (sp) => {
+      const clean = normalizeStartPage(sp);
+      setStartPage(clean);
+      if (roomId) saveStartPageCache(roomId, clean);
+      syncMetaDoc('startpage', { startPageJson: JSON.stringify(clean) });
+      showToast('시작 페이지를 저장했어요. 이 방 코드로 들어오는 모두에게 적용돼요.');
+    },
+    [roomId, syncMetaDoc, showToast]
+  );
+  const uploadStartBg = useCallback(
+    async (file) => (file ? await storeImage(file, 'startpage', [1600, 1000, 0.82, true], 2400) : ''),
+    [storeImage]
+  );
   const setThemeImage = useCallback(
     async (key, file, scope) => {
       if (scope === 'room') {
@@ -9317,6 +10052,11 @@ const unsubChars = onSnapshot(
   const handleSeatLogin = async (e) => {
     e.preventDefault();
     const cleanRoom = (roomIdInput || '').trim() || 'arkham-mansion-01';
+    try {
+      localStorage.setItem('vtt_last_room', cleanRoom);
+    } catch {
+      /* 무시 */
+    }
     const submittedCode = (gmCodeInput || '').trim();
 
     let serverSeats = {};
@@ -9416,7 +10156,7 @@ const unsubChars = onSnapshot(
             { merge: true }
           );
         }
-        await setDoc(gmAuthRef, { room: cleanRoom, code: submittedCode, ts: Date.now() });
+        await setDoc(gmAuthRef, { room: cleanRoom, hash: computedHash, ts: Date.now() });
       } catch (err) {
         if (err?.code === 'permission-denied') {
           showToast('⚠️ 서버에서 GM 권한 확인이 거절됐어요. 장면·패널 저장이 막힐 수 있어요. 보안 규칙 안내를 확인해 주세요.');
@@ -9495,13 +10235,29 @@ const unsubChars = onSnapshot(
     }, [currentUser, roomId, userRole, syncMetaDoc]);
 
   // Full Room Backup Export
-  const exportRoomBackupJson = () => {
+  const exportRoomBackupJson = async () => {
+    // 화면에는 최근 300개만 불러오므로, 백업은 서버의 전체 채팅을 받아서 저장
+    let allMessages = messages;
+    if (db && roomId) {
+      try {
+        const snap = await getDocs(
+          collection(db, 'artifacts', APP_NAMESPACE, 'public', 'data', `room_${roomId}_msgs`)
+        );
+        const list = snap.docs.map((d) => d.data());
+        if (list.length) {
+          list.sort((a, b) => (a.seq || 0) - (b.seq || 0));
+          allMessages = list;
+        }
+      } catch {
+        /* 실패하면 화면에 있는 메시지로 저장 */
+      }
+    }
     const backup = {
       exportedAt: new Date().toISOString(),
       roomId,
       roomTitle,
       characters,
-      messages,
+      messages: allMessages,
       handouts,
       scenes,
       activeSceneId,
@@ -9533,12 +10289,17 @@ const unsubChars = onSnapshot(
       <div
         style={{
           ...(themeRootStyle || {}),
-          ...(effectiveSkin.loginBg
+          ...(startPage.bg || effectiveSkin.loginBg
             ? {
-                backgroundImage: `linear-gradient(rgba(236,239,244,0.55), rgba(236,239,244,0.55)), url("${effectiveSkin.loginBg}")`,
+                backgroundImage: `linear-gradient(rgba(236,239,244,${startPage.bg ? startPage.overlay : 0.55}), rgba(236,239,244,${startPage.bg ? startPage.overlay : 0.55})), url("${startPage.bg || effectiveSkin.loginBg}")`,
                 backgroundSize: 'cover',
                 backgroundPosition: 'center',
               }
+            : {}),
+          ...(startPage.align === 'left'
+            ? { justifyContent: 'flex-start', paddingLeft: '8vw' }
+            : startPage.align === 'right'
+            ? { justifyContent: 'flex-end', paddingRight: '8vw' }
             : {}),
         }}
         data-deco={themeFlags.deco}
@@ -9551,8 +10312,8 @@ const unsubChars = onSnapshot(
         <div className="w-full max-w-md bg-white border border-slate-300 rounded-lg shadow-xl overflow-hidden relative z-10">
           <div className="px-6 pt-6 pb-4 border-b border-slate-200 flex items-start justify-between gap-3">
             <div>
-              <p className="text-xs text-slate-500">인외 공조 수사국</p>
-              <h1 className="text-xl font-bold tracking-tight mt-0.5">아컴 테이블탑</h1>
+              {startPage.kicker ? <p className="text-xs text-slate-500">{startPage.kicker}</p> : null}
+              <h1 className="text-xl font-bold tracking-tight mt-0.5">{startPage.title}</h1>
             </div>
             <span
               className={`px-2 py-0.5 text-[11px] font-bold border rounded ${
@@ -9564,6 +10325,12 @@ const unsubChars = onSnapshot(
               {hasFirebaseConfig ? '온라인' : '로컬 모드'}
             </span>
           </div>
+
+          {startPage.notice ? (
+            <div className="px-6 pt-4 text-[12px] text-slate-600 whitespace-pre-wrap leading-relaxed">
+              {startPage.notice}
+            </div>
+          ) : null}
 
           <form onSubmit={handleSeatLogin} className="p-6 space-y-4 text-xs relative">
 
@@ -9653,7 +10420,7 @@ const unsubChars = onSnapshot(
               type="submit"
               className="w-full py-3 bg-[#0047ff] hover:bg-[#0036cc] text-white font-black text-sm border-2 border-[#0a0d14] shadow-[4px_4px_0px_#0a0d14] transition flex items-center justify-between px-4 tracking-wide"
             >
-              <span>테이블탑 세션 입장하기</span>
+              <span>{startPage.buttonLabel}</span>
             </button>
 
           </form>
@@ -10327,22 +11094,35 @@ const unsubChars = onSnapshot(
             <span>이미지함</span>
           </button>
 
-          {/* UI Skin Edit Mode */}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setDesignEditorOpen((v) => !v);
-            }}
-            className={`hidden md:flex px-2.5 py-1 text-[11px] font-extrabold border items-center gap-1 ${
-              uiEditMode || designEditorOpen
-                ? 'bg-[#0047ff] text-white border-sky-400'
-                : 'bg-white/5 hover:bg-white/15 text-slate-200 border-white/20'
-            }`}
-          >
-            <Palette className="w-3.5 h-3.5" />
-            <span>UI 디자인</span>
-          </button>
+          {/* GM: 관리자 콘솔 / 플레이어: 허용된 경우에만 '내 화면 꾸미기' */}
+          {(isGm || allowPlayerEdit) && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (isGm) {
+                  if (!adminOpen) openAdmin('design');
+                  else if (adminWinRef.current && !adminWinRef.current.closed) {
+                    try {
+                      adminWinRef.current.focus();
+                    } catch {
+                      /* 무시 */
+                    }
+                  } else closeAdmin();
+                } else {
+                  setDesignEditorOpen((v) => !v);
+                }
+              }}
+              className={`hidden md:flex px-2.5 py-1 text-[11px] font-extrabold border items-center gap-1 ${
+                adminOpen || uiEditMode || designEditorOpen
+                  ? 'bg-[#0047ff] text-white border-sky-400'
+                  : 'bg-white/5 hover:bg-white/15 text-slate-200 border-white/20'
+              }`}
+            >
+              {isGm ? <ShieldAlert className="w-3.5 h-3.5" /> : <Palette className="w-3.5 h-3.5" />}
+              <span>{isGm ? '관리자' : 'UI 디자인'}</span>
+            </button>
+          )}
 
           {/* GM Exclusive Controls */}
           {isGm && (
@@ -13827,6 +14607,79 @@ const unsubChars = onSnapshot(
           )}
 
           {/* ★ v9: UI 디자인 편집 창 */}
+          {/* ★ v11: 관리자 콘솔 (GM 전용) */}
+          {adminOpen && isGm && (
+            <AdminConsoleWindow
+              tab={adminTab}
+              onTab={setAdminTab}
+              onClose={closeAdmin}
+              popupWin={adminWin}
+              rootStyle={themeRootStyle}
+              onToggleMode={toggleAdminMode}
+              startPage={startPage}
+              onSaveStartPage={saveStartPage}
+              onUploadStartBg={uploadStartBg}
+              roomId={roomId}
+              designNode={
+                <DesignEditorWindow
+                embedded
+              isGm={isGm}
+              personalVars={personalUiTheme?.themeVars || {}}
+              roomVars={roomTheme.vars || {}}
+              personalImages={Object.fromEntries(
+                Object.entries(personalUiTheme || {}).filter(([k]) => k !== 'themeVars')
+              )}
+              roomImages={roomTheme.images || {}}
+              editMode={uiEditMode}
+              onClose={() => setDesignEditorOpen(false)}
+              onChangePersonalVars={(v) => savePersonalTheme({ ...personalUiTheme, themeVars: v })}
+              onResetPersonal={() => {
+                const next = { ...personalUiTheme };
+                delete next.themeVars;
+                savePersonalTheme(next);
+              }}
+              onSaveRoom={(vars) => {
+                const next = { ...roomTheme, vars };
+                setRoomTheme(next);
+                syncMetaDoc('theme', { roomTheme: next });
+                showToast('방 전체 기본 디자인을 저장했어요.');
+              }}
+              onSetImage={setThemeImage}
+              onToggleEditMode={() => setUiEditMode((v) => !v)}
+              onApplyTemplate={applyUiTemplate}
+            />
+              }
+              allowPlayerEdit={allowPlayerEdit}
+              onToggleAllowPlayerEdit={() => {
+                const next = !allowPlayerEdit;
+                setAllowPlayerEdit(next);
+                syncMetaDoc('uitheme', { allowPlayerEdit: next });
+                showToast(next ? '플레이어가 자기 화면을 꾸밀 수 있어요.' : '플레이어의 UI 꾸미기를 숨겼어요.');
+              }}
+              progressPublic={scenarioProgressPublic}
+              onToggleProgressPublic={() => setScenarioProgressPublic((v) => !v)}
+              onOpenSiteEditor={() => {
+                try {
+                  window.focus();
+                } catch {
+                  /* 무시 */
+                }
+                SiteEditorBridge.set({ openTick: Date.now() });
+                showToast('메인 화면에서 고칠 요소를 클릭하세요.');
+              }}
+              onExportBackup={exportRoomBackupJson}
+              lastErrorText={lastErrorText}
+              onClearLastError={() => {
+                try {
+                  localStorage.removeItem('vtt_last_error');
+                } catch {
+                  /* 무시 */
+                }
+                setLastErrorText('');
+              }}
+            />
+          )}
+
           {designEditorOpen && (
             <DesignEditorWindow
               isGm={isGm}
@@ -15581,11 +16434,92 @@ const unsubChars = onSnapshot(
   );
 }
 
+/* ★ v11: 오류가 나도 하얀 화면 대신 복구 화면을 보여줌 */
+class AppErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { err: null };
+  }
+  static getDerivedStateFromError(err) {
+    return { err };
+  }
+  componentDidCatch(err, info) {
+    try {
+      localStorage.setItem(
+        'vtt_last_error',
+        JSON.stringify({
+          at: new Date().toISOString(),
+          msg: String(err?.message || err),
+          stack: String(err?.stack || '').slice(0, 1500),
+          comp: String(info?.componentStack || '').slice(0, 800),
+        })
+      );
+    } catch {
+      /* 저장 실패는 무시 */
+    }
+  }
+  render() {
+    if (!this.state.err) return this.props.children;
+    const btn = {
+      padding: '8px 14px',
+      border: '1px solid #c9ced8',
+      borderRadius: 6,
+      background: '#fff',
+      cursor: 'pointer',
+      font: '600 13px sans-serif',
+    };
+    return (
+      <div
+        style={{
+          minHeight: '100vh',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          background: '#f4f5f7',
+          color: '#0b0d12',
+          font: '14px/1.6 sans-serif',
+          padding: 16,
+        }}
+      >
+        <div style={{ maxWidth: 440, background: '#fff', border: '1px solid #d8dce4', borderRadius: 10, padding: 24 }}>
+          <h1 style={{ fontSize: 18, fontWeight: 700, margin: 0 }}>화면에 문제가 생겼어요</h1>
+          <p style={{ margin: '8px 0 16px', color: '#5a6478' }}>
+            채팅과 캐릭터 데이터는 서버에 그대로 남아 있어요. 다시 불러오면 대부분 복구됩니다.
+          </p>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" style={{ ...btn, background: '#1f4bff', color: '#fff', borderColor: '#1f4bff' }} onClick={() => window.location.reload()}>
+              다시 불러오기
+            </button>
+            <button
+              type="button"
+              style={btn}
+              onClick={() => {
+                try {
+                  localStorage.removeItem('vtt_site_editor_v1');
+                } catch {
+                  /* 무시 */
+                }
+                window.location.reload();
+              }}
+            >
+              화면 꾸밈 초기화 후 다시 열기
+            </button>
+          </div>
+          <details style={{ marginTop: 16, color: '#5a6478', fontSize: 12 }}>
+            <summary style={{ cursor: 'pointer' }}>오류 내용 (GM에게 알려 주세요)</summary>
+            <pre style={{ whiteSpace: 'pre-wrap', margin: '8px 0 0' }}>{String(this.state.err?.message || this.state.err)}</pre>
+          </details>
+        </div>
+      </div>
+    );
+  }
+}
+
 export default function App() {
   return (
-    <>
+    <AppErrorBoundary>
       <AppInner />
       <SiteEditor />
-    </>
+    </AppErrorBoundary>
   );
 }
