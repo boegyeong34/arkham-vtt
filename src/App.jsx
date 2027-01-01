@@ -1544,6 +1544,308 @@ function scenarioChapterAt(chapters, rowIdx) {
   return idx;
 }
 
+/* ============================================================================
+   ★ v15: PDF 시나리오 가져오기 — 글 추출(pdf.js) → 대본 형식 변환 → 원문 쪽 추적
+   ============================================================================ */
+let pdfJsPromise = null;
+function loadPdfJs() {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+  if (!pdfJsPromise) {
+    pdfJsPromise = new Promise((resolve) => {
+      const base = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
+      const script = document.createElement('script');
+      script.src = base + 'pdf.min.js';
+      script.async = true;
+      script.onload = () => {
+        const lib = window.pdfjsLib;
+        if (lib) lib.GlobalWorkerOptions.workerSrc = base + 'pdf.worker.min.js';
+        resolve(lib || null);
+      };
+      script.onerror = () => {
+        pdfJsPromise = null;
+        resolve(null);
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return pdfJsPromise;
+}
+
+/** PDF 한 쪽의 글자 조각들을 "줄"로 묶어요 (위→아래, 왼→오른) */
+function groupPdfLines(items) {
+  const src = items
+    .filter((it) => it && typeof it.str === 'string' && it.transform)
+    .map((it) => ({
+      str: it.str,
+      x: it.transform[4],
+      y: it.transform[5],
+      w: it.width || 0,
+      h: Math.abs(it.height) || Math.abs(it.transform[3]) || 10,
+    }))
+    .filter((it) => it.str !== '');
+  src.sort((a, b) => b.y - a.y || a.x - b.x);
+  const rows = [];
+  src.forEach((it) => {
+    const last = rows[rows.length - 1];
+    if (last && Math.abs(it.y - last.y) <= Math.max(2, 0.45 * Math.min(it.h, last.h))) {
+      last.items.push(it);
+      last.h = Math.max(last.h, it.h);
+    } else rows.push({ y: it.y, h: it.h, items: [it] });
+  });
+  return rows
+    .map((r) => {
+      r.items.sort((a, b) => a.x - b.x);
+      let text = '';
+      let prev = null;
+      r.items.forEach((it) => {
+        if (prev) {
+          const gap = it.x - (prev.x + prev.w);
+          if (gap > 0.25 * r.h && !/\s$/.test(text) && !/^\s/.test(it.str)) text += ' ';
+        }
+        text += it.str;
+        prev = it;
+      });
+      const first = r.items[0];
+      const lastIt = r.items[r.items.length - 1];
+      return { text: text.replace(/\s+/g, ' ').trim(), x: first.x, x2: lastIt.x + lastIt.w, y: r.y, h: r.h };
+    })
+    .filter((l) => l.text);
+}
+
+async function extractPdfPages(file, onProgress) {
+  const lib = await loadPdfJs();
+  if (!lib) throw new Error('pdfjs-load');
+  const buf = await file.arrayBuffer();
+  const pdf = await lib.getDocument({ data: buf }).promise;
+  const limit = Math.min(pdf.numPages, 400);
+  const pages = [];
+  let chars = 0;
+  for (let p = 1; p <= limit; p += 1) {
+    const page = await pdf.getPage(p);
+    const vp = page.getViewport({ scale: 1 });
+    const tc = await page.getTextContent();
+    const lines = groupPdfLines(tc.items);
+    chars += lines.reduce((n, l) => n + l.text.length, 0);
+    pages.push({ n: p, lines, width: vp.width, height: vp.height });
+    if (onProgress) onProgress(p, limit);
+  }
+  return { pages, total: pdf.numPages, chars, truncated: pdf.numPages > limit };
+}
+
+const PDF_HEADING_RE =
+  /^(?:제\s*\d+\s*[장화막부절].*|\d+\s*[장화막]\s*[.:·\-]?.*|chapter\s*\d+.*|prologue\b.*|epilogue\b.*|프롤로그.*|에필로그.*|막간.*|오프닝.*|엔딩.*|[■◆●▶◼]\s*\S.*|【[^】]{1,30}】)$/i;
+const PDF_PAGENUM_RE = /^[-–—\s]*\d{1,4}[-–—\s]*$|^\d+\s*\/\s*\d+$|^p\.?\s*\d+$/i;
+const PDF_TERM_RE = /[.!?。！？…]["”」』’')）]?$|[다요죠음함][.]?$/;
+
+function joinPdfText(a, b, noSpace) {
+  if (noSpace) return a + b;
+  if (/[\u3040-\u30ff\u4e00-\u9fff、。]$/.test(a) && /^[\u3040-\u30ff\u4e00-\u9fff]/.test(b)) return a + b;
+  return `${a} ${b}`;
+}
+
+function splitLongText(text, max) {
+  if (!max || text.length <= max) return [text];
+  const sentences = text.match(/[^.!?。！？…]+[.!?。！？…]+["”」』’')）]*\s*|[^.!?。！？…]+$/g) || [text];
+  const out = [];
+  let cur = '';
+  sentences.forEach((s) => {
+    if (cur && (cur + s).length > max) {
+      out.push(cur.trim());
+      cur = s;
+    } else cur += s;
+  });
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+/** 추출한 쪽들을 시나리오 대본 글로 바꿔요. opts로 머리글 제거·문단 잇기·장 제목·대사 형식·쪽 표시를 고를 수 있어요. */
+function pdfPagesToScript(pages, opts) {
+  const o = { stripRunning: true, joinWrapped: true, wrapJoin: 'space', headings: true, dialogue: true, pageMarks: true, splitLong: 160, ...(opts || {}) };
+  const pageCount = pages.length;
+  /* 1) 머리글 · 쪽번호 제거 */
+  const keyOf = (t) => t.replace(/\d+/g, '#').replace(/\s+/g, ' ').trim();
+  const seen = new Map();
+  pages.forEach((pg) => {
+    const ks = new Set(pg.lines.map((l) => keyOf(l.text)));
+    ks.forEach((k) => seen.set(k, (seen.get(k) || 0) + 1));
+  });
+  const band = (pg, l) => l.y > pg.height * 0.85 || l.y < pg.height * 0.15;
+  const cleaned = pages.map((pg) => ({
+    ...pg,
+    lines: pg.lines.filter((l) => {
+      if (!o.stripRunning) return true;
+      if (band(pg, l) && PDF_PAGENUM_RE.test(l.text)) return false;
+      if (pageCount >= 2 && band(pg, l) && l.text.length < 60 && (seen.get(keyOf(l.text)) || 0) >= Math.max(2, Math.ceil(pageCount * 0.5))) return false;
+      return true;
+    }),
+  }));
+  /* 2) 줄 → 문단 */
+  const paras = [];
+  let prevLine = null;
+  cleaned.forEach((pg) => {
+    const ls = pg.lines;
+    if (!ls.length) return;
+    const steps = [];
+    for (let i = 1; i < ls.length; i += 1) {
+      const d = ls[i - 1].y - ls[i].y;
+      if (d > 0) steps.push(d);
+    }
+    steps.sort((a, b) => a - b);
+    const step = steps.length ? steps[Math.floor(steps.length / 2)] : ls[0].h * 1.4;
+    const left = Math.min(...ls.map((l) => l.x));
+    const right = Math.max(...ls.map((l) => l.x2));
+    const width = Math.max(1, right - left);
+    ls.forEach((l, i) => {
+      const prevSamePage = i > 0 ? ls[i - 1] : null;
+      let brk = !prevLine || !o.joinWrapped;
+      if (!brk) {
+        const pText = paras[paras.length - 1].text;
+        if (prevSamePage && prevSamePage.y - l.y > step * 1.5) brk = true;
+        else if (prevSamePage && prevSamePage.x2 < right - width * 0.12) brk = true;
+        else if (l.x > left + l.h * 0.6 && PDF_TERM_RE.test(pText)) brk = true;
+        else if (/^[「『“"'‘]/.test(l.text) && PDF_TERM_RE.test(pText)) brk = true;
+        else if (PDF_HEADING_RE.test(l.text) && l.text.length <= 40) brk = true;
+        else if (PDF_HEADING_RE.test(pText) && pText.length <= 40) brk = true;
+        else if (/^\[.+\]$|^\/\//.test(l.text) || /^\[.+\]$|^\/\//.test(pText)) brk = true;
+      }
+      if (brk) paras.push({ text: l.text, page: pg.n });
+      else {
+        const last = paras[paras.length - 1];
+        last.text = joinPdfText(last.text, l.text, o.wrapJoin === 'none');
+      }
+      prevLine = l;
+    });
+  });
+  /* 3) 문단 → 대본 줄 */
+  const out = [];
+  let lastMark = 0;
+  let chapters = 0;
+  let count = 0;
+  paras.forEach((para) => {
+    let t = para.text.replace(/\s+/g, ' ').trim();
+    if (!t) return;
+    if (o.pageMarks && para.page > lastMark) {
+      out.push(`// ── p.${para.page} ──`);
+      lastMark = para.page;
+    }
+    if (o.headings && t.length <= 40 && PDF_HEADING_RE.test(t) && !/^\[/.test(t)) {
+      out.push('', `# ${t.replace(/^#+\s*/, '')}`);
+      chapters += 1;
+      return;
+    }
+    if (o.dialogue) {
+      const dm = t.match(/^([^\s「『“"'\[\]:：]{1,12})\s*[「『“"](.+?)[」』”"]$/);
+      if (dm) t = `${dm[1]}: ${dm[2]}`;
+    }
+    const isSpecial = /^\[.+\]$|^\/\//.test(t) || /^[^\s:：]{1,16}[:：]\s/.test(t);
+    (isSpecial ? [t] : splitLongText(t, o.splitLong)).forEach((piece) => {
+      out.push(piece);
+      count += 1;
+    });
+  });
+  return { text: out.join('\n').replace(/^\n+/, ''), chapters, lines: count };
+}
+
+/** 대본 글에서 "// ── p.N ──" 쪽 표시를 찾아요 */
+function scenarioPageMarks(rows) {
+  const marks = [];
+  rows.forEach((r) => {
+    if (r.kind !== 'comment') return;
+    const m = String(r.text || '').match(/^[─\-–]+\s*p\.(\d+)/);
+    if (m) marks.push({ row: r.i, page: Number(m[1]) });
+  });
+  return marks;
+}
+
+/** PDF에서 뽑은 글을 대본으로 바꿔 보고 고친 뒤 불러오는 패널 */
+function PdfImportPanel({ info, onApply, onClose }) {
+  const [opts, setOpts] = useState({ stripRunning: true, joinWrapped: true, wrapJoin: 'space', headings: true, dialogue: true, pageMarks: true, splitLong: 160 });
+  const built = useMemo(() => pdfPagesToScript(info.pages, opts), [info, opts]);
+  const [text, setText] = useState(built.text);
+  const [edited, setEdited] = useState(false);
+  useEffect(() => {
+    setText(built.text);
+    setEdited(false);
+  }, [built]);
+  const setOpt = (k, v) => setOpts((o) => ({ ...o, [k]: v }));
+  const chk = (k, label, hint) => (
+    <label className="flex items-start gap-1.5 cursor-pointer" title={hint}>
+      <input type="checkbox" className="mt-0.5 accent-[#1f4bff]" checked={!!opts[k]} onChange={(e) => setOpt(k, e.target.checked)} />
+      <span>{label}</span>
+    </label>
+  );
+  const empty = info.chars < 20;
+  const lineCount = text.split('\n').filter((l) => l.trim() && !/^\/\//.test(l.trim()) && !/^#/.test(l.trim())).length;
+  const chapterCount = text.split('\n').filter((l) => /^#{1,3}\s*\S/.test(l.trim())).length;
+  return (
+    <div className="pdf-import border border-[#1f4bff]/50 bg-white text-slate-800 p-2.5 space-y-2 rounded-sm">
+      <div className="flex items-center justify-between gap-2">
+        <div className="font-black text-[12px] truncate">📄 {info.name}</div>
+        <button type="button" onClick={onClose} className="px-2 py-0.5 border border-slate-300 text-[10px] font-bold text-slate-600 hover:border-rose-400 hover:text-rose-600">
+          닫기
+        </button>
+      </div>
+      <div className="text-[10px] text-slate-500">
+        {info.total}쪽{info.truncated ? ' (앞 400쪽만)' : ''} · 글자 {info.chars.toLocaleString()}자 → 장 {chapterCount}개 · 보낼 줄 {lineCount}개
+      </div>
+      {empty ? (
+        <div className="p-2 bg-amber-50 border border-amber-300 text-[11px] text-amber-900 leading-relaxed">
+          이 PDF에서 글을 거의 찾지 못했어요. 그림(스캔)으로 된 PDF는 글자로 읽을 수 없어요. 글자를 복사할 수 있는 PDF(또는 txt)를 써 주세요.
+        </div>
+      ) : null}
+      <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+        {chk('stripRunning', '머리글 · 쪽번호 지우기', '모든 쪽에 반복되는 머리글과 쪽번호를 빼요')}
+        {chk('joinWrapped', '줄바꿈 이어 문단 만들기', 'PDF는 줄마다 끊겨 있어서, 한 문단으로 이어 붙여요')}
+        {chk('headings', '장 제목 찾기 (# 장)', '제1장, Chapter 1, ■ 제목 같은 줄을 장으로 만들어요')}
+        {chk('dialogue', '이름「말」 → 이름: 말', '대사를 채팅 발언 형식으로 바꿔요')}
+        {chk('pageMarks', '원문 쪽 표시 넣기 (// p.N)', '진행 중 원문 몇 쪽인지 따라가고 쪽으로 이동할 수 있어요')}
+        <label className="flex items-center gap-1.5" title="한 문단이 너무 길면 문장 단위로 잘라 채팅에 알맞게 보내요">
+          <span>긴 문단 나누기</span>
+          <select className="border border-slate-300 bg-white text-[11px] px-1 py-0.5" value={opts.splitLong} onChange={(e) => setOpt('splitLong', Number(e.target.value))}>
+            <option value={0}>안 나눔</option>
+            <option value={100}>100자</option>
+            <option value={160}>160자</option>
+            <option value={260}>260자</option>
+          </select>
+        </label>
+        {opts.joinWrapped ? (
+          <label className="flex items-center gap-1.5 col-span-2" title="줄 끝에서 단어가 끊긴 PDF(글자 단위 줄바꿈)라면 '붙이기'를 고르세요">
+            <span>줄이 이어지는 곳</span>
+            <select className="border border-slate-300 bg-white text-[11px] px-1 py-0.5" value={opts.wrapJoin} onChange={(e) => setOpt('wrapJoin', e.target.value)}>
+              <option value="space">띄어쓰기 넣기 (단어 단위 줄바꿈)</option>
+              <option value="none">그냥 붙이기 (글자 단위 줄바꿈)</option>
+            </select>
+          </label>
+        ) : null}
+      </div>
+      <div>
+        <div className="text-[10px] font-bold text-slate-500 mb-0.5">
+          변환 결과 — 여기서 바로 고칠 수 있어요{edited ? ' (옵션을 바꾸면 다시 만들어져요)' : ''}
+        </div>
+        <textarea
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value);
+            setEdited(true);
+          }}
+          spellCheck={false}
+          className="w-full h-52 p-2 text-[11px] leading-relaxed font-mono border border-slate-300 bg-slate-50 text-slate-800 focus:outline-none focus:border-[#1f4bff]"
+        />
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        <button type="button" disabled={!text.trim()} onClick={() => onApply(text, 'replace')} className="px-2.5 py-1 bg-[#0047ff] text-white font-black text-[11px] disabled:opacity-40">
+          이 내용으로 시나리오 바꾸기
+        </button>
+        <button type="button" disabled={!text.trim()} onClick={() => onApply(text, 'append')} className="px-2.5 py-1 border border-[#1f4bff] text-[#1f4bff] font-black text-[11px] disabled:opacity-40">
+          지금 시나리오 뒤에 이어 붙이기
+        </button>
+      </div>
+    </div>
+  );
+}
+
+
 /* ---- 효과음: 직접 넣은 소리 파일 재생 ---- */
 const playingSfxAudios = new Set();
 function playSfxUrl(url, volume = 0.8) {
@@ -7815,6 +8117,8 @@ function AppInner() {
   const [scenarioTab, setScenarioTab] = useState('stream');
   const [scenarioText, setScenarioText] = useState(SCENARIO_SAMPLE);
   const [scenarioEditMode, setScenarioEditMode] = useState(false);
+  const [pdfImport, setPdfImport] = useState(null);
+  const [pdfBusy, setPdfBusy] = useState('');
   const [scenarioPos, setScenarioPos] = useState(0);
   const [scenarioSpeakerMode, setScenarioSpeakerMode] = useState('narration');
   const [streamIntervalSec, setStreamIntervalSec] = useState(4);
@@ -9838,6 +10142,32 @@ const unsubChars = onSnapshot(
     const prev = [...scenarioParsed.sendable].reverse().find((i) => i < scenarioPos);
     setScenarioPos(prev === undefined ? 0 : prev);
   }, [scenarioParsed, scenarioPos]);
+  const scenarioPageList = useMemo(() => scenarioPageMarks(scenarioParsed.rows), [scenarioParsed]);
+  const scenarioPageNow = useMemo(() => {
+    if (!scenarioPageList.length) return 0;
+    const at = scenarioNextIdx === undefined ? scenarioParsed.rows.length : scenarioNextIdx;
+    let pg = 0;
+    scenarioPageList.forEach((m) => {
+      if (m.row <= at) pg = m.page;
+    });
+    return pg;
+  }, [scenarioPageList, scenarioNextIdx, scenarioParsed]);
+  const applyPdfScript = useCallback(
+    (text, mode) => {
+      if (mode === 'replace') {
+        const cur = String(scenarioText || '').trim();
+        if (cur && cur !== SCENARIO_SAMPLE.trim() && !window.confirm('지금 불러온 시나리오를 이 내용으로 바꿀까요? (진행 위치는 처음으로 돌아가요)')) return;
+        setScenarioText(text);
+        setScenarioPos(0);
+        setStreamStatus('idle');
+      } else {
+        setScenarioText((prev) => `${String(prev || '').replace(/\s+$/, '')}\n\n${text}`);
+      }
+      setPdfImport(null);
+      showToast(mode === 'replace' ? 'PDF 내용으로 시나리오를 바꿨어요. 편집 모드에서 더 고칠 수 있어요.' : 'PDF 내용을 시나리오 뒤에 이어 붙였어요.');
+    },
+    [scenarioText, showToast]
+  );
   const scenarioProgress = useMemo(() => {
     const total = scenarioParsed.sendable.length;
     const done = scenarioParsed.sendable.filter((i) => i < scenarioPos).length;
@@ -14302,6 +14632,7 @@ const unsubChars = onSnapshot(
               minWidth={380}
               onClose={() => setScenarioWindowOpen(false)}
               headerExtra={
+                <>
                 <label
                   title=".txt / .md 시나리오 파일 불러오기"
                   className="px-2 py-0.5 bg-[#0047ff] hover:bg-blue-500 text-white font-bold text-[10px] cursor-pointer"
@@ -14326,15 +14657,51 @@ const unsubChars = onSnapshot(
                     }}
                   />
                 </label>
+                <label
+                  title="PDF 시나리오에서 글을 뽑아 대본으로 바꿔요 (글자를 복사할 수 있는 PDF)"
+                  className="ml-1 px-2 py-0.5 bg-white hover:bg-slate-100 text-[#0047ff] border border-[#0047ff] font-bold text-[10px] cursor-pointer"
+                >
+                  {pdfBusy || 'PDF 열기'}
+                  <input
+                    type="file"
+                    accept=".pdf,application/pdf"
+                    className="hidden"
+                    disabled={!!pdfBusy}
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!f) return;
+                      if (f.size > 40 * 1024 * 1024) {
+                        showToast('PDF가 너무 커요. 40MB 이하로 줄여 주세요.');
+                        return;
+                      }
+                      setPdfBusy('읽는 중…');
+                      try {
+                        const r = await extractPdfPages(f, (p, n) => setPdfBusy(`${p}/${n}쪽`));
+                        setPdfImport({ name: f.name, ...r });
+                      } catch (err) {
+                        showToast(
+                          String(err && err.message) === 'pdfjs-load'
+                            ? 'PDF 읽기 도구를 불러오지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.'
+                            : '이 PDF를 읽지 못했어요. 암호가 걸려 있거나 손상된 파일일 수 있어요.'
+                        );
+                      } finally {
+                        setPdfBusy('');
+                      }
+                    }}
+                  />
+                </label>
+                </>
               }
             >
               <div className="space-y-2.5 text-[11px]">
+                {pdfImport ? <PdfImportPanel info={pdfImport} onApply={applyPdfScript} onClose={() => setPdfImport(null)} /> : null}
                 {/* 진척도 */}
                 <div className="scenario-progress p-2 bg-[#0a0d14] text-white space-y-1.5">
                   <div className="flex items-center justify-between gap-2 font-black">
                     <span className="truncate">
                       {scenarioProgress.chapterTotal > 0
-                        ? `${Math.max(1, scenarioProgress.chapterIdx + 1)}장 / ${scenarioProgress.chapterTotal}장 · ${scenarioProgress.chapterTitle || '도입'}`
+                        ? `${Math.max(1, scenarioProgress.chapterIdx + 1)}장 / ${scenarioProgress.chapterTotal}장 · ${scenarioProgress.chapterTitle || '도입'}${scenarioPageNow ? ` · 원문 p.${scenarioPageNow}` : ''}`
                         : '장 구분 없음 (# 제목으로 장을 나눠요)'}
                     </span>
                     <span className="font-mono text-sky-300 shrink-0">
@@ -14371,6 +14738,29 @@ const unsubChars = onSnapshot(
                         );
                       })}
                     </div>
+                  )}
+                  {scenarioPageList.length > 0 && (
+                    <label className="flex items-center gap-1.5 text-[10px] text-slate-300">
+                      <span className="shrink-0">원문 쪽으로 이동</span>
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          const row = Number(e.target.value);
+                          if (Number.isFinite(row)) {
+                            setStreamStatus('idle');
+                            setScenarioPos(row);
+                          }
+                        }}
+                        className="flex-1 min-w-0 bg-white text-slate-800 border border-slate-300 px-1 py-0.5 text-[10px]"
+                      >
+                        <option value="">{scenarioPageNow ? `지금 p.${scenarioPageNow} (쪽을 고르면 거기부터)` : '쪽을 고르면 거기부터 시작'}</option>
+                        {scenarioPageList.map((m) => (
+                          <option key={m.row} value={m.row}>
+                            p.{m.page}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                   )}
                   <label className="flex items-center gap-1.5 text-[10px] text-slate-300 cursor-pointer">
                     <input
