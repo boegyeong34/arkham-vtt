@@ -1634,7 +1634,7 @@ async function extractPdfPages(file, onProgress) {
 }
 
 const PDF_HEADING_RE =
-  /^(?:제\s*\d+\s*[장화막부절].*|\d+\s*[장화막]\s*[.:·\-]?.*|chapter\s*\d+.*|prologue\b.*|epilogue\b.*|프롤로그.*|에필로그.*|막간.*|오프닝.*|엔딩.*|[■◆●▶◼]\s*\S.*|【[^】]{1,30}】)$/i;
+  /^(?![^]*[.!?。！？…]["”」』]?$)(?:제\s*\d+\s*[장화막부절](?![가-힣])|\d+\s*[장화막](?![가-힣])|chapter\s*\d+|prologue\b|epilogue\b|프롤로그(?![가-힣])|에필로그(?![가-힣])|막간(?![가-힣])|오프닝(?![가-힣])|엔딩(?![가-힣])|[■◆●▶◼]\s*\S|【[^】]{1,30}】)[^]*$/i;
 const PDF_PAGENUM_RE = /^[-–—\s]*\d{1,4}[-–—\s]*$|^\d+\s*\/\s*\d+$|^p\.?\s*\d+$/i;
 const PDF_TERM_RE = /[.!?。！？…]["”」』’')）]?$|[다요죠음함][.]?$/;
 
@@ -1842,6 +1842,1696 @@ function PdfImportPanel({ info, onApply, onClose }) {
         </button>
       </div>
     </div>
+  );
+}
+
+
+/* ============================================================================
+   ★ v17: 시나리오 편집기 — 장(챕터) 나누기 · 옮기기 · 점검 (글 자체를 다루는 순수 함수들)
+   ============================================================================ */
+function scnIsHeading(t) {
+  return /^#{1,3}\s*/.test(t) || /^■\s*/.test(t);
+}
+function scnHeadingTitle(t) {
+  return t.replace(/^#{1,3}\s*|^■\s*/, '').trim();
+}
+function scnBlocks(lines) {
+  const heads = [];
+  lines.forEach((l, i) => {
+    if (scnIsHeading(l.trim())) heads.push(i);
+  });
+  const blocks = heads.map((h, k) => ({
+    start: h,
+    end: k + 1 < heads.length ? heads[k + 1] : lines.length,
+    title: scnHeadingTitle(lines[h].trim()) || `장 ${k + 1}`,
+  }));
+  return { preEnd: heads.length ? heads[0] : lines.length, blocks };
+}
+function scnStat(lines, start, end) {
+  let n = 0;
+  let chars = 0;
+  for (let i = start; i < end; i += 1) {
+    const t = lines[i].trim();
+    if (!t || /^\/\//.test(t) || scnIsHeading(t)) continue;
+    n += 1;
+    chars += t.length;
+  }
+  return { n, chars };
+}
+function scnTrimEnd(s) {
+  return s.replace(/\s+$/, '');
+}
+function scnMoveBlock(text, k, dir) {
+  const lines = text.split('\n');
+  const { preEnd, blocks } = scnBlocks(lines);
+  const j = k + dir;
+  if (k < 0 || j < 0 || j >= blocks.length) return text;
+  const segs = blocks.map((b) => {
+    const sg = lines.slice(b.start, b.end);
+    while (sg.length > 1 && sg[sg.length - 1].trim() === '') sg.pop();
+    sg.push('');
+    return sg;
+  });
+  [segs[k], segs[j]] = [segs[j], segs[k]];
+  return scnTrimEnd([...lines.slice(0, preEnd), ...segs.flat()].join('\n'));
+}
+function scnRenameBlock(text, k, title) {
+  const lines = text.split('\n');
+  const { blocks } = scnBlocks(lines);
+  if (!blocks[k]) return text;
+  lines[blocks[k].start] = `# ${String(title).trim() || blocks[k].title}`;
+  return lines.join('\n');
+}
+function scnMergePrev(text, k) {
+  const lines = text.split('\n');
+  const { blocks } = scnBlocks(lines);
+  if (!blocks[k]) return text;
+  lines.splice(blocks[k].start, 1);
+  return lines.join('\n');
+}
+function scnDeleteBlock(text, k) {
+  const lines = text.split('\n');
+  const { blocks } = scnBlocks(lines);
+  if (!blocks[k]) return text;
+  lines.splice(blocks[k].start, blocks[k].end - blocks[k].start);
+  return lines.join('\n');
+}
+function scnInsertHeading(text, lineIdx, title) {
+  const lines = text.split('\n');
+  const at = Math.max(0, Math.min(lines.length, lineIdx));
+  const add = at > 0 && lines[at - 1].trim() !== '' ? ['', `# ${title}`] : [`# ${title}`];
+  lines.splice(at, 0, ...add);
+  return lines.join('\n');
+}
+/* 제목 모양(제1장 · Chapter 1 · 프롤로그 …)인 줄을 장으로 */
+function scnPlanTitleShape(text) {
+  const out = [];
+  const titles = [];
+  text.split('\n').forEach((l) => {
+    const t = l.trim();
+    const ok =
+      t && t.length <= 40 && !scnIsHeading(t) && !/^\[|^\/\//.test(t) && !/^[^\s:：]{1,16}[:：]\s/.test(t) && PDF_HEADING_RE.test(t);
+    if (ok) {
+      if (out.length && out[out.length - 1].trim()) out.push('');
+      out.push(`# ${t}`);
+      titles.push(t);
+    } else out.push(l);
+  });
+  return { text: out.join('\n'), titles };
+}
+/* --- , *** , ◇◇◇ 같은 구분선을 장으로 */
+function scnPlanSeparator(text) {
+  const lines = text.split('\n');
+  let k = scnBlocks(lines).blocks.length;
+  const titles = [];
+  const out = lines.map((l) => {
+    const t = l.trim();
+    if (/^([-–—=_~*]{3,}|(\*\s+){2,}\*|[◇◆□○●]{2,}|#{4,})$/.test(t)) {
+      k += 1;
+      titles.push(`${k}장`);
+      return `# ${k}장`;
+    }
+    return l;
+  });
+  return { text: out.join('\n'), titles };
+}
+/* 너무 긴 장을 비슷한 분량으로 쪼개기 (장당 약 N줄) */
+function scnPlanLength(text, N) {
+  const lines = text.split('\n');
+  const { preEnd, blocks } = scnBlocks(lines);
+  const res = [];
+  const titles = [];
+  const limit = Math.max(5, N);
+  const emit = (start, end, title, hasHead) => {
+    const n = scnStat(lines, start, end).n;
+    if (n <= limit * 1.25) {
+      res.push(...lines.slice(start, end));
+      return;
+    }
+    const sIdx = [];
+    for (let i = start; i < end; i += 1) {
+      const t = lines[i].trim();
+      if (t && !/^\/\//.test(t) && !scnIsHeading(t)) sIdx.push(i);
+    }
+    const parts = Math.ceil(n / limit);
+    const per = Math.ceil(n / parts);
+    const splits = [];
+    for (let p = 1; p < parts; p += 1) {
+      const target = sIdx[Math.min(p * per, sIdx.length - 1)];
+      let at = target;
+      for (let j = target - 1; j >= Math.max(start + 1, target - 6); j -= 1) {
+        if (lines[j].trim() === '') {
+          at = j + 1;
+          break;
+        }
+      }
+      if (splits.length && at <= splits[splits.length - 1] + 1) continue;
+      splits.push(at);
+    }
+    const whole = !hasHead && blocks.length === 0;
+    if (whole) {
+      res.push('# 1장', '');
+      titles.push('1장');
+    }
+    let cursor = start;
+    splits.forEach((at, p) => {
+      res.push(...lines.slice(cursor, at));
+      if (res.length && res[res.length - 1].trim()) res.push('');
+      const nm = whole ? `${p + 2}장` : `${title} (${p + 2})`;
+      res.push(`# ${nm}`);
+      titles.push(nm);
+      cursor = at;
+    });
+    res.push(...lines.slice(cursor, end));
+  };
+  if (preEnd > 0 && scnStat(lines, 0, preEnd).n > 0) emit(0, preEnd, '도입', false);
+  else res.push(...lines.slice(0, preEnd));
+  blocks.forEach((b) => emit(b.start, b.end, b.title, true));
+  return { text: res.join('\n'), titles };
+}
+/* PDF에서 가져온 원문 쪽 표시(p.N) K쪽마다 장으로 */
+function scnPlanPage(text, K) {
+  const parsed = parseScenarioScript(text);
+  const marks = scenarioPageMarks(parsed.rows);
+  const lines = text.split('\n');
+  const step = Math.max(1, K);
+  const picks = [];
+  let nextPage = marks.length ? marks[0].page : 1;
+  marks.forEach((m) => {
+    if (m.page >= nextPage) {
+      let hasHead = false;
+      for (let i = m.row + 1; i <= m.row + 3 && i < lines.length; i += 1) {
+        if (scnIsHeading(lines[i].trim())) hasHead = true;
+      }
+      picks.push({ ...m, hasHead });
+      nextPage = m.page + step;
+    }
+  });
+  const titles = [];
+  const todo = picks.filter((p) => !p.hasHead);
+  const base = scnBlocks(lines).blocks.length;
+  todo.forEach((p, i) => titles.push(`${base + i + 1}장 (p.${p.page}~)`));
+  for (let i = todo.length - 1; i >= 0; i -= 1) {
+    const at = todo[i].row;
+    const add = at > 0 && lines[at - 1].trim() !== '' ? ['', `# ${titles[i]}`] : [`# ${titles[i]}`];
+    lines.splice(at, 0, ...add);
+  }
+  return { text: lines.join('\n'), titles };
+}
+function scnRenumber(text) {
+  let n = 0;
+  return text
+    .split('\n')
+    .map((l) => {
+      const t = l.trim();
+      if (!scnIsHeading(t)) return l;
+      n += 1;
+      const title = scnHeadingTitle(t)
+        .replace(/^(?:제\s*)?\d+\s*[장화막부절]\s*[.:·\-]?\s*/, '')
+        .replace(/^chapter\s*\d+\s*[.:·\-]?\s*/i, '')
+        .trim();
+      return title ? `# ${n}장. ${title}` : `# ${n}장`;
+    })
+    .join('\n');
+}
+/* 긴 줄(대사 포함)을 문장 단위로 나누기 */
+function scnSplitLongLines(text, limit) {
+  const parsed = parseScenarioScript(text);
+  const lines = text.split('\n');
+  let changed = 0;
+  const out = lines.map((l, i) => {
+    const r = parsed.rows[i];
+    if (!r || r.kind !== 'line' || r.text.length <= limit) return l;
+    const body = r.speaker ? r.body : r.text;
+    const pieces = splitLongText(body, limit);
+    if (pieces.length < 2) return l;
+    changed += 1;
+    return pieces.map((p) => (r.speaker ? `${r.speaker}: ${p}` : p)).join('\n');
+  });
+  return { text: out.join('\n'), changed };
+}
+/* ============================================================================
+   ★ v18: 분기/이동 · 장별 준비 메모 · 미리 듣기(드라이런) · 버전 기록 · 내보내기
+   ============================================================================ */
+const SCN_CMD_GROUPS = {
+  pause: ['멈춤', '대기', 'pause', 'stop', '정지'],
+  sfx: ['효과음', 'se', 'sfx', '소리'],
+  ho: ['핸드아웃', '단서', 'handout'],
+  spot: ['조사', '조사지점', 'spot'],
+  scene: ['장면', '전환', 'scene'],
+  branch: ['분기', '선택', 'branch'],
+  goto: ['이동', '점프', 'goto', 'jump'],
+};
+const SCN_CMD_LABEL = { pause: '멈춤', sfx: '효과음', bgm: 'BGM', cutin: '컷인', scene: '장면', ho: '핸드아웃', spot: '조사 지점', branch: '분기', goto: '이동', unknown: '명령' };
+function scnCmdType(cmd) {
+  const c = String(cmd || '').replace(/\s+/g, '').toLowerCase();
+  if (c === 'bgm') return 'bgm';
+  if (c === '컷인') return 'cutin';
+  const hit = Object.keys(SCN_CMD_GROUPS).find((k) => SCN_CMD_GROUPS[k].includes(c));
+  return hit || 'unknown';
+}
+function scnSplitBranchArg(arg) {
+  const m = String(arg || '').split(/\s*(?:->|→|＞|>)\s*/);
+  if (m.length < 2) return { label: String(arg || '').trim(), target: '' };
+  return { label: m[0].trim(), target: m.slice(1).join('>').trim() };
+}
+/* 장 이름 · 번호("3장") · "끝" 으로 이동할 장을 찾아요 */
+function scnResolveTarget(parsed, q) {
+  const s = String(q || '').trim();
+  if (!s) return null;
+  if (/^(끝|종료|end)$/i.test(s)) return { row: parsed.rows.length, title: '시나리오 끝', k: -1 };
+  const low = s.toLowerCase();
+  const ch = parsed.chapters;
+  let k = ch.findIndex((c) => c.title.toLowerCase() === low);
+  if (k < 0) {
+    const m = s.match(/^(\d+)\s*장?$/);
+    if (m) k = Number(m[1]) - 1;
+  }
+  if (k < 0) k = ch.findIndex((c) => c.title.toLowerCase().includes(low));
+  if (k < 0 || !ch[k]) return null;
+  return { row: ch[k].row, title: ch[k].title, k };
+}
+/* 이어진 [분기: …] 줄들을 한 묶음의 선택지로 */
+function scnBranchGroup(parsed, rowIdx) {
+  const rows = parsed.rows;
+  const options = [];
+  let last = rowIdx;
+  for (let j = rowIdx; j < rows.length; j += 1) {
+    const r = rows[j];
+    if (r.kind === 'blank' || r.kind === 'comment') continue;
+    if (r.kind === 'directive' && scnCmdType(r.cmd) === 'branch') {
+      const { label, target } = scnSplitBranchArg(r.arg);
+      const t = scnResolveTarget(parsed, target);
+      options.push({ label: label || target, target, row: t ? t.row : -1, title: t ? t.title : '', i: r.i });
+      last = r.i;
+      continue;
+    }
+    break;
+  }
+  return { options, last };
+}
+/* 명령 한 줄이 가리키는 대상이 실제로 있는지 */
+function scnDirectiveInfo(r, refs, parsed) {
+  const type = scnCmdType(r.cmd);
+  const arg = String(r.arg || '').trim();
+  const q = arg.toLowerCase();
+  const has = (list) => (list || []).some((x) => String(x).toLowerCase().includes(q));
+  const base = { type, arg, label: SCN_CMD_LABEL[type] || '명령', ok: null, note: '' };
+  if (type === 'pause' || type === 'unknown') return { ...base, ok: type === 'pause' ? null : false, note: type === 'unknown' ? '모르는 명령이에요' : '' };
+  if (type === 'branch') {
+    const { label, target } = scnSplitBranchArg(arg);
+    const t = scnResolveTarget(parsed, target);
+    if (!target) return { ...base, ok: false, arg: label, note: "'선택지 > 장 이름' 꼴로 써 주세요" };
+    return { ...base, ok: !!t, arg: `${label} → ${target}`, note: t ? `→ ${t.title}` : `장 '${target}'을(를) 찾을 수 없어요` };
+  }
+  if (type === 'goto') {
+    const t = scnResolveTarget(parsed, arg);
+    return { ...base, ok: !!t, note: t ? `→ ${t.title}` : `장 '${arg}'을(를) 찾을 수 없어요` };
+  }
+  const list = { sfx: refs.sfx, bgm: refs.bgm, cutin: refs.cutin, scene: refs.scenes, ho: refs.handouts, spot: refs.spots }[type];
+  if (!arg) return { ...base, ok: false, note: `${base.label} 이름이 비어 있어요` };
+  return { ...base, ok: has(list), note: has(list) ? '' : `${base.label} '${arg}'을(를) 찾을 수 없어요` };
+}
+/* 시나리오 점검 */
+function scnCheck(parsed, refs, opt) {
+  const probs = [];
+  const longLimit = (opt && opt.longLimit) || 300;
+  let emptyFrom = null;
+  parsed.rows.forEach((r) => {
+    if (r.kind === 'heading') {
+      if (emptyFrom !== null) probs.push({ sev: 'warn', row: emptyFrom, msg: '내용이 없는 장이에요' });
+      emptyFrom = r.i;
+      return;
+    }
+    if (r.kind === 'line' || r.kind === 'directive') emptyFrom = null;
+    if (r.kind === 'directive') {
+      const info = scnDirectiveInfo(r, refs, parsed);
+      if (info.type === 'unknown') probs.push({ sev: 'err', row: r.i, msg: `모르는 명령이에요: ${r.text}` });
+      else if (info.ok === false) probs.push({ sev: 'err', row: r.i, msg: info.note });
+      return;
+    }
+    if (r.kind === 'line') {
+      if (/^\[[^\]]*$/.test(r.text)) probs.push({ sev: 'err', row: r.i, msg: '대괄호가 닫히지 않았어요 ( ] 가 없어요 )' });
+      if (r.speaker && !/^(나레이션|내레이션|narration|gm|키퍼)$/i.test(r.speaker)) {
+        const okChar = (refs.chars || []).some((c) => String(c).trim() === r.speaker || String(c).split(/\s+/)[0] === r.speaker);
+        if (!okChar) probs.push({ sev: 'warn', row: r.i, msg: `캐릭터 '${r.speaker}'이(가) 없어서 '${r.speaker}: …' 글자 그대로 보내져요` });
+      }
+      if (r.text.length > longLimit) probs.push({ sev: 'info', row: r.i, msg: `한 줄이 ${r.text.length}자로 길어요 (채팅으로 보내기엔 길어요)` });
+    }
+  });
+  if (emptyFrom !== null) probs.push({ sev: 'warn', row: emptyFrom, msg: '내용이 없는 장이에요' });
+  return probs;
+}
+
+/* ---------- 장별 준비 체크리스트 · 메모 (// 줄로 글 안에 저장돼서 장을 옮겨도 따라가요) ---------- */
+const SCN_TODO_RE = /^\/\/\s*\[( |x|X)\]\s*(.*)$/;
+const SCN_MEMO_RE = /^\/\/\s*메모\s*[:：]\s*(.*)$/;
+function scnNotes(lines, start, end) {
+  const memos = [];
+  const todos = [];
+  for (let i = start + 1; i < end && i < lines.length; i += 1) {
+    const t = lines[i].trim();
+    const td = t.match(SCN_TODO_RE);
+    if (td) todos.push({ line: i, text: td[2], done: td[1] !== ' ' });
+    else {
+      const mm = t.match(SCN_MEMO_RE);
+      if (mm) memos.push({ line: i, text: mm[1] });
+    }
+  }
+  return { memos, todos };
+}
+function scnToggleTodo(text, lineIdx) {
+  const lines = text.split('\n');
+  if (!lines[lineIdx]) return text;
+  lines[lineIdx] = lines[lineIdx].replace(/\[( |x|X)\]/, (m, a) => (a === ' ' ? '[x]' : '[ ]'));
+  return lines.join('\n');
+}
+function scnRemoveLine(text, lineIdx) {
+  const lines = text.split('\n');
+  lines.splice(lineIdx, 1);
+  return lines.join('\n');
+}
+function scnAddNote(text, blockIdx, kind, content) {
+  const lines = text.split('\n');
+  const { blocks } = scnBlocks(lines);
+  const b = blocks[blockIdx];
+  const c = String(content || '').trim();
+  if (!b || !c) return text;
+  let k = b.start + 1;
+  while (k < b.end && (SCN_TODO_RE.test(lines[k].trim()) || SCN_MEMO_RE.test(lines[k].trim()))) k += 1;
+  lines.splice(k, 0, kind === 'todo' ? `// [ ] ${c}` : `// 메모: ${c}`);
+  return lines.join('\n');
+}
+function scnSetMemo(text, blockIdx, memoText) {
+  let lines = text.split('\n');
+  const { blocks } = scnBlocks(lines);
+  const b = blocks[blockIdx];
+  if (!b) return text;
+  const keep = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (i > b.start && i < b.end && SCN_MEMO_RE.test(lines[i].trim())) continue;
+    keep.push(lines[i]);
+  }
+  lines = keep;
+  const add = String(memoText || '')
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => `// 메모: ${s}`);
+  lines.splice(b.start + 1, 0, ...add);
+  return lines.join('\n');
+}
+/* 장 안에서 쓰는 BGM · 효과음 · 핸드아웃 등 준비물을 자동으로 모아요 */
+function scnNeeds(parsed, refs, start, end) {
+  const seen = new Set();
+  const items = [];
+  for (let i = start; i < end && i < parsed.rows.length; i += 1) {
+    const r = parsed.rows[i];
+    if (r.kind !== 'directive') continue;
+    const info = scnDirectiveInfo(r, refs, parsed);
+    if (['pause', 'unknown', 'goto', 'branch'].includes(info.type)) continue;
+    const key = `${info.type}|${info.arg}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push({ ...info, row: i });
+  }
+  return items;
+}
+
+/* ---------- 미리 듣기(드라이런): 채팅에 보내지 않고 연출 순서만 ---------- */
+function scnDryRun(parsed, refs, start, end, autoSec) {
+  const sec = Math.max(1, autoSec || 4);
+  const steps = [];
+  let t = 0;
+  let run = 0;
+  let runFirst = -1;
+  let runAt = 0;
+  let lineTotal = 0;
+  const flush = () => {
+    if (run) {
+      steps.push({ type: 'lines', count: run, sec: run * sec, row: runFirst, at: runAt });
+      run = 0;
+    }
+  };
+  for (let i = start; i < end && i < parsed.rows.length; i += 1) {
+    const r = parsed.rows[i];
+    if (r.kind === 'line') {
+      if (!run) {
+        runFirst = i;
+        runAt = t;
+      }
+      run += 1;
+      lineTotal += 1;
+      t += sec;
+    } else if (r.kind === 'directive') {
+      flush();
+      steps.push({ type: 'cmd', row: i, info: scnDirectiveInfo(r, refs, parsed), at: t });
+      t += 0.5;
+    }
+  }
+  flush();
+  const cmds = steps.filter((s) => s.type === 'cmd');
+  return { steps, total: t, lineTotal, cmdCount: cmds.length, missing: cmds.filter((s) => s.info.ok === false).length };
+}
+function scnFmtTime(sec) {
+  const s = Math.round(sec);
+  return s >= 60 ? `${Math.floor(s / 60)}분 ${s % 60}초` : `${s}초`;
+}
+
+/* ---------- 내보내기 · 가져오기 ---------- */
+function scnSafeName(s) {
+  return String(s || '').replace(/[^A-Za-z0-9가-힣ぁ-んァ-ン一-龥 ._-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 40) || '장';
+}
+function scnBlockTexts(text) {
+  const lines = text.split('\n');
+  const { preEnd, blocks } = scnBlocks(lines);
+  const out = [];
+  if (preEnd > 0 && scnStat(lines, 0, preEnd).n > 0) out.push({ title: '도입', text: scnTrimEnd(lines.slice(0, preEnd).join('\n')), pre: true });
+  blocks.forEach((b) => out.push({ title: b.title, text: scnTrimEnd(lines.slice(b.start, b.end).join('\n')) }));
+  return out;
+}
+const SCN_CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function scnCrc32(b) {
+  let c = 0xffffffff;
+  for (let i = 0; i < b.length; i += 1) c = SCN_CRC_TABLE[(c ^ b[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+/** 압축 없이 묶는 간단한 ZIP (한글 파일 이름 지원) */
+function scnMakeZip(files) {
+  const enc = new TextEncoder();
+  const parts = [];
+  const cen = [];
+  let off = 0;
+  const d = new Date();
+  const dt = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+  const dd = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  files.forEach((f) => {
+    const nb = enc.encode(f.name);
+    const data = enc.encode(f.text);
+    const crc = scnCrc32(data);
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true);
+    lh.setUint16(4, 20, true);
+    lh.setUint16(6, 0x0800, true);
+    lh.setUint16(10, dt, true);
+    lh.setUint16(12, dd, true);
+    lh.setUint32(14, crc, true);
+    lh.setUint32(18, data.length, true);
+    lh.setUint32(22, data.length, true);
+    lh.setUint16(26, nb.length, true);
+    parts.push(new Uint8Array(lh.buffer), nb, data);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true);
+    ch.setUint16(4, 20, true);
+    ch.setUint16(6, 20, true);
+    ch.setUint16(8, 0x0800, true);
+    ch.setUint16(12, dt, true);
+    ch.setUint16(14, dd, true);
+    ch.setUint32(16, crc, true);
+    ch.setUint32(20, data.length, true);
+    ch.setUint32(24, data.length, true);
+    ch.setUint16(28, nb.length, true);
+    ch.setUint32(42, off, true);
+    cen.push(new Uint8Array(ch.buffer), nb);
+    off += 30 + nb.length + data.length;
+  });
+  const cenSize = cen.reduce((n, a) => n + a.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(12, cenSize, true);
+  end.setUint32(16, off, true);
+  return new Blob([...parts, ...cen, new Uint8Array(end.buffer)], { type: 'application/zip' });
+}
+function scnDownload(doc, name, blob) {
+  const win = doc.defaultView || window;
+  const a = doc.createElement('a');
+  a.href = win.URL.createObjectURL(blob);
+  a.download = name;
+  doc.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    try {
+      win.URL.revokeObjectURL(a.href);
+      a.remove();
+    } catch {
+      /* ignore */
+    }
+  }, 1500);
+}
+/* 가져온 파일 글을 장으로 (장 제목이 없으면 파일 이름으로) */
+function scnAsChapterText(fileName, raw) {
+  const body = String(raw || '').replace(/\r\n/g, '\n').replace(/^\uFEFF/, '').replace(/\s+$/, '');
+  const first = body.split('\n').find((l) => l.trim());
+  if (first && scnIsHeading(first.trim())) return body;
+  const title = String(fileName || '').replace(/\.[^.]+$/, '').replace(/^\d+[-_. ]+/, '').trim() || '가져온 장';
+  return `# ${title}\n${body}`;
+}
+function scnInsertChapters(text, atLine, chapterTexts) {
+  const lines = text.split('\n');
+  const at = Math.max(0, Math.min(lines.length, atLine));
+  const add = [];
+  chapterTexts.forEach((c, i) => {
+    if (i > 0 || (at > 0 && lines[at - 1].trim() !== '')) add.push('');
+    add.push(...c.split('\n'));
+  });
+  if (at < lines.length && lines[at].trim() !== '') add.push('');
+  lines.splice(at, 0, ...add);
+  return lines.join('\n');
+}
+
+/* ---------- 버전 기록 (이 기기에 방별로 보관) ---------- */
+async function scnVersionsLoad(roomId) {
+  try {
+    const v = await idbGet(`scenario_versions_v1_${roomId || 'room'}`);
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+async function scnVersionsSave(roomId, list) {
+  try {
+    await idbSet(`scenario_versions_v1_${roomId || 'room'}`, list);
+  } catch {
+    /* ignore */
+  }
+}
+async function scnSnapshot(roomId, text, name, auto) {
+  let list = await scnVersionsLoad(roomId);
+  const last = list[list.length - 1];
+  if (last && last.text === text && (auto || last.name === name)) return list;
+  list = [...list, { id: `v-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, ts: Date.now(), name: name || '', auto: !!auto, text }];
+  const autos = list.filter((v) => v.auto);
+  if (autos.length > 25) {
+    const drop = new Set(autos.slice(0, autos.length - 25).map((v) => v.id));
+    list = list.filter((v) => !drop.has(v.id));
+  }
+  let size = list.reduce((n, v) => n + v.text.length, 0);
+  while (size > 8_000_000 && list.length > 2) {
+    const i = list.findIndex((v) => v.auto);
+    if (i < 0) break;
+    size -= list[i].text.length;
+    list.splice(i, 1);
+  }
+  await scnVersionsSave(roomId, list);
+  return list;
+}
+function scnDiffSummary(oldText, newText) {
+  const cnt = (s) => {
+    const m = new Map();
+    s.split('\n').forEach((l) => {
+      const t = l.trim();
+      if (t) m.set(t, (m.get(t) || 0) + 1);
+    });
+    return m;
+  };
+  const a = cnt(oldText);
+  const b = cnt(newText);
+  let add = 0;
+  let del = 0;
+  b.forEach((v, k) => {
+    const o = a.get(k) || 0;
+    if (v > o) add += v - o;
+  });
+  a.forEach((v, k) => {
+    const o = b.get(k) || 0;
+    if (v > o) del += v - o;
+  });
+  return { add, del };
+}
+
+/* textarea에서 글자 위치(idx)가 보이도록 스크롤 (줄바꿈된 글도 정확하게) */
+function scnScrollToIndex(ta, idx) {
+  try {
+    const doc = ta.ownerDocument;
+    const cs = doc.defaultView.getComputedStyle(ta);
+    const m = doc.createElement('div');
+    ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'tabSize'].forEach(
+      (p) => {
+        m.style[p] = cs[p];
+      }
+    );
+    m.style.cssText += ';position:absolute;visibility:hidden;left:-9999px;top:0;box-sizing:border-box;white-space:pre-wrap;word-wrap:break-word;overflow-wrap:break-word;';
+    m.style.width = `${ta.clientWidth}px`;
+    m.textContent = ta.value.slice(0, idx);
+    const span = doc.createElement('span');
+    span.textContent = '\u200b';
+    m.appendChild(span);
+    doc.body.appendChild(m);
+    const y = span.offsetTop;
+    doc.body.removeChild(m);
+    ta.scrollTop = Math.max(0, y - ta.clientHeight * 0.3);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 시나리오 편집기 — 별도 창(또는 큰 창)에서 긴 대본을 장 단위로 다뤄요 */
+function ScenarioEditorWindow({ text, onChange, refs, pos, nextIdx, autoSec, onSetPos, popupWin, rootStyle, onClose, onToggleMode, roomId, onPreviewSfx }) {
+  const hostWin = popupWin || window;
+  const inPopup = !!popupWin;
+  const taRef = useRef(null);
+  const [local, setLocal] = useState(text);
+  const lastSent = useRef(text);
+  const timer = useRef(null);
+  const pending = useRef(null);
+  useEffect(() => {
+    if (text !== lastSent.current) {
+      lastSent.current = text;
+      setLocal(text);
+    }
+  }, [text]);
+  const flush = useCallback(() => {
+    if (timer.current) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
+    if (pending.current !== null) {
+      lastSent.current = pending.current;
+      onChange(pending.current);
+      pending.current = null;
+    }
+  }, [onChange]);
+  useEffect(() => () => flush(), [flush]);
+  const update = useCallback(
+    (next, immediate) => {
+      setLocal(next);
+      pending.current = next;
+      if (immediate) flush();
+      else {
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = setTimeout(flush, 350);
+      }
+    },
+    [flush]
+  );
+  /* 도구로 바꾼 것만 되돌리기 (글을 직접 치는 건 브라우저 기본 되돌리기) */
+  const hist = useRef({ past: [], future: [] });
+  const [histTick, setHistTick] = useState(0);
+  const toolSnap = useRef(0);
+  const refreshVerRef = useRef(null);
+  const applyTool = (next, note) => {
+    if (next === local) return;
+    if (Date.now() - toolSnap.current > 120000) {
+      toolSnap.current = Date.now();
+      scnSnapshot(roomId, local, '도구 쓰기 전', true).then(() => refreshVerRef.current && refreshVerRef.current());
+    }
+    hist.current.past.push(local);
+    if (hist.current.past.length > 60) hist.current.past.shift();
+    hist.current.future = [];
+    setHistTick((n) => n + 1);
+    update(next, true);
+    if (note) setMsg(note);
+  };
+  const undo = () => {
+    const h = hist.current;
+    if (!h.past.length) return;
+    h.future.push(local);
+    update(h.past.pop(), true);
+    setHistTick((n) => n + 1);
+  };
+  const redo = () => {
+    const h = hist.current;
+    if (!h.future.length) return;
+    h.past.push(local);
+    update(h.future.pop(), true);
+    setHistTick((n) => n + 1);
+  };
+  const [msg, setMsg] = useState('');
+  useEffect(() => {
+    if (!msg) return undefined;
+    const t = setTimeout(() => setMsg(''), 3200);
+    return () => clearTimeout(t);
+  }, [msg]);
+
+  const lines = useMemo(() => local.split('\n'), [local]);
+  const parsed = useMemo(() => parseScenarioScript(local), [local]);
+  const { preEnd, blocks } = useMemo(() => scnBlocks(lines), [lines]);
+  const totals = useMemo(() => scnStat(lines, 0, lines.length), [lines]);
+  const [caretLine, setCaretLine] = useState(0);
+  const trackCaret = () => {
+    const ta = taRef.current;
+    if (!ta) return;
+    const ln = ta.value.slice(0, ta.selectionStart).split('\n').length - 1;
+    setCaretLine((p) => (p === ln ? p : ln));
+  };
+  const lineStart = (i) => (i <= 0 ? 0 : lines.slice(0, i).join('\n').length + 1);
+  const jumpTo = (lineIdx) => {
+    const ta = taRef.current;
+    if (!ta) return;
+    const idx = lineStart(lineIdx);
+    ta.focus();
+    ta.setSelectionRange(idx, idx + (lines[lineIdx] || '').length);
+    scnScrollToIndex(ta, idx);
+    setCaretLine(lineIdx);
+  };
+  const curChapter = useMemo(() => {
+    let k = -1;
+    blocks.forEach((b, i) => {
+      if (b.start <= caretLine) k = i;
+    });
+    return k;
+  }, [blocks, caretLine]);
+  const progChapter = useMemo(() => {
+    const at = nextIdx === undefined ? lines.length : nextIdx;
+    let k = -1;
+    blocks.forEach((b, i) => {
+      if (b.start <= at) k = i;
+    });
+    return k;
+  }, [blocks, nextIdx, lines.length]);
+
+  /* 캐럿 위치에 끼워 넣기 */
+  const insertAtCaret = (ins) => {
+    const ta = taRef.current;
+    const p = ta ? ta.selectionStart : local.length;
+    const before = local.slice(0, p);
+    const needNl = before && !before.endsWith('\n') ? '\n' : '';
+    const next = `${before}${needNl}${ins}${local.slice(p)}`;
+    const caret = before.length + needNl.length + (ins.endsWith(']') && ins.includes(': ') ? ins.length - 1 : ins.length);
+    update(next, true);
+    requestAnimationFrame(() => {
+      try {
+        ta && ta.focus();
+        ta && ta.setSelectionRange(caret, caret);
+      } catch {
+        /* ignore */
+      }
+    });
+  };
+  const insertLineAfterCaret = (ins) => {
+    const ta = taRef.current;
+    const ln = ta ? ta.value.slice(0, ta.selectionStart).split('\n').length - 1 : lines.length - 1;
+    const copy = [...lines];
+    copy.splice(ln + 1, 0, ins);
+    const next = copy.join('\n');
+    update(next, true);
+    requestAnimationFrame(() => jumpTo2(next, ln + 1));
+  };
+  const jumpTo2 = (nextText, lineIdx) => {
+    const ta = taRef.current;
+    if (!ta) return;
+    const ls = nextText.split('\n');
+    const idx = lineIdx <= 0 ? 0 : ls.slice(0, lineIdx).join('\n').length + 1;
+    ta.focus();
+    ta.setSelectionRange(idx, idx + (ls[lineIdx] || '').length);
+    scnScrollToIndex(ta, idx);
+  };
+
+  /* 오른쪽 패널 */
+  const [rtab, setRtab] = useState('split');
+  const [method, setMethod] = useState('title');
+  const [lenN, setLenN] = useState(80);
+  const [pageK, setPageK] = useState(5);
+  const [cursorTitle, setCursorTitle] = useState('');
+  const plan = useMemo(() => {
+    if (rtab !== 'split') return null;
+    if (method === 'title') return scnPlanTitleShape(local);
+    if (method === 'sep') return scnPlanSeparator(local);
+    if (method === 'length') return scnPlanLength(local, lenN);
+    if (method === 'page') return scnPlanPage(local, pageK);
+    return null;
+  }, [rtab, method, lenN, pageK, local]);
+  const [findQ, setFindQ] = useState('');
+  const [repQ, setRepQ] = useState('');
+  const [speakerOnly, setSpeakerOnly] = useState(false);
+  const [ignoreCase, setIgnoreCase] = useState(true);
+  const findRe = useMemo(() => {
+    if (!findQ) return null;
+    const esc = findQ.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    try {
+      return new RegExp(speakerOnly ? `^${esc}(?=\\s*[:：])` : esc, `g${ignoreCase ? 'i' : ''}${speakerOnly ? 'm' : ''}`);
+    } catch {
+      return null;
+    }
+  }, [findQ, speakerOnly, ignoreCase]);
+  const findCount = useMemo(() => (findRe ? (local.match(findRe) || []).length : 0), [findRe, local]);
+  const findNext = () => {
+    const ta = taRef.current;
+    if (!ta || !findRe) return;
+    const re = new RegExp(findRe.source, findRe.flags);
+    re.lastIndex = ta.selectionEnd;
+    let m = re.exec(local);
+    if (!m) {
+      re.lastIndex = 0;
+      m = re.exec(local);
+    }
+    if (!m) return;
+    ta.focus();
+    ta.setSelectionRange(m.index, m.index + m[0].length);
+    scnScrollToIndex(ta, m.index);
+    trackCaret();
+  };
+  const problems = useMemo(() => scnCheck(parsed, refs, { longLimit: 300 }), [parsed, refs]);
+  const errCount = problems.filter((p) => p.sev === 'err').length;
+  const [editingK, setEditingK] = useState(-1);
+  const [editTitle, setEditTitle] = useState('');
+  const prepCount = (b) => {
+    const n = scnNotes(lines, b.start, b.end);
+    return { done: n.todos.filter((t) => t.done).length, total: n.todos.length, memo: n.memos.length };
+  };
+  const btn = 'px-2 py-1 text-[11px] font-bold border border-slate-300 rounded bg-white hover:border-[#1f4bff] hover:text-[#1f4bff] disabled:opacity-40 disabled:hover:border-slate-300 disabled:hover:text-slate-700';
+  const btnOn = 'px-2.5 py-1 text-[11px] font-black rounded bg-[#1f4bff] text-white disabled:opacity-40';
+  const card = 'border border-slate-200 bg-white rounded p-2.5';
+
+  const est = Math.round((totals.n * Math.max(1, autoSec || 4)) / 60);
+  const longest = blocks.reduce((m, b) => Math.max(m, scnStat(lines, b.start, b.end).n), 0);
+
+  const toolbarInserts = [
+    ['# 장 제목', '# '],
+    ['대사', '이름: '],
+    ['BGM', '[BGM: ]'],
+    ['효과음', '[효과음: ]'],
+    ['컷인', '[컷인: ]'],
+    ['장면', '[장면: ]'],
+    ['핸드아웃', '[핸드아웃: ]'],
+    ['조사 지점', '[조사: ]'],
+    ['멈춤', '[멈춤]'],
+    ['분기', '[분기: 선택지 > ]'],
+    ['GM 메모', '// '],
+  ];
+
+  const outline = (
+    <div className="flex flex-col min-h-0 h-full">
+      <div className="px-3 py-2 border-b border-slate-200 flex items-center gap-2">
+        <span className="text-[12px] font-black flex-1">목차 · 장 {blocks.length}개</span>
+        <button
+          type="button"
+          className={btn}
+          title="커서가 있는 줄 위에 새 장을 끼워 넣어요"
+          onClick={() => {
+            const ta = taRef.current;
+            const ln = ta ? ta.value.slice(0, ta.selectionStart).split('\n').length - 1 : 0;
+            const name = `${blocks.length + 1}장`;
+            const next = scnInsertHeading(local, ln, name);
+            applyTool(next, `'${name}'을(를) 커서 위치에 만들었어요.`);
+          }}
+        >
+          + 여기서 장 나누기
+        </button>
+      </div>
+      <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5">
+        {preEnd > 0 && scnStat(lines, 0, preEnd).n > 0 ? (
+          <button
+            type="button"
+            onClick={() => jumpTo(0)}
+            className={`w-full text-left border rounded px-2 py-1.5 ${curChapter === -1 ? 'border-[#1f4bff] bg-blue-50' : 'border-slate-200 bg-white'}`}
+          >
+            <div className="text-[12px] font-bold text-slate-600">도입 (장 제목 앞)</div>
+            <div className="text-[10px] text-slate-500">줄 {scnStat(lines, 0, preEnd).n}</div>
+          </button>
+        ) : null}
+        {blocks.length === 0 ? (
+          <div className="text-[11px] text-slate-500 leading-relaxed p-2 bg-amber-50 border border-amber-200 rounded">
+            아직 장이 없어요. 오른쪽 <b>장 나누기</b> 탭에서 자동으로 나누거나, 글 사이에서 <b>+ 여기서 장 나누기</b>를 눌러 보세요.
+          </div>
+        ) : null}
+        {blocks.map((b, k) => {
+          const st = scnStat(lines, b.start, b.end);
+          const active = curChapter === k;
+          return (
+            <div key={`${b.start}-${k}`} className={`border rounded px-2 py-1.5 ${active ? 'border-[#1f4bff] bg-blue-50' : 'border-slate-200 bg-white'}`}>
+              <div className="flex items-center gap-1.5">
+                <span className="font-mono text-[10px] text-slate-400 w-5 shrink-0">{k + 1}</span>
+                {editingK === k ? (
+                  <input
+                    autoFocus
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        applyTool(scnRenameBlock(local, k, editTitle));
+                        setEditingK(-1);
+                      } else if (e.key === 'Escape') setEditingK(-1);
+                    }}
+                    onBlur={() => {
+                      if (editingK === k) {
+                        applyTool(scnRenameBlock(local, k, editTitle));
+                        setEditingK(-1);
+                      }
+                    }}
+                    className="flex-1 min-w-0 border border-[#1f4bff] px-1 py-0.5 text-[12px] font-bold"
+                  />
+                ) : (
+                  <button type="button" onClick={() => jumpTo(b.start)} className="flex-1 min-w-0 text-left text-[12px] font-bold truncate" title="눌러서 이 장으로 이동">
+                    {b.title}
+                  </button>
+                )}
+                {progChapter === k ? <span className="shrink-0 px-1 text-[9px] font-black bg-[#1f4bff] text-white rounded">진행 중</span> : null}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 mt-1">
+                <span className="text-[10px] text-slate-500 mr-auto">
+                  줄 {st.n} · {st.chars.toLocaleString()}자
+                  {(() => {
+                    const pc = prepCount(b);
+                    return pc.total || pc.memo ? (
+                      <span className={`ml-1 px-1 rounded border text-[9px] font-bold ${pc.total && pc.done === pc.total ? 'border-emerald-300 text-emerald-700 bg-emerald-50' : 'border-amber-300 text-amber-800 bg-amber-50'}`} title="장별 준비 체크리스트">
+                        {pc.total ? `준비 ${pc.done}/${pc.total}` : '메모'}
+                      </span>
+                    ) : null;
+                  })()}
+                </span>
+                <button type="button" title="위로" disabled={k === 0} className="px-1.5 text-[11px] border border-slate-300 rounded bg-white disabled:opacity-30" onClick={() => applyTool(scnMoveBlock(local, k, -1), `'${b.title}'을(를) 위로 옮겼어요.`)}>
+                  ↑
+                </button>
+                <button type="button" title="아래로" disabled={k === blocks.length - 1} className="px-1.5 text-[11px] border border-slate-300 rounded bg-white disabled:opacity-30" onClick={() => applyTool(scnMoveBlock(local, k, 1), `'${b.title}'을(를) 아래로 옮겼어요.`)}>
+                  ↓
+                </button>
+                <button
+                  type="button"
+                  className="px-1.5 text-[10px] font-bold border border-slate-300 rounded bg-white"
+                  onClick={() => {
+                    setEditTitle(b.title);
+                    setEditingK(k);
+                  }}
+                >
+                  이름
+                </button>
+                <button type="button" title="이 장의 제목 줄만 지워 앞 장과 합쳐요" className="px-1.5 text-[10px] font-bold border border-slate-300 rounded bg-white" onClick={() => applyTool(scnMergePrev(local, k), `'${b.title}'을(를) 앞 장과 합쳤어요.`)}>
+                  합치기
+                </button>
+                <button type="button" title="진행 위치를 이 장의 처음으로" className="px-1.5 text-[10px] font-bold border border-[#1f4bff]/50 text-[#1f4bff] rounded bg-white" onClick={() => onSetPos(b.start)}>
+                  여기서 진행
+                </button>
+                <button
+                  type="button"
+                  className="px-1.5 text-[10px] font-bold border border-rose-200 text-rose-600 rounded bg-white"
+                  onClick={() => {
+                    if (hostWin.confirm(`'${b.title}' 장을 내용까지 모두 지울까요? (도구 되돌리기로 복구할 수 있어요)`)) applyTool(scnDeleteBlock(local, k), `'${b.title}'을(를) 지웠어요.`);
+                  }}
+                >
+                  삭제
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+
+  const editor = (
+    <div className="flex flex-col min-h-0 h-full">
+      <div className="px-3 py-2 border-b border-slate-200 flex flex-wrap items-center gap-1">
+        {toolbarInserts.map(([lb, ins]) => (
+          <button key={lb} type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertAtCaret(ins)} className="px-1.5 py-0.5 text-[11px] font-bold bg-slate-100 border border-slate-300 hover:border-[#1f4bff]">
+            + {lb}
+          </button>
+        ))}
+        <select
+          value=""
+          onChange={(e) => {
+            const v = e.target.value;
+            if (!v) return;
+            const [cmd, ...rest] = v.split('|');
+            insertLineAfterCaret(`[${cmd}: ${rest.join('|')}]`);
+          }}
+          className="ml-auto border border-slate-300 bg-white text-[11px] px-1 py-0.5 max-w-[190px]"
+          title="등록된 BGM · 효과음 · 장면 · 핸드아웃을 골라 커서 아래 줄에 넣어요"
+        >
+          <option value="">명령 고르기 ▾</option>
+          {[
+            ['BGM', 'BGM', refs.bgm],
+            ['효과음', '효과음', (refs.sfxLabels || [])],
+            ['컷인', '컷인', refs.cutin],
+            ['장면', '장면', refs.scenes],
+            ['핸드아웃', '핸드아웃', refs.handouts],
+            ['조사', '조사 지점', refs.spots],
+            ['분기', '분기 → 장 (선택지 > 장)', blocks.map((b) => `선택지 > ${b.title}`)],
+            ['이동', '이동 → 장', blocks.map((b) => b.title)],
+          ].map(([cmd, lb, list]) =>
+            (list || []).length ? (
+              <optgroup key={cmd} label={lb}>
+                {list.slice(0, 80).map((n) => (
+                  <option key={`${cmd}-${n}`} value={`${cmd}|${n}`}>
+                    {n}
+                  </option>
+                ))}
+              </optgroup>
+            ) : null
+          )}
+        </select>
+      </div>
+      <textarea
+        ref={taRef}
+        value={local}
+        onChange={(e) => {
+          update(e.target.value, false);
+          trackCaret();
+        }}
+        onKeyUp={trackCaret}
+        onClick={trackCaret}
+        onSelect={trackCaret}
+        spellCheck={false}
+        className="flex-1 min-h-0 w-full resize-none p-4 text-[13px] leading-[1.8] font-mono bg-white text-slate-800 border-0 focus:outline-none"
+        placeholder={'# 1장. 제목\n이야기를 여기에 적어요.\n이름: 대사\n[BGM: 곡 이름]'}
+      />
+      <div className="px-3 py-1.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
+        <span>커서 {caretLine + 1}줄{curChapter >= 0 ? ` · ${blocks[curChapter].title}` : ''}</span>
+        <button type="button" className="px-1.5 py-0.5 font-bold border border-[#1f4bff]/50 text-[#1f4bff] rounded bg-white" onClick={() => onSetPos(caretLine)} title="진행 위치를 커서가 있는 줄로 옮겨요">
+          진행 위치를 커서 줄로
+        </button>
+        <span className="ml-auto">자동 저장 · 이 기기에 방별로 보관돼요</span>
+      </div>
+    </div>
+  );
+
+  const splitTab = (
+    <div className="space-y-2.5">
+      <div className={card}>
+        <div className="text-[11px] text-slate-600 leading-relaxed">
+          지금 장 <b>{blocks.length}</b>개 · 가장 긴 장 <b>{longest}</b>줄{longest > 150 ? <span className="text-amber-700 font-bold"> — 길어요, 분량으로 쪼개기를 추천해요</span> : null}
+        </div>
+      </div>
+      <div className="space-y-1">
+        {[
+          ['title', '제목 모양 찾기', '제1장 · Chapter 1 · 프롤로그 · ■ 같은 줄을 장으로'],
+          ['sep', '구분선으로', '---  ***  ◇◇◇ 같은 줄을 장으로'],
+          ['length', '분량으로 쪼개기', '긴 장을 비슷한 길이로 나눠요'],
+          ['page', 'PDF 원문 쪽으로', 'p.N 표시가 있는 글을 K쪽마다 나눠요'],
+        ].map(([id, lb, ds]) => (
+          <label key={id} className={`flex items-start gap-2 border rounded px-2 py-1.5 cursor-pointer ${method === id ? 'border-[#1f4bff] bg-blue-50' : 'border-slate-200 bg-white'}`}>
+            <input type="radio" className="mt-0.5 accent-[#1f4bff]" checked={method === id} onChange={() => setMethod(id)} />
+            <span className="min-w-0">
+              <span className="block text-[12px] font-bold">{lb}</span>
+              <span className="block text-[10px] text-slate-500">{ds}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+      {method === 'length' ? (
+        <label className="flex items-center gap-2 text-[11px]">
+          장당 약
+          <input type="number" min={10} max={400} value={lenN} onChange={(e) => setLenN(Math.max(10, Number(e.target.value) || 80))} className="w-16 border border-slate-300 px-1 py-0.5 font-mono" />줄
+        </label>
+      ) : null}
+      {method === 'page' ? (
+        <label className="flex items-center gap-2 text-[11px]">
+          <input type="number" min={1} max={60} value={pageK} onChange={(e) => setPageK(Math.max(1, Number(e.target.value) || 5))} className="w-14 border border-slate-300 px-1 py-0.5 font-mono" />쪽마다 한 장
+        </label>
+      ) : null}
+      <div className={card}>
+        <div className="text-[11px] font-bold mb-1">미리보기: {plan ? `새 장 ${plan.titles.length}개` : ''}</div>
+        {plan && plan.titles.length ? (
+          <ul className="text-[11px] text-slate-600 space-y-0.5 max-h-36 overflow-y-auto">
+            {plan.titles.slice(0, 12).map((t, i) => (
+              <li key={`${t}-${i}`} className="truncate">
+                ▸ {t}
+              </li>
+            ))}
+            {plan.titles.length > 12 ? <li className="text-slate-400">… 외 {plan.titles.length - 12}개</li> : null}
+          </ul>
+        ) : (
+          <div className="text-[11px] text-slate-400">이 방법으로 나눌 곳을 찾지 못했어요.</div>
+        )}
+        <button type="button" disabled={!plan || !plan.titles.length} onClick={() => applyTool(plan.text, `장 ${plan.titles.length}개를 만들었어요. (되돌리기로 취소할 수 있어요)`)} className={`${btnOn} mt-2 w-full`}>
+          이대로 나누기
+        </button>
+      </div>
+      <div className={card}>
+        <div className="text-[11px] font-bold mb-1">한 장씩 직접 나누기</div>
+        <div className="flex gap-1">
+          <input value={cursorTitle} onChange={(e) => setCursorTitle(e.target.value)} placeholder={`${blocks.length + 1}장 (제목)`} className="flex-1 min-w-0 border border-slate-300 px-1.5 py-1 text-[11px]" />
+          <button
+            type="button"
+            className={btn}
+            onClick={() => {
+              const name = cursorTitle.trim() || `${blocks.length + 1}장`;
+              applyTool(scnInsertHeading(local, caretLine, name), `'${name}'을(를) ${caretLine + 1}번째 줄 앞에 만들었어요.`);
+              setCursorTitle('');
+            }}
+          >
+            커서 줄 앞에
+          </button>
+        </div>
+      </div>
+      <button type="button" disabled={!blocks.length} onClick={() => applyTool(scnRenumber(local), '장 번호를 1장부터 다시 매겼어요.')} className={`${btn} w-full`} title="제목 앞의 번호를 지우고 1장, 2장… 으로 새로 붙여요">
+        장 번호 다시 매기기 (1장. 제목)
+      </button>
+    </div>
+  );
+
+  const findTab = (
+    <div className="space-y-2">
+      <input value={findQ} onChange={(e) => setFindQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && findNext()} placeholder="찾을 글" className="w-full border border-slate-300 px-2 py-1.5 text-[12px]" />
+      <input value={repQ} onChange={(e) => setRepQ(e.target.value)} placeholder="바꿀 글" className="w-full border border-slate-300 px-2 py-1.5 text-[12px]" />
+      <label className="flex items-center gap-1.5 text-[11px] cursor-pointer">
+        <input type="checkbox" className="accent-[#1f4bff]" checked={ignoreCase} onChange={(e) => setIgnoreCase(e.target.checked)} />
+        대소문자 구분 안 함
+      </label>
+      <label className="flex items-center gap-1.5 text-[11px] cursor-pointer" title="'이름: 대사'의 이름 부분만 찾아 바꿔요 (캐릭터 이름을 한꺼번에 바꿀 때)">
+        <input type="checkbox" className="accent-[#1f4bff]" checked={speakerOnly} onChange={(e) => setSpeakerOnly(e.target.checked)} />
+        말하는 이름만 (줄 맨 앞 &quot;이름:&quot;)
+      </label>
+      <div className="text-[11px] text-slate-500">{findQ ? `${findCount}곳 찾았어요` : '글을 입력하면 몇 곳인지 알려줘요'}</div>
+      <div className="flex gap-1.5">
+        <button type="button" className={btn} disabled={!findCount} onClick={findNext}>
+          다음 찾기
+        </button>
+        <button type="button" className={btnOn} disabled={!findCount} onClick={() => applyTool(local.replace(findRe, () => repQ), `${findCount}곳을 바꿨어요.`)}>
+          모두 바꾸기
+        </button>
+      </div>
+    </div>
+  );
+
+  const checkTab = (
+    <div className="space-y-2">
+      <div className="text-[11px] text-slate-600 leading-relaxed">
+        보내기 전에 <b>없는 BGM · 효과음 · 장면 · 핸드아웃 · 캐릭터</b>와 형식 오류를 찾아요. 누르면 그 줄로 이동해요.
+      </div>
+      {problems.length === 0 ? <div className="p-2 bg-emerald-50 border border-emerald-200 text-emerald-800 text-[12px] font-bold rounded">문제를 찾지 못했어요.</div> : null}
+      <div className="space-y-1 max-h-[44vh] overflow-y-auto">
+        {problems.slice(0, 150).map((p, i) => (
+          <button
+            key={`${p.row}-${i}`}
+            type="button"
+            onClick={() => jumpTo(p.row)}
+            className={`w-full text-left border rounded px-2 py-1 text-[11px] leading-snug ${
+              p.sev === 'err' ? 'border-rose-200 bg-rose-50 text-rose-800' : p.sev === 'warn' ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-slate-200 bg-slate-50 text-slate-600'
+            }`}
+          >
+            <span className="font-mono text-[10px] opacity-70 mr-1">{p.row + 1}줄</span>
+            {p.msg}
+          </button>
+        ))}
+        {problems.length > 150 ? <div className="text-[10px] text-slate-400 text-center">… 외 {problems.length - 150}개</div> : null}
+      </div>
+      {problems.some((p) => p.sev === 'info') ? (
+        <button
+          type="button"
+          className={`${btn} w-full`}
+          onClick={() => {
+            const r = scnSplitLongLines(local, 160);
+            applyTool(r.text, `긴 줄 ${r.changed}개를 문장 단위로 나눴어요.`);
+          }}
+        >
+          긴 줄을 문장 단위로 자동 나누기 (160자)
+        </button>
+      ) : null}
+    </div>
+  );
+
+  /* ===== v18: 준비·메모 / 미리 듣기 / 버전 / 파일 ===== */
+  const hostDoc = (taRef.current && taRef.current.ownerDocument) || (popupWin && popupWin.document) || document;
+  const curBlock = curChapter >= 0 ? blocks[curChapter] : null;
+  const notes = useMemo(() => (curBlock ? scnNotes(lines, curBlock.start, curBlock.end) : { memos: [], todos: [] }), [lines, curBlock]);
+  const needs = useMemo(() => (curBlock ? scnNeeds(parsed, refs, curBlock.start, curBlock.end) : []), [parsed, refs, curBlock]);
+  const [memoDraft, setMemoDraft] = useState(null);
+  const [todoInput, setTodoInput] = useState('');
+  useEffect(() => {
+    setMemoDraft(null);
+  }, [curChapter]);
+  const memoShown = memoDraft !== null ? memoDraft : notes.memos.map((m) => m.text).join('\n');
+
+  const prepTab = (
+    <div className="space-y-2.5">
+      {!curBlock ? (
+        <div className="text-[11px] text-slate-500 leading-relaxed p-2 bg-amber-50 border border-amber-200 rounded">가운데 글에서 장 안쪽을 한 번 눌러 보세요. 그 장의 준비 메모가 여기에 나와요.</div>
+      ) : (
+        <>
+          <div className="text-[12px] font-black truncate" title={curBlock.title}>
+            {curBlock.title}
+          </div>
+          <div className={card}>
+            <div className="text-[11px] font-bold mb-1">GM 메모 (플레이어에게 보내지 않아요)</div>
+            <textarea
+              value={memoShown}
+              onChange={(e) => setMemoDraft(e.target.value)}
+              onBlur={() => {
+                if (memoDraft !== null) {
+                  applyTool(scnSetMemo(local, curChapter, memoDraft));
+                  setMemoDraft(null);
+                }
+              }}
+              rows={4}
+              placeholder="예) 여기서 정신력 판정. 비 오는 소리 깔기."
+              className="w-full border border-slate-300 px-2 py-1 text-[12px] leading-relaxed resize-y"
+            />
+            <div className="text-[10px] text-slate-400 mt-0.5">글 안에는 &quot;// 메모: …&quot; 줄로 저장돼서 장을 옮겨도 같이 따라가요.</div>
+          </div>
+          <div className={card}>
+            <div className="text-[11px] font-bold mb-1">
+              준비 체크리스트 {notes.todos.length ? `(${notes.todos.filter((t) => t.done).length}/${notes.todos.length})` : ''}
+            </div>
+            <div className="space-y-1">
+              {notes.todos.map((t) => (
+                <div key={t.line} className="flex items-start gap-1.5 text-[12px]">
+                  <input type="checkbox" className="mt-0.5 accent-[#1f4bff]" checked={t.done} onChange={() => applyTool(scnToggleTodo(local, t.line))} />
+                  <span className={`flex-1 min-w-0 break-words ${t.done ? 'line-through text-slate-400' : ''}`}>{t.text}</span>
+                  <button type="button" title="지우기" className="text-slate-400 hover:text-rose-600 text-[11px]" onClick={() => applyTool(scnRemoveLine(local, t.line))}>
+                    ✕
+                  </button>
+                </div>
+              ))}
+              {notes.todos.length === 0 ? <div className="text-[11px] text-slate-400">아직 없어요. 필요한 핸드아웃, 판정, 소품을 적어 두세요.</div> : null}
+            </div>
+            <div className="flex gap-1 mt-1.5">
+              <input
+                value={todoInput}
+                onChange={(e) => setTodoInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && todoInput.trim()) {
+                    applyTool(scnAddNote(local, curChapter, 'todo', todoInput));
+                    setTodoInput('');
+                  }
+                }}
+                placeholder="할 일 (Enter로 추가)"
+                className="flex-1 min-w-0 border border-slate-300 px-1.5 py-1 text-[11px]"
+              />
+              <button
+                type="button"
+                className={btn}
+                disabled={!todoInput.trim()}
+                onClick={() => {
+                  applyTool(scnAddNote(local, curChapter, 'todo', todoInput));
+                  setTodoInput('');
+                }}
+              >
+                추가
+              </button>
+            </div>
+          </div>
+          <div className={card}>
+            <div className="text-[11px] font-bold mb-1">이 장에서 쓰는 것 (자동)</div>
+            {needs.length === 0 ? (
+              <div className="text-[11px] text-slate-400">BGM · 효과음 · 핸드아웃 · 장면 명령이 아직 없어요.</div>
+            ) : (
+              <ul className="space-y-0.5">
+                {needs.map((n) => (
+                  <li key={`${n.type}-${n.arg}`}>
+                    <button type="button" onClick={() => jumpTo(n.row)} className="w-full text-left text-[11px] flex items-center gap-1.5 hover:text-[#1f4bff]">
+                      <span className={`shrink-0 w-3 font-black ${n.ok ? 'text-emerald-600' : 'text-rose-600'}`}>{n.ok ? '✓' : '✗'}</span>
+                      <span className="shrink-0 text-slate-500">{n.label}</span>
+                      <span className="truncate font-bold">{n.arg}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="text-[10px] text-slate-400 mt-1">✗는 등록되지 않은 이름이에요. 누르면 그 줄로 가요.</div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+
+  /* ---- 미리 듣기(드라이런) ---- */
+  const [dryK, setDryK] = useState(-1);
+  const [dryStep, setDryStep] = useState(-1);
+  const dryChapter = dryK >= 0 && dryK < blocks.length ? dryK : curChapter >= 0 ? curChapter : 0;
+  const dry = useMemo(() => {
+    const b = blocks[dryChapter];
+    return b ? scnDryRun(parsed, refs, b.start, b.end, autoSec) : null;
+  }, [blocks, dryChapter, parsed, refs, autoSec]);
+  useEffect(() => {
+    setDryStep(-1);
+  }, [dryChapter, local]);
+  const dryGo = (i) => {
+    if (!dry) return;
+    const n = Math.max(-1, Math.min(dry.steps.length - 1, i));
+    setDryStep(n);
+    if (n >= 0) jumpTo(dry.steps[n].row);
+  };
+  const dryTab = (
+    <div className="space-y-2.5">
+      <div className="text-[11px] text-slate-600 leading-relaxed">채팅에 <b>아무것도 보내지 않고</b> 이 장의 연출 순서만 훑어봐요. 빠진 BGM · 효과음이나 끊긴 분기를 미리 찾을 수 있어요.</div>
+      {blocks.length === 0 ? (
+        <div className="text-[11px] text-slate-400">장이 없어요.</div>
+      ) : (
+        <>
+          <select value={dryChapter} onChange={(e) => setDryK(Number(e.target.value))} className="w-full border border-slate-300 bg-white text-[12px] px-1.5 py-1">
+            {blocks.map((b, k) => (
+              <option key={`${b.start}-${k}`} value={k}>
+                {k + 1}. {b.title}
+              </option>
+            ))}
+          </select>
+          {dry ? (
+            <>
+              <div className={card}>
+                <div className="text-[11px] leading-relaxed">
+                  대사 <b>{dry.lineTotal}</b>줄 · 명령 <b>{dry.cmdCount}</b>개 · 자동 진행 약 <b>{scnFmtTime(dry.total)}</b>
+                  {dry.missing ? <span className="ml-1 font-black text-rose-600">· 문제 {dry.missing}곳</span> : <span className="ml-1 font-black text-emerald-600">· 문제 없음</span>}
+                </div>
+              </div>
+              <div className="flex items-center gap-1">
+                <button type="button" className={btn} onClick={() => dryGo(dryStep - 1)} disabled={dryStep < 0}>
+                  ◀ 이전
+                </button>
+                <button type="button" className={btnOn} onClick={() => dryGo(dryStep + 1)} disabled={dryStep >= dry.steps.length - 1}>
+                  {dryStep < 0 ? '▶ 처음부터' : '다음 ▶'}
+                </button>
+                <span className="text-[10px] text-slate-500 ml-auto">
+                  {dryStep + 1}/{dry.steps.length}
+                </span>
+              </div>
+              <ol className="space-y-1 max-h-[46vh] overflow-y-auto">
+                {dry.steps.map((s, i) => {
+                  const on = i === dryStep;
+                  if (s.type === 'lines')
+                    return (
+                      <li key={`l-${s.row}`}>
+                        <button type="button" onClick={() => dryGo(i)} className={`w-full text-left border rounded px-2 py-1 text-[11px] ${on ? 'border-[#1f4bff] bg-blue-50' : 'border-slate-200 bg-slate-50 text-slate-600'}`}>
+                          💬 대사 {s.count}줄 <span className="text-slate-400">· {scnFmtTime(s.sec)}</span>
+                        </button>
+                      </li>
+                    );
+                  const inf = s.info;
+                  return (
+                    <li key={`c-${s.row}`}>
+                      <div className={`border rounded px-2 py-1 text-[11px] ${on ? 'border-[#1f4bff] bg-blue-50' : inf.ok === false ? 'border-rose-200 bg-rose-50' : 'border-slate-200 bg-white'}`}>
+                        <button type="button" onClick={() => dryGo(i)} className="w-full text-left flex items-center gap-1.5">
+                          <span className={`shrink-0 w-3 font-black ${inf.ok === false ? 'text-rose-600' : inf.ok ? 'text-emerald-600' : 'text-slate-400'}`}>{inf.ok === false ? '✗' : inf.ok ? '✓' : '•'}</span>
+                          <b className="shrink-0">{inf.label}</b>
+                          <span className="truncate">{inf.arg}</span>
+                        </button>
+                        {inf.note ? <div className={`pl-4 text-[10px] ${inf.ok === false ? 'text-rose-700' : 'text-slate-500'}`}>{inf.note}</div> : null}
+                        {inf.type === 'sfx' && inf.ok && onPreviewSfx ? (
+                          <button type="button" className="ml-4 mt-0.5 px-1.5 text-[10px] font-bold border border-slate-300 rounded bg-white hover:border-[#1f4bff]" onClick={() => onPreviewSfx(inf.arg)}>
+                            🔈 나만 듣기
+                          </button>
+                        ) : null}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+            </>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+
+  /* ---- 버전 기록 ---- */
+  const [verList, setVerList] = useState([]);
+  const [verName, setVerName] = useState('');
+  const refreshVer = useCallback(async () => {
+    setVerList(await scnVersionsLoad(roomId));
+  }, [roomId]);
+  useEffect(() => {
+    refreshVer();
+  }, [refreshVer]);
+  const lastAuto = useRef({ t: Date.now(), text: text });
+  const localRef = useRef(local);
+  localRef.current = local;
+  useEffect(() => {
+    /* 열 때 한 번, 그 뒤로는 5분마다 (바뀐 게 있을 때만) */
+    scnSnapshot(roomId, localRef.current, '편집기 열 때', true).then(() => refreshVer());
+    const iv = setInterval(() => {
+      const cur = localRef.current;
+      if (cur === lastAuto.current.text) return;
+      lastAuto.current = { t: Date.now(), text: cur };
+      scnSnapshot(roomId, cur, '', true).then(() => refreshVer());
+    }, 300000);
+    return () => clearInterval(iv);
+  }, [roomId, refreshVer]);
+  const verTab = (
+    <div className="space-y-2.5">
+      <div className="text-[11px] text-slate-600 leading-relaxed">지금 상태를 <b>이름 붙여 저장</b>해 두고 언제든 되돌려요. 5분마다, 그리고 큰 도구를 쓰기 전에 자동으로도 저장돼요. (이 기기에 방별로 보관)</div>
+      <div className="flex gap-1">
+        <input value={verName} onChange={(e) => setVerName(e.target.value)} placeholder="이름 (예: 3장 수정 전)" className="flex-1 min-w-0 border border-slate-300 px-1.5 py-1 text-[11px]" />
+        <button
+          type="button"
+          className={btnOn}
+          onClick={async () => {
+            flush();
+            await scnSnapshot(roomId, localRef.current, verName.trim() || '직접 저장', false);
+            setVerName('');
+            await refreshVer();
+            setMsg('지금 상태를 저장했어요.');
+          }}
+        >
+          지금 저장
+        </button>
+      </div>
+      <div className="space-y-1 max-h-[52vh] overflow-y-auto">
+        {[...verList].reverse().map((v) => {
+          const vl = v.text.split('\n');
+          const st = scnBlocks(vl);
+          const df = scnDiffSummary(v.text, local);
+          const same = v.text === local;
+          return (
+            <div key={v.id} className={`border rounded px-2 py-1.5 ${v.auto ? 'border-slate-200 bg-slate-50' : 'border-[#1f4bff]/40 bg-blue-50/40'}`}>
+              <div className="flex items-center gap-1">
+                <span className="text-[11px] font-bold truncate flex-1 min-w-0">{v.name || (v.auto ? '자동 저장' : '저장')}</span>
+                {v.auto ? <span className="text-[9px] px-1 border border-slate-300 rounded text-slate-500">자동</span> : null}
+              </div>
+              <div className="text-[10px] text-slate-500">
+                {new Date(v.ts).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} · 장 {st.blocks.length} · {v.text.length.toLocaleString()}자
+                {same ? ' · 지금과 같아요' : ` · 지금과 +${df.add} −${df.del}줄`}
+              </div>
+              <div className="flex gap-1 mt-1">
+                <button
+                  type="button"
+                  className={btn}
+                  disabled={same}
+                  onClick={async () => {
+                    if (!hostWin.confirm('이 버전으로 되돌릴까요? 지금 글은 "복원 전" 버전으로 자동 보관돼요.')) return;
+                    flush();
+                    await scnSnapshot(roomId, localRef.current, '복원 전', false);
+                    applyTool(v.text, '예전 버전으로 되돌렸어요. (도구 되돌리기로 취소할 수 있어요)');
+                    await refreshVer();
+                  }}
+                >
+                  이 버전으로
+                </button>
+                <button
+                  type="button"
+                  className={btn}
+                  onClick={async () => {
+                    const nm = hostWin.prompt('버전 이름', v.name || '');
+                    if (nm === null || nm === undefined) return;
+                    const list = (await scnVersionsLoad(roomId)).map((x) => (x.id === v.id ? { ...x, name: String(nm).trim(), auto: false } : x));
+                    await scnVersionsSave(roomId, list);
+                    await refreshVer();
+                  }}
+                >
+                  이름
+                </button>
+                <button
+                  type="button"
+                  className="px-1.5 text-[10px] font-bold border border-rose-200 text-rose-600 rounded bg-white"
+                  onClick={async () => {
+                    const list = (await scnVersionsLoad(roomId)).filter((x) => x.id !== v.id);
+                    await scnVersionsSave(roomId, list);
+                    await refreshVer();
+                  }}
+                >
+                  삭제
+                </button>
+              </div>
+            </div>
+          );
+        })}
+        {verList.length === 0 ? <div className="text-[11px] text-slate-400">아직 저장된 버전이 없어요.</div> : null}
+      </div>
+    </div>
+  );
+
+  /* ---- 내보내기 · 가져오기 ---- */
+  const [keepNotes, setKeepNotes] = useState(true);
+  const [impFiles, setImpFiles] = useState([]);
+  const [impWhere, setImpWhere] = useState('end');
+  const stripNotes = (s) => (keepNotes ? s : s.split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n'));
+  const asBlob = (s) => new Blob(['\uFEFF', s], { type: 'text/plain;charset=utf-8' });
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const fileTab = (
+    <div className="space-y-2.5">
+      <div className={card}>
+        <div className="text-[11px] font-bold mb-1.5">내보내기</div>
+        <label className="flex items-center gap-1.5 text-[11px] cursor-pointer mb-1.5">
+          <input type="checkbox" className="accent-[#1f4bff]" checked={keepNotes} onChange={(e) => setKeepNotes(e.target.checked)} />
+          GM 메모(// 줄)도 같이 저장
+        </label>
+        <div className="space-y-1">
+          <button
+            type="button"
+            className={`${btn} w-full`}
+            disabled={!curBlock}
+            onClick={() => {
+              const bt = scnBlockTexts(local).filter((x) => !x.pre)[curChapter];
+              if (bt) scnDownload(hostDoc, `${pad2(curChapter + 1)}-${scnSafeName(bt.title)}.txt`, asBlob(stripNotes(bt.text)));
+            }}
+          >
+            지금 장만 .txt로 ({curBlock ? curBlock.title : '장을 먼저 고르세요'})
+          </button>
+          <button type="button" className={`${btn} w-full`} onClick={() => scnDownload(hostDoc, '시나리오 전체.txt', asBlob(stripNotes(local)))}>
+            전체를 .txt 하나로
+          </button>
+          <button
+            type="button"
+            className={`${btn} w-full`}
+            disabled={!blocks.length}
+            onClick={() => {
+              const list = scnBlockTexts(local);
+              let n = 0;
+              const files = list.map((b) => {
+                const num = b.pre ? 0 : (n += 1);
+                return { name: `${pad2(num)}-${scnSafeName(b.title)}.txt`, text: `\uFEFF${stripNotes(b.text)}` };
+              });
+              scnDownload(hostDoc, '시나리오 장별 파일.zip', scnMakeZip(files));
+              setMsg(`장 ${files.length}개를 ZIP으로 저장했어요.`);
+            }}
+          >
+            장마다 파일 하나씩 (.zip)
+          </button>
+        </div>
+      </div>
+      <div className={card}>
+        <div className="text-[11px] font-bold mb-1.5">가져오기 (.txt · .md)</div>
+        <input
+          type="file"
+          multiple
+          accept=".txt,.md,.text,text/plain,text/markdown"
+          className="block w-full text-[11px]"
+          onChange={async (e) => {
+            const fs = Array.from(e.target.files || []).slice(0, 60);
+            const out = [];
+            for (const f of fs) {
+              try {
+                out.push({ name: f.name, text: scnAsChapterText(f.name, await f.text()) });
+              } catch {
+                /* 읽지 못한 파일은 건너뛰어요 */
+              }
+            }
+            out.sort((a, b) => a.name.localeCompare(b.name, 'ko', { numeric: true }));
+            setImpFiles(out);
+            e.target.value = '';
+          }}
+        />
+        {impFiles.length ? (
+          <>
+            <ul className="mt-1.5 text-[11px] text-slate-600 space-y-0.5 max-h-28 overflow-y-auto">
+              {impFiles.map((f) => (
+                <li key={f.name} className="truncate">
+                  ▸ {f.name} <span className="text-slate-400">({f.text.length.toLocaleString()}자)</span>
+                </li>
+              ))}
+            </ul>
+            <div className="mt-1.5 space-y-0.5">
+              {[
+                ['end', '맨 끝에 붙이기'],
+                ['after', '지금 장 바로 뒤에'],
+                ['caret', '커서 줄 앞에'],
+              ].map(([id, lb]) => (
+                <label key={id} className="flex items-center gap-1.5 text-[11px] cursor-pointer">
+                  <input type="radio" className="accent-[#1f4bff]" checked={impWhere === id} onChange={() => setImpWhere(id)} />
+                  {lb}
+                </label>
+              ))}
+            </div>
+            <div className="flex gap-1 mt-1.5">
+              <button
+                type="button"
+                className={`${btnOn} flex-1`}
+                onClick={() => {
+                  const at = impWhere === 'end' ? lines.length : impWhere === 'caret' ? caretLine : curBlock ? curBlock.end : lines.length;
+                  applyTool(scnInsertChapters(local, at, impFiles.map((f) => f.text)), `파일 ${impFiles.length}개를 장으로 가져왔어요. (되돌리기로 취소할 수 있어요)`);
+                  setImpFiles([]);
+                }}
+              >
+                가져오기
+              </button>
+              <button type="button" className={btn} onClick={() => setImpFiles([])}>
+                비우기
+              </button>
+            </div>
+          </>
+        ) : (
+          <div className="text-[10px] text-slate-400 mt-1">여러 파일을 한꺼번에 고르면 파일 이름 순서대로 장이 돼요. 파일에 장 제목(#)이 없으면 파일 이름이 제목이 돼요.</div>
+        )}
+      </div>
+    </div>
+  );
+
+  refreshVerRef.current = refreshVer;
+
+  const right = (
+    <div className="flex flex-col min-h-0 h-full">
+      <div className="flex-1 min-h-0 overflow-y-auto p-3">{rtab === 'split' ? splitTab : rtab === 'find' ? findTab : rtab === 'prep' ? prepTab : rtab === 'dry' ? dryTab : rtab === 'ver' ? verTab : rtab === 'file' ? fileTab : checkTab}</div>
+      <div className="admin-tabs grid grid-cols-4 border-t border-slate-200 bg-white">
+        {[
+          ['split', '장 나누기'],
+          ['find', '찾기·바꾸기'],
+          ['prep', '준비·메모'],
+          ['dry', '미리 듣기'],
+          ['check', `점검${problems.length ? ` (${problems.length})` : ''}`],
+          ['ver', '버전'],
+          ['file', '파일'],
+        ].map(([id, lb]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setRtab(id)}
+            className={`py-2 text-[11px] font-bold border-t-2 ${rtab === id ? 'border-[#1f4bff] text-[#1f4bff]' : 'border-transparent text-slate-500 hover:text-slate-800'} ${id === 'check' && errCount ? 'text-rose-600' : ''}`}
+          >
+            {lb}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
+  const head = (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 border-b border-slate-200 bg-white">
+      <span className="text-[13px] font-black">시나리오 편집기</span>
+      <span className="text-[11px] text-slate-500">
+        장 {blocks.length} · 보낼 줄 {totals.n.toLocaleString()} · {totals.chars.toLocaleString()}자 · 자동 진행 약 {est}분
+      </span>
+      {msg ? <span className="text-[11px] font-bold text-[#1f4bff]">{msg}</span> : null}
+      <span className="ml-auto flex items-center gap-1.5">
+        <button type="button" className={btn} disabled={!hist.current.past.length} onClick={undo} title="도구로 바꾼 것 되돌리기" data-tick={histTick}>
+          ↶ 도구 되돌리기
+        </button>
+        <button type="button" className={btn} disabled={!hist.current.future.length} onClick={redo}>
+          ↷ 다시
+        </button>
+        {inPopup ? (
+          <button type="button" onClick={onToggleMode} className={btn}>
+            창 안으로 되돌리기
+          </button>
+        ) : (
+          <button type="button" onClick={onToggleMode} className={btn}>
+            새 창으로 열기
+          </button>
+        )}
+      </span>
+    </div>
+  );
+
+  const body = (
+    <div className="flex flex-col bg-slate-50" style={{ height: inPopup ? '100vh' : '100%', minHeight: inPopup ? undefined : 480 }}>
+      {head}
+      <div className="flex-1 min-h-0 grid" style={{ gridTemplateColumns: 'minmax(230px, 280px) minmax(0, 1fr) minmax(280px, 340px)' }}>
+        <div className="min-h-0 border-r border-slate-200 bg-slate-50">{outline}</div>
+        <div className="min-h-0 bg-white">{editor}</div>
+        <div className="min-h-0 border-l border-slate-200 bg-white">{right}</div>
+      </div>
+    </div>
+  );
+
+  if (inPopup) {
+    return (
+      <PopupWindow win={popupWin} title="시나리오 편집기 · 인외 공조 수사국" onClose={onClose} rootStyle={rootStyle}>
+        {body}
+      </PopupWindow>
+    );
+  }
+  return (
+    <MapFloatingWindow title="시나리오 편집기" icon={<FileText className="w-3.5 h-3.5 text-sky-400" />} initialPos={{ x: 120, y: 50 }} initialWidth={1020} initialHeight={660} minWidth={760} onClose={onClose}>
+      {body}
+    </MapFloatingWindow>
   );
 }
 
@@ -9661,6 +11351,7 @@ const unsubChars = onSnapshot(
 
   // ★ v10: 시나리오 자동 진행 (현재 줄부터 장 끝 또는 [멈춤]까지)
   const runScenarioRowRef = useRef(() => ({}));
+  const [scenarioBranch, setScenarioBranch] = useState(null);
   const scenarioParsed = useMemo(() => parseScenarioScript(scenarioText), [scenarioText]);
   const scenarioNextIdx = useMemo(
     () => scenarioParsed.sendable.find((i) => i >= scenarioPos),
@@ -9686,10 +11377,10 @@ const unsubChars = onSnapshot(
     const delay = row.kind === 'directive' ? 500 : Math.max(1, streamIntervalSec) * 1000;
     const timer = setTimeout(() => {
       const res = runScenarioRowRef.current(row) || {};
-      setScenarioPos(idx + 1);
+      setScenarioPos(res.jump !== undefined ? res.jump : idx + 1);
       if (res.pause) {
         setStreamStatus('paused');
-        showToast('[멈춤]에서 자동 진행을 쉬어요. ▶ 이어서 진행으로 계속해요.');
+        showToast(res.branch ? '플레이어의 선택을 기다려요. 시나리오 창에서 고른 쪽으로 진행해요.' : '[멈춤]에서 자동 진행을 쉬어요. ▶ 이어서 진행으로 계속해요.');
       }
     }, delay);
     return () => clearTimeout(timer);
@@ -10077,6 +11768,21 @@ const unsubChars = onSnapshot(
         const arg = row.arg || '';
         const q = arg.toLowerCase();
         if (['멈춤', '대기', 'pause', 'stop', '정지'].includes(cmd)) return { pause: true };
+        const ctype = scnCmdType(cmd);
+        if (ctype === 'goto') {
+          const t = scnResolveTarget(scenarioParsed, arg);
+          if (!t) {
+            showToast(`⚠️ 이동할 장 '${arg}'을(를) 찾지 못했어요.`);
+            return {};
+          }
+          showToast(`'${t.title}'(으)로 이동해요.`);
+          return { jump: t.row };
+        }
+        if (ctype === 'branch') {
+          const g = scnBranchGroup(scenarioParsed, row.i);
+          setScenarioBranch({ options: g.options, after: g.last + 1 });
+          return { pause: true, branch: true, jump: g.last + 1 };
+        }
         if (['효과음', 'se', 'sfx', '소리'].includes(cmd)) {
           const item = allSfx.find((x) => x.id === arg || String(x.label).toLowerCase().includes(q));
           if (!item) showToast(`⚠️ 효과음 목록에 '${arg}'이(가) 없어요.`);
@@ -10157,6 +11863,7 @@ const unsubChars = onSnapshot(
       scenarioSpeakerMode,
       characters,
       showToast,
+      scenarioParsed,
     ]
   );
   runScenarioRowRef.current = runScenarioRow;
@@ -10166,13 +11873,101 @@ const unsubChars = onSnapshot(
       showToast('시나리오 끝이에요.');
       return;
     }
-    runScenarioRow(scenarioParsed.rows[idx]);
-    setScenarioPos(idx + 1);
+    const res = runScenarioRow(scenarioParsed.rows[idx]) || {};
+    setScenarioPos(res.jump !== undefined ? res.jump : idx + 1);
   }, [scenarioParsed, scenarioPos, runScenarioRow, showToast]);
   const scenarioStepBack = useCallback(() => {
     const prev = [...scenarioParsed.sendable].reverse().find((i) => i < scenarioPos);
     setScenarioPos(prev === undefined ? 0 : prev);
   }, [scenarioParsed, scenarioPos]);
+  /* ★ v17: 시나리오 편집기(별도 창) */
+  const [scnEdOpen, setScnEdOpen] = useState(false);
+  const [scnEdWin, setScnEdWin] = useState(null);
+  const scnEdWinRef = useRef(null);
+  const [scnEdMode, setScnEdMode] = useState(() => {
+    try {
+      return localStorage.getItem('vtt_scn_mode') || 'window';
+    } catch {
+      return 'window';
+    }
+  });
+  const scnRefs = useMemo(() => {
+    const sfxAll = (allSfx || []).map((x) => x && x.label).filter(Boolean);
+    return {
+      sfx: [...sfxAll, ...(allSfx || []).map((x) => x && x.id).filter(Boolean)],
+      sfxLabels: sfxAll,
+      bgm: (bgmPlaylist || []).map((t) => t.title).filter(Boolean),
+      cutin: (cutinPresets || []).map((c) => c.title).filter(Boolean),
+      scenes: (scenes || []).map((x) => x.name).filter(Boolean),
+      spots: (scenes || []).flatMap((x) => (x.spots || []).map((sp) => sp.label)).filter(Boolean),
+      handouts: (handouts || []).map((h) => h.title).filter(Boolean),
+      chars: Object.values(characters || {}).map((c) => c.name).filter(Boolean),
+    };
+  }, [allSfx, bgmPlaylist, cutinPresets, scenes, handouts, characters]);
+  const openScenarioEditor = (forceMode) => {
+    const mode = forceMode || scnEdMode;
+    let w = null;
+    if (mode === 'window') {
+      try {
+        const left = Math.max(0, (window.screenX || 0) + 60);
+        w = window.open('', 'vtt_scenario_editor', `popup=yes,width=1320,height=860,left=${left},top=50,resizable=yes,scrollbars=yes`);
+      } catch {
+        w = null;
+      }
+      if (!w) showToast('새 창이 차단됐어요. 주소창의 팝업 허용을 켜면 새 창으로 열려요. 지금은 창 안에서 열게요.');
+    }
+    scnEdWinRef.current = w;
+    setScnEdWin(w);
+    setScnEdOpen(true);
+    setStreamStatus('idle');
+    try {
+      w && w.focus();
+    } catch {
+      /* 무시 */
+    }
+  };
+  const closeScenarioEditor = () => {
+    const w = scnEdWinRef.current;
+    scnEdWinRef.current = null;
+    setScnEdWin(null);
+    setScnEdOpen(false);
+    try {
+      if (w && !w.closed) w.close();
+    } catch {
+      /* 무시 */
+    }
+  };
+  const toggleScnEdMode = () => {
+    const next = scnEdMode === 'window' ? 'float' : 'window';
+    setScnEdMode(next);
+    try {
+      localStorage.setItem('vtt_scn_mode', next);
+    } catch {
+      /* 무시 */
+    }
+    const old = scnEdWinRef.current;
+    scnEdWinRef.current = null;
+    try {
+      if (old && !old.closed) old.close();
+    } catch {
+      /* 무시 */
+    }
+    openScenarioEditor(next);
+  };
+  useEffect(() => {
+    if (!isGm && scnEdOpen) closeScenarioEditor();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isGm]);
+  useEffect(
+    () => () => {
+      try {
+        if (scnEdWinRef.current && !scnEdWinRef.current.closed) scnEdWinRef.current.close();
+      } catch {
+        /* 무시 */
+      }
+    },
+    []
+  );
   const scenarioPageList = useMemo(() => scenarioPageMarks(scenarioParsed.rows), [scenarioParsed]);
   const scenarioPageNow = useMemo(() => {
     if (!scenarioPageList.length) return 0;
@@ -10188,6 +11983,7 @@ const unsubChars = onSnapshot(
       if (mode === 'replace') {
         const cur = String(scenarioText || '').trim();
         if (cur && cur !== SCENARIO_SAMPLE.trim() && !window.confirm('지금 불러온 시나리오를 이 내용으로 바꿀까요? (진행 위치는 처음으로 돌아가요)')) return;
+        scnSnapshot(roomId, scenarioText, 'PDF 가져오기 전', true);
         setScenarioText(text);
         setScenarioPos(0);
         setStreamStatus('idle');
@@ -10197,7 +11993,30 @@ const unsubChars = onSnapshot(
       setPdfImport(null);
       showToast(mode === 'replace' ? 'PDF 내용으로 시나리오를 바꿨어요. 편집 모드에서 더 고칠 수 있어요.' : 'PDF 내용을 시나리오 뒤에 이어 붙였어요.');
     },
-    [scenarioText, showToast]
+    [scenarioText, showToast, roomId]
+  );
+  const scenarioPrep = useMemo(() => {
+    const ls = String(scenarioText || '').split('\n');
+    const { blocks: bl } = scnBlocks(ls);
+    const at = scenarioNextIdx === undefined ? ls.length : scenarioNextIdx;
+    let k = -1;
+    bl.forEach((b, i) => {
+      if (b.start <= at) k = i;
+    });
+    if (k < 0) return null;
+    const n = scnNotes(ls, bl[k].start, bl[k].end);
+    if (!n.memos.length && !n.todos.length) return null;
+    return { title: bl[k].title, ...n };
+  }, [scenarioText, scenarioNextIdx]);
+  const previewSfxLocal = useCallback(
+    (name) => {
+      const q = String(name || '').toLowerCase();
+      const item = (allSfx || []).find((x) => x.id === name || String(x.label).toLowerCase().includes(q));
+      if (!item) return;
+      if (item.builtin) playBoardSfx(item.id);
+      else if (item.url) playSfxUrl(item.url, item.volume);
+    },
+    [allSfx]
   );
   const scenarioProgress = useMemo(() => {
     const total = scenarioParsed.sendable.length;
@@ -14813,6 +16632,20 @@ const unsubChars = onSnapshot(
                       })}
                     </div>
                   )}
+                  {scenarioPrep && (
+                    <div className="border border-white/15 bg-white/5 px-2 py-1 text-[10px] leading-relaxed">
+                      <div className="font-black text-amber-300">📝 이 장 준비 · {scenarioPrep.title}</div>
+                      {scenarioPrep.memos.map((m) => (
+                        <div key={m.line} className="text-slate-200">{m.text}</div>
+                      ))}
+                      {scenarioPrep.todos.map((t) => (
+                        <label key={t.line} className="flex items-start gap-1.5 cursor-pointer">
+                          <input type="checkbox" className="mt-0.5" checked={t.done} onChange={() => setScenarioText((prev) => scnToggleTodo(prev, t.line))} />
+                          <span className={t.done ? 'line-through text-slate-400' : 'text-slate-100'}>{t.text}</span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
                   {scenarioPageList.length > 0 && (
                     <label className="flex items-center gap-1.5 text-[10px] text-slate-300">
                       <span className="shrink-0">원문 쪽으로 이동</span>
@@ -14846,6 +16679,44 @@ const unsubChars = onSnapshot(
                   </label>
                 </div>
 
+                {scenarioBranch && (
+                  <div className="p-2 bg-amber-50 border-y border-amber-300 space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="flex-1 text-[11px] font-black text-amber-900">🔀 플레이어가 고른 쪽으로 진행해요</span>
+                      <button type="button" className="text-[10px] font-bold text-slate-500 underline" onClick={() => setScenarioBranch(null)}>
+                        닫기
+                      </button>
+                    </div>
+                    {scenarioBranch.options.map((o) => (
+                      <button
+                        key={`${o.i}-${o.label}`}
+                        type="button"
+                        disabled={o.row < 0}
+                        onClick={() => {
+                          setStreamStatus('idle');
+                          setScenarioPos(o.row);
+                          setScenarioBranch(null);
+                          showToast(`'${o.label}' → ${o.title}`);
+                        }}
+                        className="w-full text-left px-2 py-1 bg-white border border-amber-400 text-[12px] font-bold hover:bg-amber-100 disabled:opacity-40"
+                      >
+                        {o.label}
+                        <span className="ml-1 text-[10px] font-normal text-slate-500">{o.row >= 0 ? `→ ${o.title}` : `→ '${o.target}' 장을 찾을 수 없어요`}</span>
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className="w-full text-left px-2 py-1 text-[11px] text-slate-600 border border-dashed border-slate-300 bg-white/60"
+                      onClick={() => {
+                        setStreamStatus('idle');
+                        setScenarioPos(scenarioBranch.after);
+                        setScenarioBranch(null);
+                      }}
+                    >
+                      선택지 건너뛰고 이어서
+                    </button>
+                  </div>
+                )}
                 <div className="grid grid-cols-4 bg-[#0a0d14] p-1 font-extrabold text-[11px]">
                   {[
                     { id: 'stream', label: '📖 진행' },
@@ -14879,13 +16750,11 @@ const unsubChars = onSnapshot(
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            setStreamStatus('idle');
-                            setScenarioEditMode(true);
-                          }}
-                          className={`px-2 py-1 font-black ${scenarioEditMode ? 'bg-[#0047ff] text-white' : 'bg-white text-slate-600'}`}
+                          onClick={() => openScenarioEditor()}
+                          title="긴 대본을 장 단위로 편하게 고치는 별도 창을 열어요"
+                          className={`px-2 py-1 font-black ${scnEdOpen ? 'bg-[#0047ff] text-white' : 'bg-white text-slate-600'}`}
                         >
-                          대본 편집
+                          대본 편집 · 새 창
                         </button>
                       </div>
                       <select
@@ -15010,8 +16879,8 @@ const unsubChars = onSnapshot(
                                 setScenarioPos(row.i);
                               }}
                               onDoubleClick={() => {
-                                runScenarioRow(row);
-                                setScenarioPos(row.i + 1);
+                                const res = runScenarioRow(row) || {};
+                                setScenarioPos(res.jump !== undefined ? res.jump : row.i + 1);
                               }}
                               title="한 번: 여기로 옮기기 · 두 번: 이 줄 바로 보내기"
                               className={`group px-2 py-1 flex items-start gap-1.5 cursor-pointer border-l-4 ${
@@ -15049,8 +16918,8 @@ const unsubChars = onSnapshot(
                                 title="이 줄만 바로 보내기"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  runScenarioRow(row);
-                                  setScenarioPos(row.i + 1);
+                                  const res = runScenarioRow(row) || {};
+                                  setScenarioPos(res.jump !== undefined ? res.jump : row.i + 1);
                                 }}
                                 className="ml-auto opacity-0 group-hover:opacity-100 px-1 bg-[#0047ff] text-white text-[9px] font-black shrink-0"
                               >
@@ -15825,6 +17694,26 @@ const unsubChars = onSnapshot(
 
           {/* ★ v9: UI 디자인 편집 창 */}
           {/* ★ v11: 관리자 콘솔 (GM 전용) */}
+          {scnEdOpen && isGm && (
+            <ScenarioEditorWindow
+              text={scenarioText}
+              onChange={setScenarioText}
+              refs={scnRefs}
+              pos={scenarioPos}
+              nextIdx={scenarioNextIdx}
+              autoSec={streamIntervalSec}
+              onSetPos={(i) => {
+                setStreamStatus('idle');
+                setScenarioPos(i);
+              }}
+              popupWin={scnEdWin}
+              rootStyle={themeRootStyle}
+              onClose={closeScenarioEditor}
+              onToggleMode={toggleScnEdMode}
+              roomId={roomId}
+              onPreviewSfx={previewSfxLocal}
+            />
+          )}
           {adminOpen && isGm && (
             <AdminConsoleWindow
               tab={adminTab}
