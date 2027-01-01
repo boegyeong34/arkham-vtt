@@ -2974,6 +2974,12 @@ const GAME_THEME_CSS = `
 .gamefx .board-context-menu button:hover{background:#eef2ff;color:#1f4bff}
 .gamefx .board-context-menu button.\\!text-rose-600{color:#e11d48}
 
+/* v14: 탭 줄 공통 모양 — 흰 띠 + 부드러운 그림자, 선택한 탭만 파랑 */
+.gamefx .vtt-tabs,.gamefx .admin-tabs{background:#fff!important;color:var(--tx)!important;border:0!important;border-bottom:1px solid var(--ln)!important;box-shadow:0 7px 14px -9px rgba(15,23,42,.38)!important;position:relative;z-index:3}
+.gamefx .vtt-tabs.order-last,.gamefx .vtt-tabs.grid,.gamefx .admin-tabs{border-bottom:0!important;border-top:1px solid var(--ln)!important;box-shadow:0 -7px 14px -9px rgba(15,23,42,.38)!important}
+.gamefx .vtt-tabs button.bg-slate-100{background:transparent!important}
+.gamefx .vtt-tabs button.bg-slate-100:hover{color:var(--ac)!important}
+
 `;
 
 /** 좌측 검은 그라데이션 컷인 스타일 턴 순서 HUD (원본 그대로 유지) */
@@ -6116,6 +6122,7 @@ const START_PAGE_DEFAULT = {
   bg: '',
   overlay: 0.55,
   align: 'center',
+  ar: 16 / 9,
   stickers: [],
 };
 const clampNum = (v, lo, hi, d) => {
@@ -6149,6 +6156,7 @@ function normalizeStartPage(o) {
   b.overlay = Math.max(0, Math.min(0.9, Number(b.overlay) || 0));
   b.align = ['left', 'center', 'right'].includes(b.align) ? b.align : 'center';
   b.stickers = normalizeStickers(b.stickers);
+  b.ar = Math.round(clampNum(b.ar, 1, 3.2, 16 / 9) * 1000) / 1000;
   return b;
 }
 function parseStartPage(json) {
@@ -6360,6 +6368,38 @@ function StickerItem({ st, interactive, selected, onPointerDown }) {
   );
 }
 
+/** 실제 화면용: 배경과 스티커가 같은 비율(ar)의 무대 위에 올라가 화면을 꽉 채우게(cover) 깔려요. */
+function StartStage({ sp, front, bgUrl }) {
+  const ar = sp.ar || 16 / 9;
+  const hasSt = (sp.stickers || []).some((x) => Boolean(x.front) === Boolean(front));
+  if (!hasSt && (front || !bgUrl)) return null;
+  const bgStyle =
+    !front && bgUrl
+      ? {
+          backgroundImage: `linear-gradient(rgba(236,239,244,${sp.overlay}), rgba(236,239,244,${sp.overlay})), url("${bgUrl}")`,
+          backgroundSize: 'cover',
+          backgroundPosition: 'center',
+        }
+      : {};
+  return (
+    <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', pointerEvents: 'none', zIndex: front ? 20 : 0 }}>
+      <div
+        style={{
+          position: 'absolute',
+          left: '50%',
+          top: '50%',
+          transform: 'translate(-50%, -50%)',
+          width: `max(100vw, calc(100vh * ${ar}))`,
+          height: `max(100vh, calc(100vw / ${ar}))`,
+          ...bgStyle,
+        }}
+      >
+        <StickerLayer stickers={sp.stickers} front={front} />
+      </div>
+    </div>
+  );
+}
+
 /** 카드 뒤(front=false) 또는 카드 위(front=true)에 깔리는 스티커 층 */
 function StickerLayer({ stickers, front, interactive, selectedId, onItemPointerDown }) {
   const list = (stickers || []).filter((s) => Boolean(s.front) === Boolean(front));
@@ -6424,7 +6464,7 @@ function StartPagePreview({ sp, selectedId, onSelect, onMove }) {
         if (e.target === e.currentTarget && onSelect) onSelect(null);
       }}
       className="blueprint-grid-bg border border-slate-300 rounded-md overflow-hidden flex items-center relative"
-      style={{ aspectRatio: '16 / 9', justifyContent: place, padding: '0 8%', ...bg }}
+      style={{ aspectRatio: `${sp.ar || 16 / 9}`, justifyContent: place, padding: '0 8%', ...bg }}
     >
       <StickerLayer
         stickers={sp.stickers}
@@ -6435,7 +6475,7 @@ function StartPagePreview({ sp, selectedId, onSelect, onMove }) {
       />
       <div
         className="bg-white border border-slate-300 rounded-md shadow-lg"
-        style={{ width: '44%', position: 'relative', zIndex: 10, pointerEvents: 'none' }}
+        style={{ width: `${Math.min(60, 49.8 / (sp.ar || 16 / 9))}%`, minWidth: 150, position: 'relative', zIndex: 10, pointerEvents: 'none' }}
       >
         <div className="px-3 pt-2.5 pb-2 border-b border-slate-200">
           {sp.kicker ? <div className="text-[8px] text-slate-500">{sp.kicker}</div> : null}
@@ -6516,7 +6556,40 @@ function AdminStartTab({ startPage, onSave, onUploadBg, onUploadSticker, roomId 
   return (
     <div className="space-y-3">
       <div className={card}>
-        <div className="text-[13px] font-bold text-slate-800 mb-2">미리보기</div>
+        <div className="flex flex-wrap items-center gap-1.5 mb-2">
+          <div className="text-[13px] font-bold text-slate-800 mr-1">미리보기</div>
+          <span className="text-[11px] text-slate-500">화면 비율</span>
+          {[
+            ['16:9', 16 / 9],
+            ['16:10', 1.6],
+            ['21:9', 21 / 9],
+            ['4:3', 4 / 3],
+          ].map(([t, v]) => (
+            <button
+              key={t}
+              type="button"
+              onClick={() => set('ar', v)}
+              className={`px-2 py-0.5 text-[11px] font-bold border rounded ${
+                Math.abs((draft.ar || 16 / 9) - v) < 0.005 ? 'bg-[#1f4bff] text-white border-[#1f4bff]' : 'bg-white text-slate-600 border-slate-300'
+              }`}
+            >
+              {t}
+            </button>
+          ))}
+          <button
+            type="button"
+            title="지금 이 브라우저 창의 가로세로 비율에 맞춥니다"
+            onClick={() => {
+              const w = window.innerWidth || 1600;
+              const h = window.innerHeight || 900;
+              set('ar', Math.round(Math.max(1, Math.min(3.2, w / h)) * 1000) / 1000);
+            }}
+            className="px-2 py-0.5 text-[11px] font-bold border rounded bg-white text-[#1f4bff] border-[#1f4bff]/50"
+          >
+            지금 내 화면 비율로 ({((window.innerWidth || 1600) / (window.innerHeight || 900)).toFixed(2)}:1)
+          </button>
+          <span className="text-[11px] text-slate-400 ml-auto font-mono">{(draft.ar || 16 / 9).toFixed(2)}:1</span>
+        </div>
         <StartPagePreview sp={normalizeStartPage(draft)} selectedId={sel} onSelect={setSel} onMove={moveSt} />
         <p className="text-[11px] text-slate-500 mt-2 leading-relaxed">
           방 코드 <b>{roomId || '(방 코드)'}</b> 로 들어오는 모든 사람의 시작 페이지에 적용돼요. 입장하기 전 화면이라, 방 코드를
@@ -6563,7 +6636,7 @@ function AdminStartTab({ startPage, onSave, onUploadBg, onUploadSticker, roomId 
           </label>
         </div>
         <p className="text-[11px] text-slate-500 leading-relaxed">
-          위 미리보기에서 스티커를 끌어 옮기세요. 투명 배경 PNG는 원본 그대로, 사진은 "사진 테두리"나 "테이프"를 고르면 붙인 느낌이 나요.
+          위 미리보기에서 스티커를 끌어 옮기세요. 배경과 스티커는 정한 화면 비율을 기준으로 어떤 화면에서도 같은 위치에 보여요(화면이 다르면 가장자리만 잘려요). 투명 배경 PNG는 원본 그대로, 사진은 "사진 테두리"나 "테이프"를 고르면 붙인 느낌이 나요.
         </p>
         <div className="flex flex-wrap gap-1.5">
           {STICKER_PRESETS.map((p) => (
@@ -10912,9 +10985,9 @@ const unsubChars = onSnapshot(
       <div
         style={{
           ...(themeRootStyle || {}),
-          ...(startPage.bg || effectiveSkin.loginBg
+          ...(!startPage.bg && effectiveSkin.loginBg
             ? {
-                backgroundImage: `linear-gradient(rgba(236,239,244,${startPage.bg ? startPage.overlay : 0.55}), rgba(236,239,244,${startPage.bg ? startPage.overlay : 0.55})), url("${startPage.bg || effectiveSkin.loginBg}")`,
+                backgroundImage: `linear-gradient(rgba(236,239,244,0.55), rgba(236,239,244,0.55)), url("${effectiveSkin.loginBg}")`,
                 backgroundSize: 'cover',
                 backgroundPosition: 'center',
               }
@@ -10932,7 +11005,7 @@ const unsubChars = onSnapshot(
         }min-h-screen w-full blueprint-grid-bg flex items-center justify-center p-4 font-sans text-slate-900 relative overflow-hidden`}
       >
         <style>{GAME_THEME_CSS}</style>
-        <StickerLayer stickers={startPage.stickers} front={false} />
+        <StartStage sp={startPage} front={false} bgUrl={startPage.bg} />
         <div className="w-full max-w-md bg-white border border-slate-300 rounded-lg shadow-xl overflow-hidden relative z-10">
           <div className="px-6 pt-6 pb-4 border-b border-slate-200 flex items-start justify-between gap-3">
             <div>
@@ -11049,7 +11122,7 @@ const unsubChars = onSnapshot(
 
           </form>
         </div>
-        <StickerLayer stickers={startPage.stickers} front />
+        <StartStage sp={startPage} front bgUrl="" />
       </div>
     );
   }
@@ -12018,7 +12091,7 @@ const unsubChars = onSnapshot(
 
 
             {/* Filter Tabs */}
-            <div className="vtt-tabs order-[90] px-2 pt-1.5 pb-1.5 border-t-2 border-slate-300 flex flex-wrap gap-1 text-[11px] font-bold bg-white">
+            <div className="vtt-tabs px-2 py-1.5 flex flex-wrap gap-1 text-[11px] font-bold bg-white">
               {[
                 { id: 'all', label: '전체' },
                 { id: 'public', label: '공개 단서' },
