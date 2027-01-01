@@ -2970,6 +2970,9 @@ const GAME_THEME_CSS = `
 .gamefx.popup-root{min-height:100vh;background:#f7f8fa;color:#0b0d12}
 .gamefx .admin-popup-body{height:100%}
 .gamefx .admin-popup-body .admin-pane{overflow-y:auto}
+.gamefx .board-context-menu button{color:#0b0d12;background:transparent}
+.gamefx .board-context-menu button:hover{background:#eef2ff;color:#1f4bff}
+.gamefx .board-context-menu button.\\!text-rose-600{color:#e11d48}
 
 `;
 
@@ -12101,7 +12104,7 @@ const unsubChars = onSnapshot(
               onPointerDown={(e) => e.stopPropagation()}
               onContextMenu={(e) => e.preventDefault()}
               style={{ left: Math.max(4, boardMenu.left), top: Math.max(4, boardMenu.top) }}
-              className="no-board-zoom board-context-menu absolute z-[70] w-52 bg-[#0a0d14] border border-sky-400/60 shadow-2xl py-1 text-[12px] text-slate-100"
+              className="no-board-zoom board-context-menu absolute z-[70] w-56 bg-white border border-slate-300 rounded-md shadow-2xl py-1 text-[12px] text-slate-800"
             >
               {(() => {
                 const ch = boardMenu.charId ? characters[boardMenu.charId] : null;
@@ -12116,19 +12119,19 @@ const unsubChars = onSnapshot(
                       setBoardMenu(null);
                       onClick();
                     }}
-                    className={`w-full text-left px-3 py-1.5 flex items-center gap-2 hover:bg-[#0047ff] disabled:opacity-40 ${
-                      opts.danger ? 'text-rose-300' : ''
+                    className={`w-full text-left px-3 py-1.5 flex items-center gap-2 text-slate-800 hover:bg-blue-50 hover:text-[#1f4bff] disabled:opacity-40 ${
+                      opts.danger ? '!text-rose-600' : ''
                     }`}
                   >
                     {opts.icon}
                     <span className="truncate">{label}</span>
                   </button>
                 );
-                const sep = (k) => <div key={k} className="my-1 border-t border-white/10" />;
+                const sep = (k) => <div key={k} className="my-1 border-t border-slate-200" />;
                 const out = [];
                 if (ch) {
                   out.push(
-                    <div key="ch-h" className="px-3 pt-1 pb-0.5 text-[10px] font-black text-sky-300 truncate">
+                    <div key="ch-h" className="px-3 pt-1 pb-0.5 text-[11px] font-bold text-slate-500 truncate">
                       {ch.name}
                     </div>
                   );
