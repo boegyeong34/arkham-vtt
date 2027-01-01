@@ -8951,6 +8951,90 @@ const unsubChars = onSnapshot(
     }
   };
   const focusVideoActive = Boolean(cinemaFocusMode && focusVideoOn && activeYoutubeId);
+  // 집중 영상이 화면에 떠 있는 동안(페이드 아웃 끝날 때까지 포함) true
+  const [fvMounted, setFvMounted] = useState(false);
+  const [fvOpacity, setFvOpacity] = useState(0);
+  useEffect(() => {
+    if (focusVideoActive) {
+      setFvMounted(true);
+      const t = setTimeout(() => setFvOpacity(1), 40);
+      return () => clearTimeout(t);
+    }
+    setFvOpacity(0);
+    const t = setTimeout(() => setFvMounted(false), 1100);
+    return () => clearTimeout(t);
+  }, [focusVideoActive]);
+
+  // 영상의 처음 · 끝 1.5초는 검은 화면으로 페이드 (유튜브 플레이어가 보내는 재생 시간 정보를 사용)
+  const focusVideoActiveRef = useRef(false);
+  focusVideoActiveRef.current = focusVideoActive;
+  const ytGotInfoRef = useRef(false);
+  const ytDurRef = useRef(0);
+  const ytStateRef = useRef(-1);
+  const ytListen = useCallback(() => {
+    const w = ytIframeRef.current && ytIframeRef.current.contentWindow;
+    if (!w) return;
+    try {
+      w.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*');
+    } catch {
+      /* 무시 */
+    }
+  }, []);
+  const onYtLoad = useCallback(() => {
+    const f = ytIframeRef.current;
+    if (!f) return;
+    ytGotInfoRef.current = false;
+    ytDurRef.current = 0;
+    ytStateRef.current = -1;
+    f.style.opacity = focusVideoActiveRef.current ? '0' : '1';
+    ytListen();
+    setTimeout(ytListen, 800);
+    setTimeout(ytListen, 2000);
+    // 재생 정보를 못 받는 경우에도 영상이 계속 안 보이는 일이 없도록
+    setTimeout(() => {
+      if (!ytGotInfoRef.current && ytIframeRef.current) ytIframeRef.current.style.opacity = '1';
+    }, 3500);
+  }, [ytListen]);
+  useEffect(() => {
+    const onMsg = (e) => {
+      const f = ytIframeRef.current;
+      if (!f || e.source !== f.contentWindow) return;
+      let d = e.data;
+      if (typeof d === 'string') {
+        try {
+          d = JSON.parse(d);
+        } catch {
+          return;
+        }
+      }
+      if (!d || d.event !== 'infoDelivery' || !d.info) return;
+      ytGotInfoRef.current = true;
+      if (typeof d.info.playerState === 'number') ytStateRef.current = d.info.playerState;
+      if (typeof d.info.duration === 'number' && d.info.duration > 0) ytDurRef.current = d.info.duration;
+      if (!focusVideoActiveRef.current) {
+        f.style.opacity = '1';
+        return;
+      }
+      const t = d.info.currentTime;
+      if (ytStateRef.current === 0) {
+        f.style.opacity = '0'; // 끝남 → 검은 화면
+        return;
+      }
+      if (typeof t !== 'number' || ytStateRef.current !== 1) {
+        f.style.opacity = '1';
+        return;
+      }
+      const edge = 1.5;
+      let o = Math.min(1, t / edge);
+      if (ytDurRef.current > 0) o = Math.min(o, (ytDurRef.current - t) / edge);
+      f.style.opacity = String(Math.max(0, Math.min(1, o)));
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, []);
+  useEffect(() => {
+    if (!focusVideoActive && ytIframeRef.current) ytIframeRef.current.style.opacity = '1';
+  }, [focusVideoActive]);
   useEffect(() => {
     if (!focusMenuOpen) return undefined;
     const close = () => setFocusMenuOpen(false);
@@ -10857,13 +10941,21 @@ const unsubChars = onSnapshot(
               createPortal(
                 <div
                   style={
-                    focusVideoActive
-                      ? { position: 'absolute', inset: 0, zIndex: 34, pointerEvents: 'none', containerType: 'size' }
+                    fvMounted
+                      ? {
+                          position: 'absolute',
+                          inset: 0,
+                          zIndex: 34,
+                          pointerEvents: 'none',
+                          containerType: 'size',
+                          opacity: fvOpacity,
+                          transition: 'opacity 1s ease',
+                        }
                       : bgmPopoverOpen
                       ? { position: 'fixed', top: '56px', right: '24px', width: '300px', height: '168px', zIndex: 60, pointerEvents: 'auto' }
                       : { position: 'fixed', left: '-9999px', top: '-9999px', width: '200px', height: '120px' }
                   }
-                  className={`overflow-hidden bg-black ${focusVideoActive ? '' : 'shadow-xl border-2 border-[#0047ff]'}`}
+                  className={`overflow-hidden bg-black ${fvMounted ? '' : 'shadow-xl border-2 border-[#0047ff]'}`}
                 >
                   <iframe
                     ref={ytIframeRef}
@@ -10871,8 +10963,9 @@ const unsubChars = onSnapshot(
                     title="Synced YouTube BGM"
                     width="100%"
                     height="100%"
+                    onLoad={onYtLoad}
                     style={
-                      focusVideoActive && focusVideoCover
+                      fvMounted && focusVideoCover
                         ? {
                             position: 'absolute',
                             left: '50%',
@@ -10881,8 +10974,9 @@ const unsubChars = onSnapshot(
                             height: 'max(56.25cqw, 100cqh)',
                             transform: 'translate(-50%, -50%)',
                             border: 0,
+                            transition: 'opacity .4s linear',
                           }
-                        : { border: 0 }
+                        : { border: 0, transition: 'opacity .4s linear' }
                     }
                     src={`https://www.youtube.com/embed/${activeYoutubeId}?autoplay=1&enablejsapi=1&loop=${
                       bgmLoop ? 1 : 0
@@ -11369,7 +11463,7 @@ const unsubChars = onSnapshot(
                         <span>
                           <span className="font-bold">영상을 화면에 크게 틀기</span>
                           <span className="block text-[10px] text-slate-500">
-                            BGM 유튜브 영상이 있으면 자동으로 고정 재생돼요. 채팅이 열려 있으면 채팅은 가리지 않아요.
+                            {activeYoutubeId ? '재생 중인 유튜브 영상이 화면에 고정돼요. 대사창 · 컷인 · 주사위는 숨겨져요.' : '지금 재생 중인 영상이 없어요. 상단 BGM 플레이어에서 유튜브 곡을 누르면 돼요.'}
                           </span>
                         </span>
                       </label>
@@ -11889,7 +11983,7 @@ const unsubChars = onSnapshot(
           )}
 
           {/* FULL-MAP 3D PHYSICS NEON DICE SIMULATION + RESULT CARD */}
-          {diceRollBanner && (
+          {diceRollBanner && !fvMounted && (
             <>
               <DiceRoller
                 key={`canvas-${diceRollBanner.id}`}
@@ -11932,7 +12026,7 @@ const unsubChars = onSnapshot(
           )}
 
           {/* CUT-IN 연출 OVERLAY (BANNER / CENTER / FLASH) — ★ v7: 캐릭터 스탠딩 컷인 */}
-          {activeCutinBanner && (() => {
+          {activeCutinBanner && !fvMounted && (() => {
             const ciStanding = activeCutinBanner.charId
               ? getStandingUrl(activeCutinBanner.charId, activeCutinBanner.expression)
               : '';
@@ -12417,7 +12511,10 @@ const unsubChars = onSnapshot(
               ================================================================== */}
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            style={{ bottom: `${bottomDockOpen ? bottomToolbarH + 18 : 12}px` }}
+            style={{
+              bottom: `${bottomDockOpen ? bottomToolbarH + 18 : 12}px`,
+              ...(fvMounted ? { display: 'none' } : {}),
+            }}
             className="no-board-zoom pointer-events-none absolute inset-x-2 sm:inset-x-4 z-[35] flex flex-col items-center transition-all"
           >
             <div className="w-full max-w-3xl relative">
