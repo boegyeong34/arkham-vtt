@@ -7076,6 +7076,7 @@ function DesignEditorWindow({
   onSetImage,
   onToggleEditMode,
   onApplyTemplate,
+  onPreviewRoom,
 }) {
   const hostWin = useContext(HostWinContext) || window;
   const [scope, setScope] = useState('me');
@@ -7097,6 +7098,14 @@ function DesignEditorWindow({
     else onChangePersonalVars({ ...(personalVars || {}), ...p.vars });
   };
   const images = isRoom ? roomImages || {} : personalImages || {};
+
+  /* 방 전체 기본 디자인: 저장 전에도 내 화면에 실시간으로 보여 줘요 */
+  useEffect(() => {
+    if (onPreviewRoom) onPreviewRoom(isRoom ? { ...roomDraft.vars } : null);
+  }, [isRoom, roomDraft, onPreviewRoom]);
+  useEffect(() => () => {
+    if (onPreviewRoom) onPreviewRoom(null);
+  }, [onPreviewRoom]);
 
   useEffect(() => {
     let alive = true;
@@ -7163,7 +7172,7 @@ function DesignEditorWindow({
         )}
       </div>
       <div className="flex flex-wrap gap-1 text-[10px] font-extrabold">
-        <button type="button" onClick={() => onApplyTemplate(t, isRoom ? 'room' : 'me')} className="px-2 py-0.5 bg-[#0047ff] text-white">
+        <button type="button" onClick={() => { if (isRoom) setRoomDraft((d) => ({ ...d, vars: { ...t.vars } })); onApplyTemplate(t, isRoom ? 'room' : 'me'); }} className="px-2 py-0.5 bg-[#0047ff] text-white">
           {isRoom ? '방 전체에 적용' : '내 화면에 적용'}
         </button>
         {t.builtin ? (
@@ -7333,9 +7342,14 @@ function DesignEditorWindow({
 
         <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200">
           {isRoom ? (
-            <button type="button" onClick={() => onSaveRoom(roomDraft.vars)} className="flex-1 py-1.5 bg-[#0047ff] text-white font-black text-[11px]">
-              방 전체에 저장
-            </button>
+            <>
+              <span className="text-[10px] font-bold text-slate-500 leading-tight">
+                바꾸는 즉시 내 화면에 보여요.<br />저장해야 다른 사람에게도 적용돼요.
+              </span>
+              <button type="button" onClick={() => onSaveRoom(roomDraft.vars)} className="flex-1 py-1.5 bg-[#0047ff] text-white font-black text-[11px]">
+                방 전체에 저장
+              </button>
+            </>
           ) : (
             <button type="button" onClick={onResetPersonal} className="px-3 py-1.5 bg-slate-200 text-slate-700 font-bold text-[11px]">
               내 색 · 글꼴 설정 초기화
@@ -10502,9 +10516,13 @@ const unsubChars = onSnapshot(
     });
     return out;
   }, [roomTheme, personalUiTheme]);
+  const [roomPreviewVars, setRoomPreviewVars] = useState(null);
   const effectiveThemeVars = useMemo(
-    () => ({ ...(roomTheme.vars || {}), ...(personalUiTheme?.themeVars || {}) }),
-    [roomTheme, personalUiTheme]
+    () =>
+      roomPreviewVars
+        ? { ...roomPreviewVars }
+        : { ...(roomTheme.vars || {}), ...(personalUiTheme?.themeVars || {}) },
+    [roomTheme, personalUiTheme, roomPreviewVars]
   );
   const themeRootStyle = useMemo(() => {
     if (!gameThemeEnabled) return undefined;
@@ -15310,6 +15328,7 @@ const unsubChars = onSnapshot(
               onSetImage={setThemeImage}
               onToggleEditMode={() => setUiEditMode((v) => !v)}
               onApplyTemplate={applyUiTemplate}
+              onPreviewRoom={setRoomPreviewVars}
             />
               }
               allowPlayerEdit={allowPlayerEdit}
@@ -15369,6 +15388,7 @@ const unsubChars = onSnapshot(
               onSetImage={setThemeImage}
               onToggleEditMode={() => setUiEditMode((v) => !v)}
               onApplyTemplate={applyUiTemplate}
+              onPreviewRoom={setRoomPreviewVars}
             />
           )}
 
