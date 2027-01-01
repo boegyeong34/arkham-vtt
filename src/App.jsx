@@ -2496,7 +2496,7 @@ function scnScrollToIndex(ta, idx) {
 }
 
 /** 시나리오 편집기 — 별도 창(또는 큰 창)에서 긴 대본을 장 단위로 다뤄요 */
-function ScenarioEditorWindow({ text, onChange, refs, pos, nextIdx, autoSec, onSetPos, popupWin, rootStyle, onClose, onToggleMode, roomId, onPreviewSfx }) {
+function ScenarioEditorWindow({ text, onChange, refs, pos, nextIdx, autoSec, onSetPos, popupWin, rootStyle, onClose, onToggleMode, roomId, onPreviewSfx, mode }) {
   const hostWin = popupWin || window;
   const inPopup = !!popupWin;
   const taRef = useRef(null);
@@ -3498,13 +3498,23 @@ function ScenarioEditorWindow({ text, onChange, refs, pos, nextIdx, autoSec, onS
           ↷ 다시
         </button>
         {inPopup ? (
-          <button type="button" onClick={onToggleMode} className={btn}>
-            창 안으로 되돌리기
-          </button>
+          <>
+            <button type="button" onClick={() => onToggleMode(mode === 'tab' ? 'window' : 'tab')} className={btn} title="브라우저 위쪽 탭 줄 ↔ 작은 별도 창">
+              {mode === 'tab' ? '별도 창으로' : '탭으로'}
+            </button>
+            <button type="button" onClick={() => onToggleMode('float')} className={btn}>
+              창 안으로 되돌리기
+            </button>
+          </>
         ) : (
-          <button type="button" onClick={onToggleMode} className={btn}>
-            새 창으로 열기
-          </button>
+          <>
+            <button type="button" onClick={() => onToggleMode('tab')} className={btn}>
+              새 탭으로 열기
+            </button>
+            <button type="button" onClick={() => onToggleMode('window')} className={btn}>
+              별도 창으로
+            </button>
+          </>
         )}
       </span>
     </div>
@@ -11886,9 +11896,9 @@ const unsubChars = onSnapshot(
   const scnEdWinRef = useRef(null);
   const [scnEdMode, setScnEdMode] = useState(() => {
     try {
-      return localStorage.getItem('vtt_scn_mode') || 'window';
+      return localStorage.getItem('vtt_scn_mode') || 'tab';
     } catch {
-      return 'window';
+      return 'tab';
     }
   });
   const scnRefs = useMemo(() => {
@@ -11907,14 +11917,19 @@ const unsubChars = onSnapshot(
   const openScenarioEditor = (forceMode) => {
     const mode = forceMode || scnEdMode;
     let w = null;
-    if (mode === 'window') {
+    if (mode === 'window' || mode === 'tab') {
       try {
-        const left = Math.max(0, (window.screenX || 0) + 60);
-        w = window.open('', 'vtt_scenario_editor', `popup=yes,width=1320,height=860,left=${left},top=50,resizable=yes,scrollbars=yes`);
+        if (mode === 'tab') {
+          /* 창 모양 옵션을 주지 않으면 브라우저 위쪽 탭 줄에 새 탭으로 열려요 */
+          w = window.open('', 'vtt_scenario_editor');
+        } else {
+          const left = Math.max(0, (window.screenX || 0) + 60);
+          w = window.open('', 'vtt_scenario_editor', `popup=yes,width=1320,height=860,left=${left},top=50,resizable=yes,scrollbars=yes`);
+        }
       } catch {
         w = null;
       }
-      if (!w) showToast('새 창이 차단됐어요. 주소창의 팝업 허용을 켜면 새 창으로 열려요. 지금은 창 안에서 열게요.');
+      if (!w) showToast('새 탭이 차단됐어요. 주소창의 팝업 허용을 켜면 열려요. 지금은 창 안에서 열게요.');
     }
     scnEdWinRef.current = w;
     setScnEdWin(w);
@@ -11937,8 +11952,8 @@ const unsubChars = onSnapshot(
       /* 무시 */
     }
   };
-  const toggleScnEdMode = () => {
-    const next = scnEdMode === 'window' ? 'float' : 'window';
+  const toggleScnEdMode = (target) => {
+    const next = typeof target === 'string' ? target : scnEdMode === 'float' ? 'tab' : 'float';
     setScnEdMode(next);
     try {
       localStorage.setItem('vtt_scn_mode', next);
@@ -16754,7 +16769,7 @@ const unsubChars = onSnapshot(
                           title="긴 대본을 장 단위로 편하게 고치는 별도 창을 열어요"
                           className={`px-2 py-1 font-black ${scnEdOpen ? 'bg-[#0047ff] text-white' : 'bg-white text-slate-600'}`}
                         >
-                          대본 편집 · 새 창
+                          대본 편집 · 새 탭
                         </button>
                       </div>
                       <select
@@ -17710,6 +17725,7 @@ const unsubChars = onSnapshot(
               rootStyle={themeRootStyle}
               onClose={closeScenarioEditor}
               onToggleMode={toggleScnEdMode}
+              mode={scnEdMode}
               roomId={roomId}
               onPreviewSfx={previewSfxLocal}
             />
