@@ -1507,6 +1507,13 @@ const SCENARIO_SAMPLE = `# 1장. 저택 도착
 책장 사이로 오래된 종이 냄새가 풍깁니다.
 [핸드아웃: 낡은 일기장]`;
 
+/* ★ v19: 서브 장 — 제목 앞에 [서브] / 서브: 를 붙이면 메인 흐름에서 건너뛰고 분기로만 들어가요 */
+const SCN_SUB_RE = /^(?:[\[【(]\s*(?:서브|sub|side)\s*[\]】)]|(?:서브|sub|side)\s*[:：])\s*/i;
+function scnSubInfo(title) {
+  const t = String(title || '').trim();
+  const m = t.match(SCN_SUB_RE);
+  return m ? { sub: true, name: t.slice(m[0].length).trim() || t } : { sub: false, name: t };
+}
 function parseScenarioScript(text) {
   const rows = [];
   const chapters = [];
@@ -1521,7 +1528,7 @@ function parseScenarioScript(text) {
       else if (/^#{1,3}\s*/.test(t) || /^■\s*/.test(t)) {
         const title = t.replace(/^#{1,3}\s*|^■\s*/, '').trim() || `장 ${chapters.length + 1}`;
         row = { kind: 'heading', text: title };
-        chapters.push({ row: i, title });
+        chapters.push({ row: i, title, ...scnSubInfo(title) });
       } else {
         const dm = t.match(/^\[\s*([^:\]：]+?)\s*(?:[:：]\s*([^\]]*))?\]$/);
         if (dm) row = { kind: 'directive', cmd: dm[1].trim(), arg: (dm[2] || '').trim(), text: t };
@@ -1532,8 +1539,21 @@ function parseScenarioScript(text) {
       }
       rows.push({ ...row, i, raw });
     });
+  let mainNo = 0;
+  let subNo = 0;
+  chapters.forEach((c) => {
+    if (c.sub) {
+      subNo += 1;
+      c.no = 0;
+      c.subNo = subNo;
+      c.parent = mainNo;
+    } else {
+      mainNo += 1;
+      c.no = mainNo;
+    }
+  });
   const sendable = rows.filter((r) => r.kind === 'line' || r.kind === 'directive').map((r) => r.i);
-  return { rows, chapters, sendable };
+  return { rows, chapters, sendable, mainCount: mainNo };
 }
 
 function scenarioChapterAt(chapters, rowIdx) {
@@ -1864,7 +1884,7 @@ function scnBlocks(lines) {
     start: h,
     end: k + 1 < heads.length ? heads[k + 1] : lines.length,
     title: scnHeadingTitle(lines[h].trim()) || `장 ${k + 1}`,
-  }));
+  })).map((b) => ({ ...b, ...scnSubInfo(b.title) }));
   return { preEnd: heads.length ? heads[0] : lines.length, blocks };
 }
 function scnStat(lines, start, end) {
@@ -2045,6 +2065,7 @@ function scnRenumber(text) {
     .map((l) => {
       const t = l.trim();
       if (!scnIsHeading(t)) return l;
+      if (scnSubInfo(scnHeadingTitle(t)).sub) return l;
       n += 1;
       const title = scnHeadingTitle(t)
         .replace(/^(?:제\s*)?\d+\s*[장화막부절]\s*[.:·\-]?\s*/, '')
@@ -2053,6 +2074,18 @@ function scnRenumber(text) {
       return title ? `# ${n}장. ${title}` : `# ${n}장`;
     })
     .join('\n');
+}
+/* k번째 장을 서브 ↔ 메인으로 바꾸기 */
+function scnToggleSub(text, k) {
+  const lines = text.split('\n');
+  const { blocks } = scnBlocks(lines);
+  const b = blocks[k];
+  if (!b) return text;
+  const t = lines[b.start].trim();
+  const marks = (t.match(/^(#{1,3}\s*|■\s*)/) || ['# '])[0];
+  const title = scnHeadingTitle(t);
+  lines[b.start] = b.sub ? `${marks}${b.name}` : `${marks}[서브] ${title}`;
+  return lines.join('\n');
 }
 /* 긴 줄(대사 포함)을 문장 단위로 나누기 */
 function scnSplitLongLines(text, limit) {
@@ -2102,12 +2135,18 @@ function scnResolveTarget(parsed, q) {
   if (/^(끝|종료|end)$/i.test(s)) return { row: parsed.rows.length, title: '시나리오 끝', k: -1 };
   const low = s.toLowerCase();
   const ch = parsed.chapters;
-  let k = ch.findIndex((c) => c.title.toLowerCase() === low);
+  let k = ch.findIndex((c) => c.title.toLowerCase() === low || c.name.toLowerCase() === low);
   if (k < 0) {
     const m = s.match(/^(\d+)\s*장?$/);
-    if (m) k = Number(m[1]) - 1;
+    if (m) k = ch.findIndex((c) => !c.sub && c.no === Number(m[1]));
+    const sm = s.match(/^서브\s*(\d+)$/);
+    if (sm) k = ch.findIndex((c) => c.sub && c.subNo === Number(sm[1]));
   }
-  if (k < 0) k = ch.findIndex((c) => c.title.toLowerCase().includes(low));
+  if (k < 0) {
+    const bare = low.replace(/^(?:서브|sub|side)\s*[:：]?\s+/, '');
+    if (bare !== low && bare) k = ch.findIndex((c) => c.sub && (c.name.toLowerCase() === bare || c.name.toLowerCase().includes(bare)));
+  }
+  if (k < 0) k = ch.findIndex((c) => c.title.toLowerCase().includes(low) || c.name.toLowerCase().includes(low));
   if (k < 0 || !ch[k]) return null;
   return { row: ch[k].row, title: ch[k].title, k };
 }
@@ -2180,6 +2219,21 @@ function scnCheck(parsed, refs, opt) {
     }
   });
   if (emptyFrom !== null) probs.push({ sev: 'warn', row: emptyFrom, msg: '내용이 없는 장이에요' });
+  const hit = new Set();
+  parsed.rows.forEach((r) => {
+    if (r.kind !== 'directive') return;
+    const ty = scnCmdType(r.cmd);
+    if (ty === 'goto') {
+      const t = scnResolveTarget(parsed, r.arg);
+      if (t) hit.add(t.k);
+    } else if (ty === 'branch') {
+      const t = scnResolveTarget(parsed, scnSplitBranchArg(r.arg).target);
+      if (t) hit.add(t.k);
+    }
+  });
+  parsed.chapters.forEach((c, k) => {
+    if (c.sub && !hit.has(k)) probs.push({ sev: 'warn', row: c.row, msg: `서브 장 '${c.name}'으로 가는 분기나 이동이 없어서 진행 중에는 건너뛰어져요` });
+  });
   return probs;
 }
 
@@ -2723,7 +2777,7 @@ function ScenarioEditorWindow({ text, onChange, refs, pos, nextIdx, autoSec, onS
   const outline = (
     <div className="flex flex-col min-h-0 h-full">
       <div className="px-3 py-2 border-b border-slate-200 flex items-center gap-2">
-        <span className="text-[12px] font-black flex-1">목차 · 장 {blocks.length}개</span>
+        <span className="text-[12px] font-black flex-1">목차 · 장 {blocks.length}개{blocks.some((x) => x.sub) ? ` (서브 ${blocks.filter((x) => x.sub).length})` : ''}</span>
         <button
           type="button"
           className={btn}
@@ -2731,12 +2785,25 @@ function ScenarioEditorWindow({ text, onChange, refs, pos, nextIdx, autoSec, onS
           onClick={() => {
             const ta = taRef.current;
             const ln = ta ? ta.value.slice(0, ta.selectionStart).split('\n').length - 1 : 0;
-            const name = `${blocks.length + 1}장`;
+            const name = `${blocks.filter((x) => !x.sub).length + 1}장`;
             const next = scnInsertHeading(local, ln, name);
             applyTool(next, `'${name}'을(를) 커서 위치에 만들었어요.`);
           }}
         >
           + 여기서 장 나누기
+        </button>
+        <button
+          type="button"
+          className={btn}
+          title="분기로만 들어가는 서브 장을 커서 위치에 만들어요 (메인 1장·2장 번호에 안 들어가요)"
+          onClick={() => {
+            const ta = taRef.current;
+            const ln = ta ? ta.value.slice(0, ta.selectionStart).split('\n').length - 1 : 0;
+            const name = `[서브] 서브 ${blocks.filter((x) => x.sub).length + 1}`;
+            applyTool(scnInsertHeading(local, ln, name), `'${name}'을(를) 커서 위치에 만들었어요.`);
+          }}
+        >
+          + 서브 장
         </button>
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5">
@@ -2759,9 +2826,9 @@ function ScenarioEditorWindow({ text, onChange, refs, pos, nextIdx, autoSec, onS
           const st = scnStat(lines, b.start, b.end);
           const active = curChapter === k;
           return (
-            <div key={`${b.start}-${k}`} className={`border rounded px-2 py-1.5 ${active ? 'border-[#1f4bff] bg-blue-50' : 'border-slate-200 bg-white'}`}>
+            <div key={`${b.start}-${k}`} className={`border rounded px-2 py-1.5 ${b.sub ? 'ml-3 border-dashed' : ''} ${active ? 'border-[#1f4bff] bg-blue-50' : b.sub ? 'border-violet-300 bg-violet-50/40' : 'border-slate-200 bg-white'}`}>
               <div className="flex items-center gap-1.5">
-                <span className="font-mono text-[10px] text-slate-400 w-5 shrink-0">{k + 1}</span>
+                <span className="font-mono text-[10px] text-slate-400 w-5 shrink-0">{b.sub ? '↳' : blocks.slice(0, k + 1).filter((x) => !x.sub).length}</span>
                 {editingK === k ? (
                   <input
                     autoFocus
@@ -2783,9 +2850,10 @@ function ScenarioEditorWindow({ text, onChange, refs, pos, nextIdx, autoSec, onS
                   />
                 ) : (
                   <button type="button" onClick={() => jumpTo(b.start)} className="flex-1 min-w-0 text-left text-[12px] font-bold truncate" title="눌러서 이 장으로 이동">
-                    {b.title}
+                    {b.sub ? b.name : b.title}
                   </button>
                 )}
+                {b.sub ? <span className="shrink-0 px-1 text-[9px] font-black bg-violet-600 text-white rounded">서브</span> : null}
                 {progChapter === k ? <span className="shrink-0 px-1 text-[9px] font-black bg-[#1f4bff] text-white rounded">진행 중</span> : null}
               </div>
               <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 mt-1">
@@ -2815,6 +2883,9 @@ function ScenarioEditorWindow({ text, onChange, refs, pos, nextIdx, autoSec, onS
                   }}
                 >
                   이름
+                </button>
+                <button type="button" title={b.sub ? '분기 전용 서브 장을 메인 장으로 바꿔요' : '메인 흐름에서 빼고 분기로만 들어가는 서브 장으로 바꿔요'} className="px-1.5 text-[10px] font-bold border border-violet-300 text-violet-700 rounded bg-white" onClick={() => applyTool(scnToggleSub(local, k), b.sub ? `'${b.name}'을(를) 메인 장으로 바꿨어요.` : `'${b.title}'을(를) 서브 장으로 바꿨어요.`)}>
+                  {b.sub ? '메인으로' : '서브로'}
                 </button>
                 <button type="button" title="이 장의 제목 줄만 지워 앞 장과 합쳐요" className="px-1.5 text-[10px] font-bold border border-slate-300 rounded bg-white" onClick={() => applyTool(scnMergePrev(local, k), `'${b.title}'을(를) 앞 장과 합쳤어요.`)}>
                   합치기
@@ -3172,7 +3243,7 @@ function ScenarioEditorWindow({ text, onChange, refs, pos, nextIdx, autoSec, onS
           <select value={dryChapter} onChange={(e) => setDryK(Number(e.target.value))} className="w-full border border-slate-300 bg-white text-[12px] px-1.5 py-1">
             {blocks.map((b, k) => (
               <option key={`${b.start}-${k}`} value={k}>
-                {k + 1}. {b.title}
+                {b.sub ? '↳ 서브 · ' : `${blocks.slice(0, k + 1).filter((x) => !x.sub).length}. `}{b.sub ? b.name : b.title}
               </option>
             ))}
           </select>
@@ -5340,8 +5411,23 @@ function parseMultiDiceCommand(trimmed) {
 }
 
 /** 코코포리아 캐릭터 클립보드 JSON → 시트 데이터 */
+/* 값이 빠진 곳("value":,) · 끝 쉼표 · 둥근 따옴표처럼 손으로 고친 JSON도 읽어요 */
+function looseJsonParse(text) {
+  const raw = String(text || '').trim();
+  try {
+    return JSON.parse(raw);
+  } catch {
+    const fixed = raw
+      .replace(/[\u201C\u201D]/g, '"')
+      .replace(/:\s*(?=[,}\]])/g, ': null')
+      .replace(/,\s*(?=[}\]])/g, '')
+      .replace(/^\uFEFF/, '');
+    return JSON.parse(fixed);
+  }
+}
+const CCF_STAT_NAMES = { 근력: 'STR', 건강: 'CON', 크기: 'SIZ', 민첩: 'DEX', 민첩성: 'DEX', 외모: 'APP', 지능: 'INT', '지능(아이디어)': 'INT', 아이디어: 'INT', 정신: 'POW', 정신력: 'POW', 교육: 'EDU' };
 function parseCcfoliaCharacterJson(text) {
-  const parsed = JSON.parse(String(text || '').trim());
+  const parsed = looseJsonParse(text);
   const d = parsed && parsed.data ? parsed.data : parsed;
   if (!d || typeof d !== 'object') throw new Error('invalid');
   const params = Array.isArray(d.params) ? d.params : [];
@@ -5350,6 +5436,10 @@ function parseCcfoliaCharacterJson(text) {
     const lbl = String(p?.label || '').trim();
     if (lbl) paramMap[lbl] = p.value;
   });
+  (Array.isArray(d.status) ? d.status : []).forEach((st) => {
+    const lbl = String(st?.label || '').trim();
+    if (lbl && st.value !== null && st.value !== undefined && st.value !== '') paramMap[lbl] = st.value;
+  });
   const stats = {};
   const skills = [];
   params.forEach((p) => {
@@ -5357,6 +5447,7 @@ function parseCcfoliaCharacterJson(text) {
     const v = parseInt(p?.value, 10);
     if (!label || isNaN(v)) return;
     const k = label.toUpperCase();
+    if (['이동력', '체구', 'DB', 'MOV', 'BUILD', '빌드'].includes(k) || k === label && ['이동력', '체구'].includes(label)) return;
     if (COC_STAT_KEYS.includes(k)) stats[k] = v;
     else skills.push({ name: label, value: v, checked: false });
   });
@@ -5377,6 +5468,11 @@ function parseCcfoliaCharacterJson(text) {
     else if (!nm) nm = tail;
     if (!nm || isNaN(val)) return;
     if (COC_STAT_KEYS.includes(nm.toUpperCase())) return;
+    if (RESOURCE_KEY_MAP[nm] || RESOURCE_KEY_MAP[nm.toUpperCase()]) return;
+    if (CCF_STAT_NAMES[nm]) {
+      if (stats[CCF_STAT_NAMES[nm]] === undefined) stats[CCF_STAT_NAMES[nm]] = val;
+      return;
+    }
     if (!skills.some((s) => s.name === nm)) skills.push({ name: nm, value: val, checked: false });
   });
   const res = {};
@@ -5384,8 +5480,9 @@ function parseCcfoliaCharacterJson(text) {
     const raw = String(st?.label || '').trim();
     const key = RESOURCE_KEY_MAP[raw] || RESOURCE_KEY_MAP[raw.toUpperCase()];
     if (!key) return;
-    const v = parseInt(st.value, 10);
+    let v = parseInt(st.value, 10);
     const mx = parseInt(st.max, 10);
+    if (isNaN(v) && !isNaN(mx)) v = mx; /* 현재 값이 비어 있으면 최대값으로 */
     if (!isNaN(v)) res[key] = v;
     if (!isNaN(mx) && RESOURCE_MAX_KEYS[key]) res[RESOURCE_MAX_KEYS[key]] = mx;
   });
@@ -9878,6 +9975,7 @@ function AppInner() {
   const [toastMsg, setToastMsg] = useState('');
   const toastTimerRef = useRef(null);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [resetMode, setResetMode] = useState('chat');
 
   const showToast = useCallback((msg) => {
     setToastMsg(msg);
@@ -11363,10 +11461,20 @@ const unsubChars = onSnapshot(
   const runScenarioRowRef = useRef(() => ({}));
   const [scenarioBranch, setScenarioBranch] = useState(null);
   const scenarioParsed = useMemo(() => parseScenarioScript(scenarioText), [scenarioText]);
-  const scenarioNextIdx = useMemo(
-    () => scenarioParsed.sendable.find((i) => i >= scenarioPos),
-    [scenarioParsed, scenarioPos]
-  );
+  const scenarioNextIdx = useMemo(() => {
+    /* 서브 장은 분기·이동으로 들어갔을 때만 진행하고, 그냥 이어 갈 때는 건너뛰어요 */
+    const ch = scenarioParsed.chapters;
+    const subOf = (i) => {
+      const k = scenarioChapterAt(ch, i);
+      return k >= 0 && ch[k].sub ? k : -1;
+    };
+    const startSub = subOf(scenarioPos);
+    return scenarioParsed.sendable.find((i) => {
+      if (i < scenarioPos) return false;
+      const sk = subOf(i);
+      return sk < 0 || sk === startSub;
+    });
+  }, [scenarioParsed, scenarioPos]);
   const autoChapterRef = useRef(-1);
   useEffect(() => {
     if (streamStatus !== 'running') return;
@@ -11878,14 +11986,14 @@ const unsubChars = onSnapshot(
   );
   runScenarioRowRef.current = runScenarioRow;
   const scenarioSendNext = useCallback(() => {
-    const idx = scenarioParsed.sendable.find((i) => i >= scenarioPos);
+    const idx = scenarioNextIdx;
     if (idx === undefined) {
       showToast('시나리오 끝이에요.');
       return;
     }
     const res = runScenarioRow(scenarioParsed.rows[idx]) || {};
     setScenarioPos(res.jump !== undefined ? res.jump : idx + 1);
-  }, [scenarioParsed, scenarioPos, runScenarioRow, showToast]);
+  }, [scenarioParsed, scenarioNextIdx, runScenarioRow, showToast]);
   const scenarioStepBack = useCallback(() => {
     const prev = [...scenarioParsed.sendable].reverse().find((i) => i < scenarioPos);
     setScenarioPos(prev === undefined ? 0 : prev);
@@ -12034,19 +12142,28 @@ const unsubChars = onSnapshot(
     [allSfx]
   );
   const scenarioProgress = useMemo(() => {
-    const total = scenarioParsed.sendable.length;
-    const done = scenarioParsed.sendable.filter((i) => i < scenarioPos).length;
-    const nextIdx = scenarioParsed.sendable.find((i) => i >= scenarioPos);
-    const chIdx = scenarioChapterAt(scenarioParsed.chapters, nextIdx === undefined ? scenarioParsed.rows.length : nextIdx);
+    const chs = scenarioParsed.chapters;
+    const isMainRow = (i) => {
+      const k = scenarioChapterAt(chs, i);
+      return !(k >= 0 && chs[k].sub);
+    };
+    const mainSend = scenarioParsed.sendable.filter(isMainRow);
+    const total = mainSend.length;
+    const done = mainSend.filter((i) => i < scenarioPos).length;
+    const nextIdx = scenarioNextIdx;
+    const chIdx = scenarioChapterAt(chs, nextIdx === undefined ? scenarioParsed.rows.length : nextIdx);
+    const cur = chIdx >= 0 ? chs[chIdx] : null;
+    const mainIdx = cur ? (cur.sub ? cur.parent - 1 : cur.no - 1) : -1;
     return {
       total,
       done,
       pct: total ? Math.round((done / total) * 100) : 0,
-      chapterIdx: chIdx,
-      chapterTotal: scenarioParsed.chapters.length,
-      chapterTitle: chIdx >= 0 ? scenarioParsed.chapters[chIdx].title : '',
+      chapterIdx: mainIdx,
+      rawIdx: chIdx,
+      chapterTotal: scenarioParsed.mainCount,
+      chapterTitle: cur ? (cur.sub ? `서브 · ${cur.name}` : cur.title) : '',
     };
-  }, [scenarioParsed, scenarioPos]);
+  }, [scenarioParsed, scenarioPos, scenarioNextIdx]);
 
   // 플레이어에게 진척도 보이기 (GM이 켰을 때만)
   const lastProgressSentRef = useRef('');
@@ -12313,7 +12430,7 @@ const unsubChars = onSnapshot(
       try {
         parsed = parseCcfoliaCharacterJson(text);
       } catch {
-        showToast('올바른 코코포리아 캐릭터 JSON이 아니에요.');
+        showToast('JSON 문법이 맞지 않아요. 쉼표·따옴표·중괄호가 빠지지 않았는지 확인해 주세요.');
         return false;
       }
       if (mode === 'overwrite' && targetChar) {
@@ -14217,7 +14334,7 @@ const unsubChars = onSnapshot(
                   e.stopPropagation();
                   setResetConfirmOpen(true);
                 }}
-                title="방 데이터 초기화"
+                title="방 초기화 (채팅만 / 전체)"
                 className="p-1.5 bg-white/5 hover:bg-rose-600/30 text-slate-300 hover:text-rose-300 border border-white/20"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -16622,7 +16739,7 @@ const unsubChars = onSnapshot(
                   {scenarioParsed.chapters.length > 0 && (
                     <div className="flex flex-wrap gap-1">
                       {scenarioParsed.chapters.map((c, k) => {
-                        const state = k < scenarioProgress.chapterIdx ? 'done' : k === scenarioProgress.chapterIdx ? 'now' : 'todo';
+                        const state = k < scenarioProgress.rawIdx ? 'done' : k === scenarioProgress.rawIdx ? 'now' : 'todo';
                         return (
                           <button
                             key={c.row}
@@ -16632,7 +16749,7 @@ const unsubChars = onSnapshot(
                               setStreamStatus('idle');
                               setScenarioPos(c.row);
                             }}
-                            className={`px-1.5 py-0.5 text-[10px] font-black border max-w-[140px] truncate ${
+                            className={`px-1.5 py-0.5 text-[10px] font-black border max-w-[140px] truncate ${c.sub && state === 'todo' ? 'border-dashed border-violet-300 text-violet-200' : ''} ${
                               state === 'done'
                                 ? 'bg-emerald-700/60 border-emerald-500 text-emerald-50'
                                 : state === 'now'
@@ -16641,7 +16758,7 @@ const unsubChars = onSnapshot(
                             }`}
                           >
                             {state === 'done' ? '✓ ' : ''}
-                            {k + 1}. {c.title}
+                            {c.sub ? `↳ ${c.name}` : `${c.no}. ${c.title}`}
                           </button>
                         );
                       })}
@@ -19460,12 +19577,23 @@ const unsubChars = onSnapshot(
             className="w-full max-w-sm bg-white border-2 border-[#0a0d14] shadow-[8px_8px_0px_#dc2626] p-5 space-y-4 text-xs"
           >
             <div className="font-black text-base text-slate-900">
-              세션 방 데이터 초기화
+              방 초기화
             </div>
-            <p className="text-slate-600 leading-relaxed">
-              현재 방({roomId})의 캐릭터 위치, 채팅 기록, 단서, 장면 데이터를
-              초기 상태로 되돌리시겠습니까?
-            </p>
+            <div className="space-y-1.5">
+              {[
+                ['chat', '채팅만 지우기', '채팅 기록만 모두 지워요. 캐릭터 · 핸드아웃 · 장면 · 시나리오 · 설정은 그대로예요.'],
+                ['all', '방 전체 초기화', `현재 방(${roomId})의 캐릭터 위치, 채팅 기록, 단서, 장면 데이터를 초기 상태로 되돌려요.`],
+              ].map(([id, lb, ds]) => (
+                <label key={id} className={`flex items-start gap-2 border px-2.5 py-2 cursor-pointer ${resetMode === id ? (id === 'all' ? 'border-rose-500 bg-rose-50' : 'border-[#0047ff] bg-blue-50') : 'border-slate-200 bg-white'}`}>
+                  <input type="radio" className="mt-0.5" checked={resetMode === id} onChange={() => setResetMode(id)} />
+                  <span className="min-w-0">
+                    <span className="block font-black text-[13px] text-slate-900">{lb}</span>
+                    <span className="block text-[11px] text-slate-600 leading-relaxed">{ds}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            <p className="text-[11px] text-slate-500 leading-relaxed">지운 뒤에는 되돌릴 수 없어요. 남기고 싶다면 먼저 머리줄의 로그 내려받기로 저장해 두세요.</p>
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
@@ -19478,6 +19606,26 @@ const unsubChars = onSnapshot(
                 type="button"
                 onClick={async () => {
                   await idbDelete(`room_cache_v4_${roomId}`);
+                  if (resetMode === 'chat') {
+                    setMessages(INITIAL_MESSAGES);
+                    if (db && roomId) {
+                      try {
+                        const snap = await getDocs(collection(db, 'artifacts', APP_NAMESPACE, 'public', 'data', `room_${roomId}_msgs`));
+                        const refs = [];
+                        snap.forEach((d) => refs.push(d.ref));
+                        for (let i = 0; i < refs.length; i += 450) {
+                          const batch = writeBatch(db);
+                          refs.slice(i, i + 450).forEach((ref) => batch.delete(ref));
+                          await batch.commit();
+                        }
+                      } catch (err) {
+                        handleFirestoreWriteError(err, '채팅 초기화');
+                      }
+                    }
+                    setResetConfirmOpen(false);
+                    showToast('채팅 기록만 지웠어요. 나머지는 그대로예요.');
+                    return;
+                  }
                   setCharacters(INITIAL_CHARACTERS);
                   setMessages(INITIAL_MESSAGES);
                   setHandouts(INITIAL_HANDOUTS);
@@ -19574,7 +19722,7 @@ const unsubChars = onSnapshot(
                 }}
                 className="px-3 py-1.5 bg-rose-600 text-white font-bold"
               >
-                초기화 실행
+                {resetMode === 'chat' ? '채팅 지우기' : '전체 초기화 실행'}
               </button>
             </div>
           </div>
