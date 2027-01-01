@@ -3695,6 +3695,7 @@ function MapFloatingWindow({
   children,
   bodyClassName = '',
   embedded = false,
+  opacity,
 }) {
   const [pos, setPos] = useState(initialPos);
   const [size, setSize] = useState(() => ({ w: initialWidth, h: initialHeight }));
@@ -3762,6 +3763,7 @@ function MapFloatingWindow({
         width: `min(${size.w}px, calc(100vw - 24px))`,
         height: size.h ? `min(${size.h}px, calc(100vh - 64px))` : undefined,
         zIndex: z,
+        ...(opacity !== undefined ? { opacity } : {}),
       }}
       className="vtt-window no-board-zoom fixed bg-white/95 backdrop-blur-md border-2 border-[#0a0d14] shadow-[6px_6px_0px_#0047ff] flex flex-col overflow-hidden text-xs text-slate-800"
     >
@@ -5052,6 +5054,9 @@ const GAME_THEME_CSS = `
 .gamefx .vtt-tabs.order-last,.gamefx .vtt-tabs.grid,.gamefx .admin-tabs{border-bottom:0!important;border-top:1px solid var(--ln)!important;box-shadow:0 -7px 14px -9px rgba(15,23,42,.38)!important}
 .gamefx .vtt-tabs button.bg-slate-100{background:transparent!important}
 .gamefx .vtt-tabs button.bg-slate-100:hover{color:var(--ac)!important}
+.gamefx .pal-suggest{background:#fff!important;box-shadow:0 -8px 22px -10px rgba(15,23,42,.35)!important}
+.gamefx .pal-suggest button{background:transparent}
+.gamefx .pal-suggest button.bg-blue-50{background:#eff4ff!important}
 
 `;
 
@@ -5547,6 +5552,105 @@ function getChatPaletteLines(ch) {
     ':SAN-1',
     '/san 0/1d3',
   ];
+}
+
+/* ★ v20: 채팅 팔레트를 그룹(탭)으로 나누고, 입력 중 자동완성에 쓰는 함수들 */
+const CCF_CMD_RE = /^(?:CC[BP]?[+-]?\d*\s*<=|[@:/]|\d*[dD]\d)|\{[^}]+\}|<=|>=/i;
+function ccfPaletteItem(line, ch) {
+  const t = String(line || '').trim().replace(/\s{2,}/g, ' ');
+  const num = (v) => (v === null || v === undefined || v === '' || isNaN(Number(v)) ? null : Number(v));
+  let m = t.match(/^(CC[BP]?[+-]?\d*)\s*<=\s*(\{[^}]+\}|\d+)\s*(.*)$/i);
+  if (m) {
+    let val;
+    let ref = '';
+    if (m[2].startsWith('{')) {
+      ref = m[2].slice(1, -1).trim();
+      val = resolveCharValue(ch, ref);
+    } else val = parseInt(m[2], 10);
+    return { line: t, label: (m[3] || '').trim() || ref || t, value: num(val), sub: m[1].toUpperCase() === 'CC' ? '' : m[1].toUpperCase() };
+  }
+  if (t.startsWith('@') && t.length > 1) return { line: t, label: t.slice(1), value: num(resolveCharValue(ch, t.slice(1))), sub: '' };
+  m = t.match(/^(\d*[dD]\d\S*)\s+(\S.*)$/);
+  if (m) return { line: t, label: m[2], value: null, sub: m[1] };
+  return { line: t, label: t, value: null, sub: '' };
+}
+/** 팔레트 → [{title, items:[{line,label,value,sub}]}] (빈 줄로 끊고, 제목 줄 · # 제목 · ■ 제목은 탭 이름이 돼요) */
+function ccfPaletteGroups(ch) {
+  if (!ch) return [];
+  const raw = String(ch.chatPalette || '');
+  const mk = (l) => ccfPaletteItem(l, ch);
+  if (!raw.trim()) {
+    const groups = [
+      { title: '기본', items: ['1d100', '@이성', '@운', ...COC_STAT_KEYS.map((k) => `@${k}`)].map(mk) },
+    ];
+    if ((ch.skills || []).length) groups.push({ title: '기능', items: (ch.skills || []).map((x) => mk(`@${x.name}`)) });
+    groups.push({ title: '수치 변경', items: [':HP-1d3', ':SAN-1', '/san 0/1d3'].map(mk) });
+    return groups;
+  }
+  const groups = [];
+  let cur = null;
+  let chunkStart = true;
+  const lines = raw.split('\n');
+  const nextNonBlank = (i) => {
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const t = lines[j].trim();
+      if (!t) return '';
+      return t;
+    }
+    return '';
+  };
+  const open = (title) => {
+    cur = { title, items: [] };
+    groups.push(cur);
+  };
+  lines.forEach((l, i) => {
+    const t = l.trim();
+    if (!t) {
+      chunkStart = true;
+      return;
+    }
+    const hm = t.match(/^(?:#{1,3}|■)\s*(.+)$/);
+    if (hm) {
+      open(hm[1].trim());
+      chunkStart = false;
+      return;
+    }
+    if (chunkStart && !CCF_CMD_RE.test(t) && CCF_CMD_RE.test(nextNonBlank(i))) {
+      open(t);
+      chunkStart = false;
+      return;
+    }
+    chunkStart = false;
+    if (!cur) open('기본');
+    cur.items.push(mk(t));
+  });
+  const merged = [];
+  groups.forEach((g) => {
+    if (!g.items.length) return;
+    const ex = merged.find((x) => x.title === g.title);
+    if (ex) ex.items.push(...g.items);
+    else merged.push(g);
+  });
+  return merged;
+}
+/** 입력한 글자로 팔레트 명령 찾기 (이름이 그 글자로 시작하는 것 먼저) */
+function ccfPaletteSuggest(groups, query, max = 8) {
+  const q = String(query || '').trim().replace(/^@/, '').toLowerCase();
+  if (!q) return [];
+  const seen = new Set();
+  const out = [];
+  groups.forEach((g) => {
+    g.items.forEach((it) => {
+      if (seen.has(it.line)) return;
+      const lb = it.label.toLowerCase();
+      const sc = lb.startsWith(q) ? 0 : lb.includes(q) ? 1 : it.line.toLowerCase().includes(q) ? 2 : -1;
+      if (sc < 0) return;
+      seen.add(it.line);
+      out.push({ ...it, group: g.title, sc });
+    });
+  });
+  out.sort((a, b) => a.sc - b.sc);
+  return out.slice(0, max);
 }
 
 function mergeCcfoliaSkills(existing, incoming) {
@@ -6687,6 +6791,99 @@ const SHEET_TABS = [
   { id: 'import', label: '불러오기' },
 ];
 
+/** ★ v20: 채팅 팔레트 탭 — 그룹 탭으로 보고, 원문은 접어서 고쳐요 */
+function SheetPaletteTab({ char, canEdit, onPatch }) {
+  const groups = useMemo(() => ccfPaletteGroups(char), [char]);
+  const [gi, setGi] = useState(0);
+  const [rawOpen, setRawOpen] = useState(false);
+  const cur = groups[Math.min(gi, Math.max(0, groups.length - 1))];
+  const hasCustom = !!String(char.chatPalette || '').trim();
+  const materialize = () => (hasCustom ? String(char.chatPalette) : getChatPaletteLines({ ...char, chatPalette: '' }).join('\n'));
+  const removeLine = (line) => {
+    const lines = materialize().split('\n');
+    const idx = lines.findIndex((l) => l.trim().replace(/\s{2,}/g, ' ') === line);
+    if (idx < 0) return;
+    lines.splice(idx, 1);
+    onPatch({ chatPalette: lines.join('\n') });
+  };
+  return (
+    <div className="space-y-2">
+      <div className="text-[11px] text-slate-600 leading-relaxed">
+        채팅창에서 <b>글자만 쳐도</b>(예: &quot;관&quot;) 아래 명령이 떠요. ↑↓로 고르고 <b>Space</b>나 클릭하면 입력칸에 들어가요(전송은 안 돼요). 빈 줄로 나누면 <b>그룹 탭</b>이 되고, 그룹의 첫 줄은 탭 이름이 돼요.
+      </div>
+      <div className="vtt-tabs flex flex-wrap gap-1 p-1 bg-white border border-slate-200 text-[11px] font-bold">
+        {groups.map((g, i) => (
+          <button key={`${g.title}-${i}`} type="button" onClick={() => setGi(i)} className={`px-2 py-1 ${cur === g ? 'bg-[#1f4bff] text-white' : 'text-slate-600 hover:text-[#1f4bff]'}`}>
+            {g.title} <span className="opacity-60 font-mono text-[10px]">{g.items.length}</span>
+          </button>
+        ))}
+        {canEdit && (
+          <button
+            type="button"
+            className="px-2 py-1 text-[#1f4bff]"
+            onClick={() => {
+              onPatch({ chatPalette: `${materialize().replace(/\s+$/, '')}\n\n# 새 그룹\n1d100` });
+              setRawOpen(true);
+            }}
+          >
+            + 그룹
+          </button>
+        )}
+      </div>
+      {cur ? (
+        <div className="grid grid-cols-2 gap-1 max-h-[42vh] overflow-y-auto pr-0.5">
+          {cur.items.map((it, i) => (
+            <div key={`${it.line}-${i}`} className="group flex items-center gap-1.5 border border-slate-200 bg-white px-2 py-1 text-[12px]" title={it.line}>
+              <span className="flex-1 min-w-0 truncate font-bold">{it.label}</span>
+              {it.sub ? <span className="text-[9px] font-mono text-violet-600 border border-violet-200 px-0.5">{it.sub}</span> : null}
+              {it.value !== null ? <span className="font-mono text-[11px] text-[#1f4bff] font-black">{it.value}</span> : null}
+              {canEdit ? (
+                <button type="button" title="이 명령 지우기" onClick={() => removeLine(it.line)} className="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-rose-600 text-[11px]">
+                  ✕
+                </button>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="text-[11px] text-slate-400">명령이 없어요.</div>
+      )}
+      <div className="flex flex-wrap gap-1.5">
+        <button type="button" onClick={() => setRawOpen((v) => !v)} className="px-2.5 py-1 bg-slate-200 text-slate-800 text-[10px] font-extrabold">
+          {rawOpen ? '원문 편집 접기' : '원문 편집'}
+        </button>
+        {canEdit && (
+          <button type="button" onClick={() => onPatch({ chatPalette: getChatPaletteLines({ ...char, chatPalette: '' }).join('\n') })} className="px-2.5 py-1 bg-slate-200 text-slate-800 text-[10px] font-extrabold">
+            기능치로 팔레트 다시 만들기
+          </button>
+        )}
+      </div>
+      {rawOpen && (
+        <>
+          <textarea
+            rows={12}
+            disabled={!canEdit}
+            value={char.chatPalette || ''}
+            onChange={(e) => onPatch({ chatPalette: e.target.value })}
+            placeholder={getChatPaletteLines({ ...char, chatPalette: '' }).slice(0, 12).join('\n')}
+            className="w-full bg-white border border-slate-300 p-2 font-mono text-[12px] leading-relaxed"
+          />
+          <div className="grid grid-cols-2 gap-1 text-[10px] font-mono text-slate-600 bg-slate-50 border border-slate-200 p-2">
+            <span>@관찰력 · 기능 판정</span>
+            <span>CC&lt;=60 관찰력 · 기준치 판정</span>
+            <span>:HP-1d3 · HP 감소</span>
+            <span>:SAN-1 · 이성 감소</span>
+            <span>:MP+2 · MP 회복</span>
+            <span>:행운=50 · 값 지정</span>
+            <span>/san 1/1d6 · 이성 판정</span>
+            <span># 그룹 이름 · 새 탭 시작</span>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Roll20 CoC 7th Edition 시트 스타일 탐사자 시트 창 */
 function CocSheetWindow({
   char,
@@ -6851,7 +7048,7 @@ function CocSheetWindow({
         </div>
 
         {/* 탭 */}
-        <div className="vtt-tabs order-last sticky bottom-0 z-10 flex flex-wrap bg-[#0a0d14] p-1 gap-0.5 font-extrabold text-[11px]">
+        <div className="vtt-tabs order-first sticky top-0 z-10 flex flex-wrap bg-[#0a0d14] p-1 gap-0.5 font-extrabold text-[11px]">
           {SHEET_TABS.map((t) => (
             <button
               key={t.id}
@@ -7760,40 +7957,7 @@ function CocSheetWindow({
           </div>
         )}
 
-        {tab === 'palette' && (
-          <div className="space-y-2">
-            <div className="text-[11px] text-slate-600 leading-relaxed">
-              한 줄에 명령 하나씩 적어 두면, 채팅창의 <b>팔레트</b>에 버튼으로 떠요. 한 번 누르면 입력칸에 들어가고, 두 번 누르면 바로 굴립니다. 비워 두면 기능치로 자동으로 만들어져요.
-            </div>
-            <textarea
-              rows={12}
-              disabled={!canEdit}
-              value={char.chatPalette || ''}
-              onChange={(e) => onPatch({ chatPalette: e.target.value })}
-              placeholder={getChatPaletteLines({ ...char, chatPalette: '' }).slice(0, 12).join('\n')}
-              className="w-full bg-white border border-slate-300 p-2 font-mono text-[12px] leading-relaxed"
-            />
-            <div className="grid grid-cols-2 gap-1 text-[10px] font-mono text-slate-600 bg-slate-50 border border-slate-200 p-2">
-              <span>@관찰력 · 기능 판정</span>
-              <span>CCB&lt;=60 · 보너스 판정</span>
-              <span>:HP-1d3 · HP 감소</span>
-              <span>:SAN-1 · 이성 감소</span>
-              <span>:MP+2 · MP 회복</span>
-              <span>:행운=50 · 값 지정</span>
-              <span>/san 1/1d6 · 이성 판정</span>
-              <span>/r 1d3+1d4 · 피해 굴림</span>
-            </div>
-            {canEdit && (
-              <button
-                type="button"
-                onClick={() => onPatch({ chatPalette: getChatPaletteLines({ ...char, chatPalette: '' }).join('\n') })}
-                className="px-2.5 py-1 bg-slate-200 text-slate-800 text-[10px] font-extrabold"
-              >
-                기능치로 팔레트 다시 만들기
-              </button>
-            )}
-          </div>
-        )}
+        {tab === 'palette' && <SheetPaletteTab char={char} canEdit={canEdit} onPatch={onPatch} />}
 
         {tab === 'import' && (
           <div className="space-y-2">
@@ -9976,6 +10140,25 @@ function AppInner() {
   const toastTimerRef = useRef(null);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [resetMode, setResetMode] = useState('chat');
+  /* ★ v20: 팔레트 그룹 탭 + 입력 중 자동완성 */
+  const [palGroup, setPalGroup] = useState(0);
+  const [palOpacity, setPalOpacity] = useState(() => {
+    try {
+      const v = Number(localStorage.getItem('vtt_pal_opacity'));
+      return v >= 30 && v <= 100 ? v : 70;
+    } catch {
+      return 70;
+    }
+  });
+  const [sugIdx, setSugIdx] = useState(0);
+  const [sugDismiss, setSugDismiss] = useState('');
+  const [sugOn, setSugOn] = useState(() => {
+    try {
+      return localStorage.getItem('vtt_palette_suggest') !== 'off';
+    } catch {
+      return true;
+    }
+  });
 
   const showToast = useCallback((msg) => {
     setToastMsg(msg);
@@ -11754,6 +11937,34 @@ const unsubChars = onSnapshot(
     characters[activeCharId] || ownedCharacters[0] || Object.values(characters)[0];
   const canEditActiveChar =
     Boolean(activeChar) && (isGm || activeChar.ownerSeat === userRole);
+  /* ★ v20: 팔레트 그룹과 입력 중 추천 목록 */
+  const palGroups = useMemo(() => ccfPaletteGroups(activeChar), [activeChar]);
+  const palCur = palGroups[Math.min(palGroup, Math.max(0, palGroups.length - 1))];
+  const sugList = useMemo(() => {
+    if (!sugOn || !activeChar) return [];
+    const q = chatInput;
+    if (!q || /\s/.test(q) || q.length > 16 || /^[/:[]/.test(q) || sugDismiss === q) return [];
+    return ccfPaletteSuggest(palGroups, q, 8);
+  }, [sugOn, activeChar, chatInput, palGroups, sugDismiss]);
+  const sugSel = Math.min(sugIdx, Math.max(0, sugList.length - 1));
+  const acceptSuggestion = (it) => {
+    if (!it) return;
+    setChatInput(it.line);
+    setSugDismiss(it.line);
+    setSugIdx(0);
+    requestAnimationFrame(() => {
+      const ta = chatTextareaRef.current;
+      if (ta) {
+        ta.focus();
+        const n = it.line.length;
+        try {
+          ta.setSelectionRange(n, n);
+        } catch {
+          /* 무시 */
+        }
+      }
+    });
+  };
 
   /* ------------------------------------------------------------------------
      ★ v5 HELPERS: 격자(GM 전용), 공유 스탠딩, 시트 수정, 패널, 핸드아웃 알림
@@ -17826,6 +18037,130 @@ const unsubChars = onSnapshot(
 
           {/* ★ v9: UI 디자인 편집 창 */}
           {/* ★ v11: 관리자 콘솔 (GM 전용) */}
+          {/* ★ v21: 채팅 팔레트 — 현재 창 안에서 움직이는 반투명 창 */}
+          {paletteOpen && activeChar && (
+            <MapFloatingWindow
+              title={`채팅 팔레트 · ${activeChar.name}`}
+              icon={<FileText className="w-3.5 h-3.5 text-sky-400" />}
+              initialPos={{ x: Math.max(12, window.innerWidth - 760), y: Math.max(64, window.innerHeight - 560) }}
+              initialWidth={360}
+              initialHeight={440}
+              minWidth={260}
+              minHeight={200}
+              opacity={palOpacity / 100}
+              onClose={() => setPaletteOpen(false)}
+              headerExtra={
+                <label className="flex items-center gap-1 text-[10px] font-bold text-slate-200" title="창 투명도 (낮을수록 투명)" onPointerDown={(e) => e.stopPropagation()}>
+                  투명도
+                  <input
+                    type="range"
+                    min={30}
+                    max={100}
+                    step={5}
+                    value={palOpacity}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setPalOpacity(v);
+                      try {
+                        localStorage.setItem('vtt_pal_opacity', String(v));
+                      } catch {
+                        /* 무시 */
+                      }
+                    }}
+                    className="w-16"
+                  />
+                  <span className="font-mono w-7 text-right">{palOpacity}%</span>
+                </label>
+              }
+            >
+              <div className="flex flex-col h-full min-h-0 bg-slate-50">
+                <div className="px-2 py-1 bg-[#0a0d14] text-slate-300 text-[10px] font-bold">한 번: 입력칸에 · 두 번: 바로 굴림 · 제목줄을 끌어 옮겨요</div>
+                {palGroups.length > 1 && (
+                  <div className="vtt-tabs flex flex-wrap gap-0.5 p-1 bg-white border-b border-slate-200 text-[11px] font-bold">
+                    {palGroups.map((g, i) => (
+                      <button
+                        key={`${g.title}-${i}`}
+                        type="button"
+                        onClick={() => setPalGroup(i)}
+                        className={`px-2 py-0.5 ${palCur === g ? 'bg-[#1f4bff] text-white' : 'text-slate-600 hover:text-[#1f4bff]'}`}
+                      >
+                        {g.title}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="flex-1 min-h-0 overflow-y-auto p-1.5 grid grid-cols-2 gap-1 content-start text-[11px]">
+                  {(palCur ? palCur.items : []).map((it, i) => (
+                    <button
+                      key={`${it.line}-${i}`}
+                      type="button"
+                      title={it.line}
+                      onClick={(e) => {
+                        if (e.detail > 1) return;
+                        setChatInput(it.line);
+                        setSugDismiss(it.line);
+                        chatTextareaRef.current && chatTextareaRef.current.focus();
+                      }}
+                      onDoubleClick={() => {
+                        executeChatOrCommand(it.line);
+                        setChatInput('');
+                      }}
+                      className="flex items-center gap-1.5 px-2 py-1 bg-white hover:bg-blue-50 border border-slate-200 text-slate-700 text-left"
+                    >
+                      <span className="flex-1 min-w-0 truncate font-bold">{it.label}</span>
+                      {it.sub ? <span className="text-[9px] font-mono text-violet-600">{it.sub}</span> : null}
+                      {it.value !== null ? <span className="font-mono text-[#1f4bff] font-black">{it.value}</span> : null}
+                    </button>
+                  ))}
+                </div>
+                  <div className="px-2 py-1 border-t border-slate-200 flex items-center justify-between gap-1 text-[10px] font-bold">
+                  <div className="flex gap-1">
+                    {[
+                      ['보너스', 'CCB<=60'],
+                      ['페널티', 'CCP<=60'],
+                      ['대항', '/opposed 60 vs 50'],
+                      ['합동', '/combine 60 50'],
+                    ].map(([lb, cmd]) => (
+                      <button
+                        key={lb}
+                        type="button"
+                        onClick={() => setChatInput(cmd)}
+                        className="px-1.5 py-0.5 bg-white border border-slate-200 text-slate-600"
+                      >
+                        {lb}
+                      </button>
+                    ))}
+                  </div>
+                  {!sugOn && (
+                    <button
+                      type="button"
+                      className="text-[#0047ff] underline"
+                      onClick={() => {
+                        setSugOn(true);
+                        try {
+                          localStorage.setItem('vtt_palette_suggest', 'on');
+                        } catch {
+                          /* 무시 */
+                        }
+                      }}
+                    >
+                      자동완성 켜기
+                    </button>
+                  )}
+                  {activeChar && canEditActiveChar && (
+                    <button
+                      type="button"
+                      onClick={() => openSheetFor(activeChar.id, 'palette')}
+                      className="text-[#0047ff] underline"
+                    >
+                      팔레트 편집
+                    </button>
+                  )}
+                </div>
+              </div>
+            </MapFloatingWindow>
+          )}
+
           {scnEdOpen && isGm && (
             <ScenarioEditorWindow
               text={scenarioText}
@@ -18633,63 +18968,6 @@ const unsubChars = onSnapshot(
                 </div>
               )}
 
-              {paletteOpen && (
-                <div className="bg-slate-50 border-2 border-[#0047ff] shadow-lg">
-                  <div className="px-2 py-1 bg-[#0a0d14] text-white flex items-center justify-between text-[10px] font-extrabold">
-                    <span>채팅 팔레트 · {activeChar?.name}</span>
-                    <span className="text-slate-400 font-bold">한 번: 입력 · 두 번: 바로 굴림</span>
-                  </div>
-                  <div className="p-1.5 max-h-48 overflow-y-auto grid grid-cols-2 gap-1 text-[10px] font-extrabold">
-                    {getChatPaletteLines(activeChar).map((line, i) => (
-                      <button
-                        key={`${line}-${i}`}
-                        type="button"
-                        title={line}
-                        onClick={(e) => {
-                          if (e.detail > 1) return;
-                          setChatInput(line);
-                        }}
-                        onDoubleClick={() => {
-                          executeChatOrCommand(line);
-                          setChatInput('');
-                        }}
-                        className="px-2 py-1 bg-white hover:bg-blue-50 border border-slate-200 text-slate-700 text-left truncate font-mono"
-                      >
-                        {line}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="px-2 py-1 border-t border-slate-200 flex items-center justify-between gap-1 text-[10px] font-bold">
-                    <div className="flex gap-1">
-                      {[
-                        ['보너스', 'CCB<=60'],
-                        ['페널티', 'CCP<=60'],
-                        ['대항', '/opposed 60 vs 50'],
-                        ['합동', '/combine 60 50'],
-                      ].map(([lb, cmd]) => (
-                        <button
-                          key={lb}
-                          type="button"
-                          onClick={() => setChatInput(cmd)}
-                          className="px-1.5 py-0.5 bg-white border border-slate-200 text-slate-600"
-                        >
-                          {lb}
-                        </button>
-                      ))}
-                    </div>
-                    {activeChar && canEditActiveChar && (
-                      <button
-                        type="button"
-                        onClick={() => openSheetFor(activeChar.id, 'palette')}
-                        className="text-[#0047ff] underline"
-                      >
-                        팔레트 편집
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-
               {/* ★ v9: 코코포리아식 입력창 — 아바타 · 이름 · 아이콘 / 주사위 줄 · 전송 / 입력칸 / 안내 줄 */}
               <div className="ccf-composer bg-[#0f1625] border border-white/10 text-slate-100">
                 <div className="flex items-center gap-2 px-2 pt-1.5 pb-1 relative">
@@ -18910,11 +19188,59 @@ const unsubChars = onSnapshot(
                   </div>
                 )}
 
+                <div className="relative">
+                {sugList.length > 0 && (
+                  <div className="pal-suggest absolute left-1.5 right-1.5 bottom-full mb-1 z-40 bg-white border border-[#1f4bff] shadow-lg text-slate-800">
+                    <div className="max-h-56 overflow-y-auto">
+                      {sugList.map((it, i) => (
+                        <button
+                          key={it.line}
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onMouseEnter={() => setSugIdx(i)}
+                          onClick={() => acceptSuggestion(it)}
+                          className={`w-full flex items-center gap-2 px-2.5 py-1 text-left text-[12px] border-l-4 ${i === sugSel ? 'border-[#1f4bff] bg-blue-50' : 'border-transparent bg-white'}`}
+                        >
+                          <span className="font-black" style={{ color: '#0f172a' }}>{it.label}</span>
+                          {it.value !== null ? <span className="font-mono text-[11px] font-black" style={{ color: '#1f4bff' }}>{it.value}</span> : null}
+                          <span className="ml-auto truncate font-mono text-[10px]" style={{ color: '#64748b' }}>{it.line}</span>
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-2 px-2 py-0.5 border-t border-slate-200 bg-slate-50 text-[10px] text-slate-500">
+                      <span style={{ color: '#64748b' }}>↑↓ 고르기 · Space/Tab/클릭 입력 · Esc 닫기</span>
+                      <button
+                        type="button"
+                        className="ml-auto underline"
+                        style={{ color: '#1f4bff' }}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          setSugOn(false);
+                          try {
+                            localStorage.setItem('vtt_palette_suggest', 'off');
+                          } catch {
+                            /* 무시 */
+                          }
+                          showToast('자동완성을 껐어요. 팔레트 창의 "자동완성 켜기"로 다시 켤 수 있어요.');
+                        }}
+                      >
+                        끄기
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <textarea
                   rows={2}
                   value={chatInput}
                   onChange={(e) => {
-                    setChatInput(e.target.value);
+                    const v = e.target.value;
+                    /* 추천이 떠 있을 때 Space를 치면 고른 명령으로 바꿔 줘요 (전송은 안 해요) */
+                    if (sugList.length && v.length === chatInput.length + 1 && v.endsWith(' ') && v.slice(0, -1) === chatInput) {
+                      acceptSuggestion(sugList[sugSel]);
+                      return;
+                    }
+                    setChatInput(v);
+                    setSugIdx(0);
                     const now = Date.now();
                     if (now - lastTypingEmitRef.current > 2200) {
                       lastTypingEmitRef.current = now;
@@ -18929,6 +19255,28 @@ const unsubChars = onSnapshot(
                   }}
                   ref={chatTextareaRef}
                   onKeyDown={(e) => {
+                    if (sugList.length) {
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setSugIdx((sugSel + 1) % sugList.length);
+                        return;
+                      }
+                      if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setSugIdx((sugSel - 1 + sugList.length) % sugList.length);
+                        return;
+                      }
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setSugDismiss(chatInput);
+                        return;
+                      }
+                      if (e.key === 'Tab' && !e.shiftKey) {
+                        e.preventDefault();
+                        acceptSuggestion(sugList[sugSel]);
+                        return;
+                      }
+                    }
                     if (e.nativeEvent?.isComposing || e.keyCode === 229) return;
                     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
                       const k = e.key.toLowerCase();
@@ -18949,6 +19297,7 @@ const unsubChars = onSnapshot(
                   placeholder="메시지를 입력"
                   className="ccf-input block w-full min-h-[48px] max-h-[140px] bg-[#0f1625] border-0 border-t border-white/10 px-3 py-1.5 text-[13px] leading-relaxed text-slate-100 placeholder:text-slate-500 placeholder:font-bold resize-y focus:outline-none"
                 />
+                </div>
                 {secretDiceMode && (
                   <div className="px-3 py-1 border-t border-white/10 text-[11px] font-bold text-amber-300">시크릿 다이스 모드</div>
                 )}
