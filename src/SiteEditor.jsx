@@ -524,13 +524,14 @@ export default function SiteEditor({ showLauncher = true }) {
   const eff = useMemo(() => {
     if (!useShared) return data;
     const sRules = (shared.rules || []).map((r) => ({ ...r, id: 's:' + r.id }));
-    if (shared.force) return { theme: shared.theme || {}, rules: sRules, custom: shared.custom || '' };
+    /* 고정은 플레이어에게만: GM은 편집 내용이 바로 보이도록 공유본 위에 내 편집을 덮어요 */
+    if (shared.force && !ctx.isGm) return { theme: shared.theme || {}, rules: sRules, custom: shared.custom || '' };
     return {
       theme: { ...(shared.theme || {}), ...data.theme },
       rules: [...sRules, ...data.rules],
       custom: [shared.custom || '', data.custom || ''].filter(Boolean).join('\n'),
     };
-  }, [data, shared, useShared]);
+  }, [data, shared, useShared, ctx.isGm]);
   const effImages = useMemo(() => (useShared ? { ...(shared.images || {}), ...images } : images), [useShared, shared, images]);
   const effRef = useRef(eff);
   effRef.current = eff;
@@ -1348,7 +1349,7 @@ export default function SiteEditor({ showLauncher = true }) {
                     </p>
                     <label className="se-flex" style={{ cursor: 'pointer', margin: '6px 0' }}>
                       <input type="checkbox" checked={forceOpt} onChange={(e) => setForceOpt(e.target.checked)} />
-                      고정 (플레이어의 개인 편집을 무시하고 모두 똑같이 보이게)
+                      고정 (플레이어의 개인 편집을 무시하고 모두 똑같이 보이게 · GM 화면은 편집이 바로 보여요)
                     </label>
                     <div className="se-flex">
                       <button type="button" className="se-btn on" disabled={!ctx.canPublish} onClick={publishTheme}>
