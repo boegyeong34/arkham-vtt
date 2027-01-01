@@ -12608,7 +12608,12 @@ const unsubChars = onSnapshot(
       chapterIdx: mainIdx,
       rawIdx: chIdx,
       chapterTotal: scenarioParsed.mainCount,
-      chapterTitle: cur ? (cur.sub ? `서브 · ${cur.name}` : cur.title) : '',
+      /* 메인 장만 보여줘요: 서브 장 안에 있어도 그 서브를 건 메인 장 이름으로 표시 */
+      chapterTitle: cur
+        ? cur.sub
+          ? (chs.find((c) => !c.sub && c.no === cur.parent) || {}).title || ''
+          : cur.title
+        : '',
     };
   }, [scenarioParsed, scenarioPos, scenarioNextIdx]);
 
