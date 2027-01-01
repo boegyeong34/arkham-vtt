@@ -9961,6 +9961,22 @@ function AppInner() {
       return null;
     }
   });
+
+  const enteredRoomRef = useRef('');
+  useEffect(() => {
+    const rid = currentUser && currentUser.roomId ? String(currentUser.roomId) + '|' + (currentUser.role || '') : '';
+    if (rid && enteredRoomRef.current !== rid) {
+      enteredRoomRef.current = rid;
+      try {
+        window.dispatchEvent(new Event('vtt-enter-room'));
+      } catch {
+        /* 무시 */
+      }
+    } else if (!rid) {
+      enteredRoomRef.current = '';
+    }
+  }, [currentUser]);
+
   const [roomIdInput, setRoomIdInput] = useState(() => {
     if (currentUser?.roomId) return currentUser.roomId;
     try {
@@ -20441,7 +20457,7 @@ function bootSteps(text) {
     });
   return out.sort((a, b) => a[0] - b[0]);
 }
-function BootScreen({ config, preview = false, onClose }) {
+function BootScreen({ config, preview = false, onClose, onDone }) {
   const cfg = useMemo(() => {
     if (config) return normalizeBoot(config);
     try {
@@ -20480,8 +20496,11 @@ function BootScreen({ config, preview = false, onClose }) {
       return;
     }
     setOut(true);
-    setTimeout(() => setGone(true), 760);
-  }, [preview, onClose]);
+    setTimeout(() => {
+      setGone(true);
+      onDone && onDone();
+    }, 760);
+  }, [preview, onClose, onDone]);
   useEffect(() => {
     if (!cfg.on && !preview) return undefined;
     const onKey = (e) => {
@@ -20555,10 +20574,26 @@ function BootScreen({ config, preview = false, onClose }) {
   );
 }
 
+/* ★ v23: 로딩 화면은 "세션 방에 들어올 때"만 나와요 (AppInner가 입장하면 'vtt-enter-room' 신호를 보내요) */
+function BootGate() {
+  const [n, setN] = useState(0);
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    const h = () => {
+      setN((v) => v + 1);
+      setOn(true);
+    };
+    window.addEventListener('vtt-enter-room', h);
+    return () => window.removeEventListener('vtt-enter-room', h);
+  }, []);
+  if (!on) return null;
+  return <BootScreen key={n} onDone={() => setOn(false)} />;
+}
+
 export default function App() {
   return (
     <AppErrorBoundary>
-      <BootScreen />
+      <BootGate />
       <AppInner />
       <SiteEditor />
     </AppErrorBoundary>
