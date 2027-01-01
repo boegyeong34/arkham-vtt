@@ -1137,11 +1137,28 @@ function rollSimpleDiceExpr(expr) {
   };
 }
 
+/** ★ v21: 피해 보너스 {DB} 를 식 안에서 부호까지 맞춰 바꿔요 (1d3+{DB} → 1d3+1d6 / 1d3-1 / 1d3) */
+const CCF_DB_RE = /([+-]?)\s*\{\s*(?:DB|피해\s*보너스|데미지\s*보너스|ダメージボーナス)\s*\}/gi;
+function ccfApplyDb(expr, ch) {
+  if (!ch || !CCF_DB_RE.test(expr)) return expr;
+  CCF_DB_RE.lastIndex = 0;
+  const db = String(computeCoc7eDerivedStats(ch.stats).db || '0').trim();
+  return expr.replace(CCF_DB_RE, (whole, op) => {
+    if (!db || db === '0') return '';
+    const neg = db.startsWith('-');
+    const body = db.replace(/^[+-]/, '');
+    const negative = op === '-' ? !neg : neg; /* '-' 앞에 붙은 {DB}는 부호를 뒤집어요 */
+    if (!op && !negative) return body;
+    return `${negative ? '-' : '+'}${body}`;
+  });
+}
+
 function parseAndRollChatCommand(rawInput, activeChar, opts = {}) {
   let trimmed = rawInput.trim();
   if (!trimmed) return { isDice: false };
 
   // 0-a. 코코포리아식 {관찰력} {SAN} 같은 참조를 현재 값으로 바꾸기
+  if (activeChar) trimmed = ccfApplyDb(trimmed, activeChar);
   if (activeChar && /\{[^}]+\}/.test(trimmed)) {
     trimmed = trimmed.replace(/\{([^}]+)\}/g, (whole, key) => {
       const v = resolveCharValue(activeChar, key.trim());
@@ -5243,6 +5260,7 @@ function resolveCharValue(ch, key) {
   const resKey = RESOURCE_KEY_MAP[key] || RESOURCE_KEY_MAP[key.toUpperCase()];
   if (resKey) return Number(ch[resKey]) || 0;
   const up = key.toUpperCase();
+  if (up === '체구' || up === 'BUILD') return computeCoc7eDerivedStats(ch.stats).build;
   if (ch.stats && ch.stats[up] !== undefined) return Number(ch.stats[up]) || 0;
   if (up === 'DB') return computeCoc7eDerivedStats(ch.stats).db.replace(/^\+/, '');
   if (up === 'MOV') return ch.movOverride || computeCoc7eDerivedStats(ch.stats).mov;
@@ -5398,8 +5416,8 @@ function parseResourceCommand(trimmed, activeChar) {
 
 /** /r 1d3+1d4 처럼 여러 항 주사위 (3D 없이 결과 카드만) */
 function parseMultiDiceCommand(trimmed) {
-  const m = trimmed.match(/^\/r(?:oll)?\s+([0-9dD+\-]+)(?:\s+(.*))?$/i);
-  if (!m) return null;
+  const m = trimmed.match(/^(?:\/r(?:oll)?\s+)?([0-9dD+\-]+)(?:\s+(.*))?$/i);
+  if (!m || !/d/i.test(m[1])) return null;
   const res = rollDiceTerms(m[1]);
   if (!res || res.termCount < 2) return null;
   return {
@@ -8377,6 +8395,53 @@ function PanelManagerWindow({
 /* ============================================================================
    ★ v6: 시작 페이지(로그인 화면) 설정 + 별도 브라우저 창(팝업) 렌더러
    ============================================================================ */
+/* ★ v22: 로딩 화면 설정 (시작 페이지 설정 안에 같이 저장돼요) */
+const BOOT_STEPS_DEFAULT = '0|시스템 점검\n18|수사국 서버에 접속\n42|세션 자료 불러오는 중\n66|주사위 · 사운드 준비\n88|탐사자 정보 동기화\n100|접속 완료';
+const BOOT_DEFAULT = {
+  on: true,
+  title: '인외 공조 수사국 · 세션 단말',
+  label: 'LOADING',
+  done: 'ACCESS GRANTED',
+  steps: BOOT_STEPS_DEFAULT,
+  accent: '#38bdf8',
+  bg: '#020b2a',
+  secs: 3.2,
+  enter: 'auto',
+  bar: 'stripe',
+  frame: true,
+  scan: true,
+  pct: true,
+  bgImg: '',
+  bgDim: 0.6,
+};
+const BOOT_PRESETS = [
+  ['시안 HUD', '#38bdf8', '#020b2a'],
+  ['경보 레드', '#f43f5e', '#1a0208'],
+  ['터미널 그린', '#4ade80', '#021a0a'],
+  ['수사국 골드', '#fbbf24', '#1a1302'],
+  ['심야 보라', '#a78bfa', '#0d0420'],
+  ['흑백', '#e5e7eb', '#0a0a0a'],
+];
+const bootHex = (v, d) => (/^#[0-9a-fA-F]{6}$/.test(String(v || '')) ? String(v) : d);
+function normalizeBoot(o) {
+  const b = { ...BOOT_DEFAULT, ...(o && typeof o === 'object' ? o : {}) };
+  b.on = b.on !== false;
+  b.title = String(b.title ?? '').slice(0, 60);
+  b.label = String(b.label ?? '').slice(0, 30);
+  b.done = String(b.done ?? '').slice(0, 40);
+  b.steps = String(b.steps ?? '').slice(0, 800);
+  b.accent = bootHex(b.accent, BOOT_DEFAULT.accent);
+  b.bg = bootHex(b.bg, BOOT_DEFAULT.bg);
+  b.secs = Math.round(clampNum(b.secs, 1, 10, 3.2) * 10) / 10;
+  b.enter = b.enter === 'click' ? 'click' : 'auto';
+  b.bar = ['stripe', 'block', 'solid'].includes(b.bar) ? b.bar : 'stripe';
+  b.frame = b.frame !== false;
+  b.scan = b.scan !== false;
+  b.pct = b.pct !== false;
+  b.bgImg = typeof b.bgImg === 'string' ? b.bgImg : '';
+  b.bgDim = clampNum(b.bgDim, 0, 0.95, 0.6);
+  return b;
+}
 const START_PAGE_DEFAULT = {
   kicker: '인외 공조 수사국',
   title: '아컴 테이블탑',
@@ -8388,6 +8453,7 @@ const START_PAGE_DEFAULT = {
   ar: 16 / 9,
   fit: 'contain',
   stickers: [],
+  boot: BOOT_DEFAULT,
 };
 const clampNum = (v, lo, hi, d) => {
   const n = Number(v);
@@ -8422,6 +8488,7 @@ function normalizeStartPage(o) {
   b.stickers = normalizeStickers(b.stickers);
   b.ar = Math.round(clampNum(b.ar, 1, 3.2, 16 / 9) * 1000) / 1000;
   b.fit = ['off', 'contain', 'cover'].includes(b.fit) ? b.fit : 'contain';
+  b.boot = normalizeBoot(b.boot);
   return b;
 }
 function parseStartPage(json) {
@@ -8777,6 +8844,7 @@ function AdminStartTab({ startPage, onSave, onUploadBg, onUploadSticker, roomId 
   const [busy, setBusy] = useState(false);
   const [stBusy, setStBusy] = useState(false);
   const [sel, setSel] = useState(null);
+  const [bootPrev, setBootPrev] = useState(false);
   const key = JSON.stringify(startPage);
   useEffect(() => {
     setDraft(startPage);
@@ -9097,6 +9165,158 @@ function AdminStartTab({ startPage, onSave, onUploadBg, onUploadSticker, roomId 
           />
         </div>
       </div>
+
+      {(() => {
+        const bt = normalizeBoot(draft.boot);
+        const setBoot = (k, v) => set('boot', { ...normalizeBoot(draft.boot), [k]: v });
+        return (
+          <div className={card}>
+            <div className="flex items-center gap-2 mb-2">
+              <div className="text-[13px] font-bold text-slate-800 flex-1">처음 열 때 나오는 로딩 화면</div>
+              <label className="flex items-center gap-1.5 text-[12px] font-bold cursor-pointer">
+                <input type="checkbox" className="accent-[#1f4bff]" checked={bt.on} onChange={(e) => setBoot('on', e.target.checked)} />
+                사용
+              </label>
+              <button type="button" className={btn} onClick={() => setBootPrev(true)}>
+                ▶ 미리보기
+              </button>
+            </div>
+            <div className="text-[11px] text-slate-500 mb-2">바꾼 내용은 아래 &quot;저장하고 방 전체에 적용&quot;을 눌러야 저장돼요. 로그인 전에 보이는 화면이라 이 기기에 저장된 마지막 설정으로 나와요.</div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className={lab}>위쪽 제목</label>
+                <input className={inp} value={bt.title} onChange={(e) => setBoot('title', e.target.value)} />
+              </div>
+              <div>
+                <label className={lab}>바 아래 글자</label>
+                <input className={inp} value={bt.label} onChange={(e) => setBoot('label', e.target.value)} />
+              </div>
+              <div>
+                <label className={lab}>다 찼을 때 문구</label>
+                <input className={inp} value={bt.done} onChange={(e) => setBoot('done', e.target.value)} />
+              </div>
+              <div>
+                <label className={lab}>
+                  걸리는 시간 <span className="font-normal text-slate-500">{bt.secs}초</span>
+                </label>
+                <input type="range" min={1} max={10} step={0.5} value={bt.secs} onChange={(e) => setBoot('secs', Number(e.target.value))} className="w-full accent-[#1f4bff]" />
+              </div>
+            </div>
+            <div className="mt-2">
+              <label className={lab}>
+                단계 문구 <span className="font-normal text-slate-500">한 줄에 하나, 「퍼센트|문구」 (예: 42|자료 불러오는 중)</span>
+              </label>
+              <textarea rows={6} className={`${inp} font-mono`} value={bt.steps} onChange={(e) => setBoot('steps', e.target.value)} />
+            </div>
+            <div className="mt-2">
+              <label className={lab}>색 꾸러미</label>
+              <div className="flex flex-wrap gap-1.5">
+                {BOOT_PRESETS.map(([nm, ac, bg]) => (
+                  <button
+                    key={nm}
+                    type="button"
+                    className={btn}
+                    onClick={() => set('boot', { ...normalizeBoot(draft.boot), accent: ac, bg })}
+                    style={{ borderColor: ac, color: '#0f172a' }}
+                  >
+                    <span className="inline-block w-2.5 h-2.5 mr-1 align-middle" style={{ background: ac }} />
+                    {nm}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2 mt-2">
+              <div>
+                <label className={lab}>강조색 (선 · 글자 · 바)</label>
+                <div className="flex gap-1.5">
+                  <input type="color" value={bt.accent} onChange={(e) => setBoot('accent', e.target.value)} className="h-8 w-10 p-0 border border-slate-300 bg-white" />
+                  <input className={`${inp} font-mono`} value={bt.accent} onChange={(e) => setBoot('accent', e.target.value)} />
+                </div>
+              </div>
+              <div>
+                <label className={lab}>바탕색</label>
+                <div className="flex gap-1.5">
+                  <input type="color" value={bt.bg} onChange={(e) => setBoot('bg', e.target.value)} className="h-8 w-10 p-0 border border-slate-300 bg-white" />
+                  <input className={`${inp} font-mono`} value={bt.bg} onChange={(e) => setBoot('bg', e.target.value)} />
+                </div>
+              </div>
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <span className="text-[12px] font-bold text-slate-700 mr-1">바 모양</span>
+              {[
+                ['stripe', '줄무늬'],
+                ['block', '칸칸이'],
+                ['solid', '매끈하게'],
+              ].map(([id, lb]) => (
+                <button key={id} type="button" onClick={() => setBoot('bar', id)} className={`px-3 py-1 text-[12px] font-bold border rounded ${bt.bar === id ? 'bg-[#1f4bff] text-white border-[#1f4bff]' : 'bg-white border-slate-300'}`}>
+                  {lb}
+                </button>
+              ))}
+              <span className="text-[12px] font-bold text-slate-700 ml-3 mr-1">입장</span>
+              {[
+                ['auto', '자동'],
+                ['click', '클릭해서'],
+              ].map(([id, lb]) => (
+                <button key={id} type="button" onClick={() => setBoot('enter', id)} className={`px-3 py-1 text-[12px] font-bold border rounded ${bt.enter === id ? 'bg-[#1f4bff] text-white border-[#1f4bff]' : 'bg-white border-slate-300'}`}>
+                  {lb}
+                </button>
+              ))}
+            </div>
+            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+              {[
+                ['frame', 'HUD 테두리'],
+                ['scan', '스캔라인 효과'],
+                ['pct', '퍼센트 숫자'],
+              ].map(([k, lb]) => (
+                <label key={k} className="flex items-center gap-1.5 text-[12px] cursor-pointer">
+                  <input type="checkbox" className="accent-[#1f4bff]" checked={bt[k]} onChange={(e) => setBoot(k, e.target.checked)} />
+                  {lb}
+                </label>
+              ))}
+            </div>
+            <div className="mt-2">
+              <label className={lab}>배경 이미지 (선택)</label>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className={`${btn} cursor-pointer`}>
+                  {busy ? '올리는 중…' : bt.bgImg ? '이미지 바꾸기' : '이미지 올리기'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const f = e.target.files && e.target.files[0];
+                      e.target.value = '';
+                      if (!f) return;
+                      setBusy(true);
+                      try {
+                        const url = await onUploadBg(f);
+                        if (url) setBoot('bgImg', url);
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  />
+                </label>
+                {bt.bgImg ? (
+                  <button type="button" className={btn} onClick={() => setBoot('bgImg', '')}>
+                    이미지 지우기
+                  </button>
+                ) : null}
+                {bt.bgImg ? (
+                  <label className="flex items-center gap-1.5 text-[12px]">
+                    어둡게 {Math.round(bt.bgDim * 100)}%
+                    <input type="range" min={0} max={95} value={Math.round(bt.bgDim * 100)} onChange={(e) => setBoot('bgDim', Number(e.target.value) / 100)} className="w-24 accent-[#1f4bff]" />
+                  </label>
+                ) : null}
+              </div>
+            </div>
+            <button type="button" className={`${btn} mt-2`} onClick={() => set('boot', normalizeBoot())}>
+              로딩 화면만 기본값으로
+            </button>
+            {bootPrev && <BootScreen config={bt} preview onClose={() => setBootPrev(false)} />}
+          </div>
+        );
+      })()}
 
       <div className="flex gap-2">
         <button
@@ -13153,6 +13373,13 @@ const unsubChars = onSnapshot(
     },
     [roomId, syncMetaDoc, showToast]
   );
+  useEffect(() => {
+    try {
+      localStorage.setItem('vtt_boot_cfg', JSON.stringify(normalizeBoot(startPage && startPage.boot)));
+    } catch {
+      /* 용량 초과 등은 무시 */
+    }
+  }, [startPage]);
   const uploadStartBg = useCallback(
     async (file) => (file ? await storeImage(file, 'theme', [1600, 1000, 0.82, true], 2400) : ''),
     [storeImage]
@@ -20162,9 +20389,176 @@ class AppErrorBoundary extends React.Component {
   }
 }
 
+/* ============================================================================
+   ★ v22: 처음 들어올 때만 나오는 게임식 로딩 화면 — 글자·색·바 모양은 관리자 "시작 페이지"에서 바꿔요
+   ============================================================================ */
+function bootRgb(hex) {
+  const h = String(hex || '#000000').replace('#', '');
+  return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) || 0);
+}
+function bootMix(hex, target, t) {
+  const a = bootRgb(hex);
+  const b = bootRgb(target);
+  return `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * t)).join(',')})`;
+}
+const BOOT_CSS = `
+.boot-root{position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;color:var(--bc);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow:hidden;transition:opacity .7s ease,transform .7s ease,filter .7s ease}
+.boot-root.boot-out{opacity:0;transform:scale(1.04);filter:blur(3px);pointer-events:none}
+.boot-root.boot-scan::before{content:"";position:absolute;inset:0;background:repeating-linear-gradient(0deg,rgba(var(--bcr),.05) 0,rgba(var(--bcr),.05) 1px,transparent 1px,transparent 4px);pointer-events:none}
+.boot-root.boot-scan::after{content:"";position:absolute;left:0;right:0;height:120px;top:-120px;background:linear-gradient(180deg,transparent,rgba(var(--bcr),.10),transparent);animation:bootScan 3.4s linear infinite;pointer-events:none}
+@keyframes bootScan{to{transform:translateY(calc(100vh + 240px))}}
+.boot-frame{position:absolute;inset:clamp(10px,3vw,34px);pointer-events:none;filter:drop-shadow(0 0 6px rgba(var(--bcr),.55))}
+.boot-frame svg{width:100%;height:100%}
+.boot-center{position:relative;width:min(640px,80vw);text-align:left}
+.boot-title{font-size:clamp(11px,1.4vw,13px);letter-spacing:.32em;color:var(--bcl);text-align:center;margin-bottom:clamp(18px,4vh,40px);opacity:.85}
+.boot-pct{font-size:clamp(28px,4.4vw,44px);font-weight:800;text-align:center;letter-spacing:.06em;color:var(--bc);text-shadow:0 0 14px rgba(var(--bcr),.8);font-variant-numeric:tabular-nums}
+.boot-bar{position:relative;margin-top:clamp(14px,3vh,26px);height:18px;border:1px solid var(--bc);padding:3px;box-shadow:0 0 12px rgba(var(--bcr),.35),inset 0 0 10px rgba(var(--bcr),.15)}
+.boot-bar::after{content:"";position:absolute;right:-1px;top:-11px;width:7px;height:7px;border:1px solid var(--bc)}
+.boot-fill{height:100%;width:0;box-shadow:0 0 10px rgba(var(--bcr),.8)}
+.boot-fill.stripe{background:repeating-linear-gradient(115deg,var(--bc) 0 8px,var(--bcd) 8px 14px);background-size:28px 100%;animation:bootStripe .7s linear infinite}
+.boot-fill.block{background:repeating-linear-gradient(90deg,var(--bc) 0 10px,transparent 10px 13px)}
+.boot-fill.solid{background:linear-gradient(90deg,var(--bcd),var(--bc))}
+@keyframes bootStripe{to{background-position:28px 0}}
+.boot-ticks{display:flex;justify-content:space-between;margin-top:8px;height:8px}
+.boot-ticks i{width:56px;background:repeating-linear-gradient(90deg,var(--bc) 0 2px,transparent 2px 6px);opacity:.7}
+.boot-load{margin-top:14px;text-align:center;font-size:11px;letter-spacing:.42em;color:var(--bc)}
+.boot-load b{animation:bootBlink 1s steps(2,start) infinite;font-weight:400}
+@keyframes bootBlink{50%{opacity:0}}
+.boot-log{margin-top:clamp(16px,3.5vh,30px);height:16px;text-align:center;font-size:11px;color:var(--bcl);opacity:.75;letter-spacing:.12em}
+.boot-ready{margin-top:10px;text-align:center;font-size:13px;letter-spacing:.3em;color:var(--bcw);text-shadow:0 0 10px var(--bc);animation:bootPulse 1.2s ease-in-out infinite}
+.boot-hint{margin-top:6px;text-align:center;font-size:10px;letter-spacing:.2em;color:var(--bcl);opacity:.7}
+@keyframes bootPulse{50%{opacity:.35}}
+.boot-vline{position:absolute;left:50%;width:1px;background:var(--bc);opacity:.6}
+@media (prefers-reduced-motion: reduce){.boot-root::after,.boot-fill,.boot-ready,.boot-load b{animation:none}}
+`;
+function bootSteps(text) {
+  const out = [];
+  String(text || '')
+    .split('\n')
+    .forEach((ln) => {
+      const m = ln.match(/^\s*(\d{1,3})\s*[|:]\s*(.*)$/);
+      if (m) out.push([Math.min(100, Number(m[1])), m[2].trim()]);
+    });
+  return out.sort((a, b) => a[0] - b[0]);
+}
+function BootScreen({ config, preview = false, onClose }) {
+  const cfg = useMemo(() => {
+    if (config) return normalizeBoot(config);
+    try {
+      return normalizeBoot(JSON.parse(localStorage.getItem('vtt_boot_cfg') || 'null'));
+    } catch {
+      return normalizeBoot();
+    }
+  }, [config]);
+  const [pct, setPct] = useState(0);
+  const [out, setOut] = useState(false);
+  const [gone, setGone] = useState(false);
+  const doneRef = useRef(false);
+  const rootRef = useRef(null);
+  useEffect(() => {
+    if (!cfg.on && !preview) return undefined;
+    const reduce = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const total = reduce ? 900 : cfg.secs * 1000;
+    const t0 = performance.now();
+    let raf = 0;
+    const tick = (now) => {
+      const x = Math.min(1, (now - t0) / total);
+      let p = (1 - Math.pow(1 - x, 1.6)) * 100;
+      if (x > 0.34 && x < 0.4) p = Math.min(p, 38 + (x - 0.34) * 20); /* 중간에 살짝 머뭇거려요 */
+      if (x > 0.62 && x < 0.68) p = Math.min(p, 68 + (x - 0.62) * 15);
+      setPct(x >= 1 ? 100 : Math.floor(Math.min(99, p)));
+      if (x < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [cfg.on, cfg.secs, preview]);
+  const enter = useCallback(() => {
+    if (doneRef.current) return;
+    doneRef.current = true;
+    if (preview) {
+      onClose && onClose();
+      return;
+    }
+    setOut(true);
+    setTimeout(() => setGone(true), 760);
+  }, [preview, onClose]);
+  useEffect(() => {
+    if (!cfg.on && !preview) return undefined;
+    const onKey = (e) => {
+      if (preview && e.key === 'Escape') enter();
+      else if (pct >= 100) enter();
+    };
+    /* 관리자 팝업 창 안에서 미리볼 때는 그 창의 키 입력을 받아요 */
+    const w = (rootRef.current && rootRef.current.ownerDocument && rootRef.current.ownerDocument.defaultView) || window;
+    w.addEventListener('keydown', onKey);
+    let t = null;
+    if (pct >= 100 && cfg.enter === 'auto') t = setTimeout(enter, preview ? 2200 : 1400);
+    return () => {
+      w.removeEventListener('keydown', onKey);
+      if (t) clearTimeout(t);
+    };
+  }, [pct, enter, cfg.on, cfg.enter, preview]);
+  if ((!cfg.on && !preview) || gone) return null;
+  const steps = bootSteps(cfg.steps);
+  const step = [...steps].reverse().find(([at]) => pct >= at);
+  const rgb = bootRgb(cfg.accent).join(',');
+  const bgRgb = bootRgb(cfg.bg).join(',');
+  const vars = {
+    '--bc': cfg.accent,
+    '--bcr': rgb,
+    '--bcl': bootMix(cfg.accent, '#ffffff', 0.45),
+    '--bcw': bootMix(cfg.accent, '#ffffff', 0.85),
+    '--bcd': bootMix(cfg.accent, '#000000', 0.62),
+    background: cfg.bgImg
+      ? `linear-gradient(rgba(${bgRgb},${cfg.bgDim}),rgba(${bgRgb},${cfg.bgDim})), url("${cfg.bgImg}") center/cover no-repeat, ${cfg.bg}`
+      : `radial-gradient(ellipse at 50% 45%, ${bootMix(cfg.bg, '#ffffff', 0.1)} 0%, ${cfg.bg} 55%, ${bootMix(cfg.bg, '#000000', 0.5)} 100%)`,
+  };
+  const full = pct >= 100;
+  return (
+    <div ref={rootRef} className={`boot-root${out ? ' boot-out' : ''}${cfg.scan ? ' boot-scan' : ''}`} style={vars} onClick={() => (full || preview) && enter()} role="status" aria-label="불러오는 중">
+      <style>{BOOT_CSS}</style>
+      {cfg.frame && (
+        <>
+          <div className="boot-frame">
+            <svg viewBox="0 0 1000 560" preserveAspectRatio="none" fill="none" stroke="currentColor" strokeWidth="1.6">
+              <path vectorEffect="non-scaling-stroke" d="M40 10 H300 L312 20 H360 M640 20 H688 L700 10 H960 L990 40 V190 L980 200 V250 M990 330 V390 L980 400 V520 L960 550 H700 L688 540 H640 M360 540 H312 L300 550 H40 L10 520 V400 L20 390 V330 M10 230 V60 Z" />
+              <path vectorEffect="non-scaling-stroke" d="M22 44 V22 H44 M978 22 H956 M978 22 V44 M22 516 V538 H44 M978 516 V538 H956" strokeWidth="2.4" />
+              <path vectorEffect="non-scaling-stroke" d="M60 292 H140 M860 292 H940" opacity=".55" />
+            </svg>
+          </div>
+          <i className="boot-vline" style={{ top: '12%', height: '9%' }} />
+          <i className="boot-vline" style={{ bottom: '12%', height: '9%' }} />
+        </>
+      )}
+      <div className="boot-center">
+        {cfg.title ? <div className="boot-title">{cfg.title}</div> : null}
+        {cfg.pct ? <div className="boot-pct">{pct}%</div> : null}
+        <div className="boot-bar" style={cfg.pct ? undefined : { marginTop: 0 }}>
+          <div className={`boot-fill ${cfg.bar}`} style={{ width: `${pct}%` }} />
+        </div>
+        <div className="boot-ticks">
+          <i />
+          <i />
+        </div>
+        {cfg.label ? (
+          <div className="boot-load">
+            {cfg.label}
+            <b>...</b>
+          </div>
+        ) : null}
+        <div className="boot-log">{step ? step[1] : ''}</div>
+        {full && cfg.done ? <div className="boot-ready">{cfg.done}</div> : null}
+        {full && cfg.enter === 'click' ? <div className="boot-hint">클릭하거나 아무 키나 눌러 입장</div> : null}
+        {preview ? <div className="boot-hint">미리보기 · 클릭하거나 Esc로 닫기</div> : null}
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   return (
     <AppErrorBoundary>
+      <BootScreen />
       <AppInner />
       <SiteEditor />
     </AppErrorBoundary>
